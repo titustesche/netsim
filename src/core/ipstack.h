@@ -39,7 +39,7 @@ public:
     bool loopbackIfLocal(const Ipv4Packet &packet);
 
     // Set by the owning device: originates a packet using its routing rules.
-    std::function<void(Ipv4Packet)> originate;
+    std::function<bool(Ipv4Packet)> originate;
 
     using IcmpListener = std::function<void(const Ipv4Packet &)>;
     int addListener(IcmpListener listener);

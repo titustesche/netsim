@@ -34,7 +34,8 @@ public:
     std::optional<Route> lookup(Ipv4Address destination) const;
 
     // Originates a packet. A null source is replaced by the egress interface address.
-    void sendPacket(Ipv4Packet packet);
+    // Returns false if there is no route (traced as a drop).
+    bool sendPacket(Ipv4Packet packet);
 
     void receive(Interface &in, const EthernetFrame &frame) override;
     void linkStateChanged(Interface &iface) override;

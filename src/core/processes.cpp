@@ -12,11 +12,11 @@ IpHost ipHostOf(Device &device)
     if (device.kind() == DeviceKind::Pc) {
         Pc *pc = static_cast<Pc *>(&device);
         host.ip = &pc->ip();
-        host.send = [pc](Ipv4Packet packet) { pc->sendPacket(std::move(packet)); };
+        host.send = [pc](Ipv4Packet packet) { return pc->sendPacket(std::move(packet)); };
     } else if (device.kind() == DeviceKind::Router) {
         Router *router = static_cast<Router *>(&device);
         host.ip = &router->ip();
-        host.send = [router](Ipv4Packet packet) { router->sendPacket(std::move(packet)); };
+        host.send = [router](Ipv4Packet packet) { return router->sendPacket(std::move(packet)); };
     }
     return host;
 }
@@ -99,7 +99,21 @@ void PingProcess::sendNext()
             complete(result);
         }
     });
-    m_host.send(makeProbe(*m_host.ip, m_target, m_host.ip->defaultTtl(), m_icmpId, sequence));
+    if (!m_host.send(makeProbe(*m_host.ip, m_target, m_host.ip->defaultTtl(), m_icmpId, sequence)))
+        failProbe(sequence);
+}
+
+// Reports a probe that never left the device (asynchronously, like every other result).
+void PingProcess::failProbe(int sequence)
+{
+    m_host.sim->schedule(0, m_owner, [this, sequence] {
+        if (m_awaiting == sequence) {
+            ProbeResult result;
+            result.status = ProbeResult::SendFailed;
+            result.sequence = sequence;
+            complete(result);
+        }
+    });
 }
 
 void PingProcess::complete(ProbeResult result)
@@ -197,14 +211,23 @@ void TracerouteProcess::sendProbe()
             complete(result);
         }
     });
-    m_host.send(makeProbe(*m_host.ip, m_target, m_hop.ttl, m_icmpId, sequence));
+    if (!m_host.send(makeProbe(*m_host.ip, m_target, m_hop.ttl, m_icmpId, sequence))) {
+        m_host.sim->schedule(0, m_owner, [this, sequence] {
+            if (m_awaiting == sequence) {
+                ProbeResult result;
+                result.status = ProbeResult::SendFailed;
+                result.sequence = sequence;
+                complete(result);
+            }
+        });
+    }
 }
 
 void TracerouteProcess::complete(ProbeResult result)
 {
     m_awaiting = 0;
     m_host.sim->cancelOwner(m_owner);
-    if (result.status != ProbeResult::Timeout)
+    if (result.status != ProbeResult::Timeout && result.status != ProbeResult::SendFailed)
         result.rtt = m_host.sim->now() - m_sentAt;
     m_hop.probes.push_back(result);
     if (int(m_hop.probes.size()) < kProbesPerHop) {
@@ -216,7 +239,7 @@ void TracerouteProcess::complete(ProbeResult result)
     for (const ProbeResult &probe : m_hop.probes) {
         if (probe.status == ProbeResult::Reply)
             reached = stop = true;
-        if (probe.status == ProbeResult::Unreachable)
+        if (probe.status == ProbeResult::Unreachable || probe.status == ProbeResult::SendFailed)
             stop = true;
     }
     const Hop hop = m_hop;

@@ -7,7 +7,7 @@ namespace sim {
 Pc::Pc(Topology &topology, int id) : Device(topology, id, DeviceKind::Pc), m_ip(*this, kDefaultTtl)
 {
     addInterface("FastEthernet0", true);
-    m_ip.originate = [this](Ipv4Packet packet) { sendPacket(std::move(packet)); };
+    m_ip.originate = [this](Ipv4Packet packet) { return sendPacket(std::move(packet)); };
 }
 
 Result Pc::setAddress(Ipv4Address address, int prefix)
@@ -47,7 +47,7 @@ Result Pc::setGateway(std::optional<Ipv4Address> newGateway)
     return Result::success();
 }
 
-void Pc::sendPacket(Ipv4Packet packet)
+bool Pc::sendPacket(Ipv4Packet packet)
 {
     Interface &iface = nic();
     EthernetFrame frame;
@@ -55,12 +55,12 @@ void Pc::sendPacket(Ipv4Packet packet)
     if (!iface.hasAddress) {
         frame.payload = packet;
         traceEvent(&iface, TraceAction::Dropped, frame, "no IP address");
-        return;
+        return false;
     }
     if (packet.src.isNull())
         packet.src = iface.address;
     if (m_ip.loopbackIfLocal(packet))
-        return;
+        return true;
     if (iface.network().contains(packet.dst)) {
         m_ip.sendVia(iface, packet.dst, packet);
     } else if (hasGateway) {
@@ -68,7 +68,9 @@ void Pc::sendPacket(Ipv4Packet packet)
     } else {
         frame.payload = packet;
         traceEvent(&iface, TraceAction::Dropped, frame, "no gateway");
+        return false;
     }
+    return true;
 }
 
 void Pc::receive(Interface &in, const EthernetFrame &frame)

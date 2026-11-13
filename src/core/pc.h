@@ -22,8 +22,9 @@ public:
     Result setGateway(std::optional<Ipv4Address> gateway);
 
     // Originates a packet. A null source is replaced by the PC's address.
-    // Unsendable packets are traced as drops ("no IP address", "no gateway").
-    void sendPacket(Ipv4Packet packet);
+    // Unsendable packets are traced as drops ("no IP address", "no gateway") and
+    // return false; true means the packet was sent or queued for ARP.
+    bool sendPacket(Ipv4Packet packet);
 
     void receive(Interface &in, const EthernetFrame &frame) override;
     void linkStateChanged(Interface &iface) override;

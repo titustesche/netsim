@@ -24,6 +24,7 @@ private:
     void tracert(const QString &target);
     void ipconfig();
     void arp();
+    QString sendFailureReason(Ipv4Address target) const;
     void setBusy(bool busy);
 
     Pc &m_pc;

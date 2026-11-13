@@ -67,6 +67,21 @@ void PcShell::execute(const QString &line)
     }
 }
 
+// Why this PC cannot send to `target` at all, or "" if it can. Real Windows only says
+// "General failure"; naming the cause is the point of a teaching tool.
+QString PcShell::sendFailureReason(Ipv4Address target) const
+{
+    const Interface &nic = m_pc.nic();
+    if (!nic.hasAddress)
+        return "This PC has no IP address. Set one in the Config tab.";
+    if (!nic.network().contains(target) && !m_pc.hasGateway) {
+        return QString("%1 is outside this PC's subnet %2 and the PC has no default gateway.\n"
+                       "Set the gateway to the router's address in this subnet (Config tab).")
+            .arg(target.toString(), nic.network().toString());
+    }
+    return {};
+}
+
 void PcShell::ping(const QString &target)
 {
     const Ipv4Address address = *Ipv4Address::parse(target);
@@ -89,6 +104,9 @@ void PcShell::ping(const QString &target)
         case ProbeResult::TtlExpired:
             out(QString("Reply from %1: TTL expired in transit.\n").arg(r.from.toString()));
             break;
+        case ProbeResult::SendFailed:
+            out("PING: transmit failed. General failure.\n");
+            break;
         }
     };
     m_ping->onFinished = [this, name](int sent, int received, Time min, Time max, Time avg) {
@@ -96,6 +114,11 @@ void PcShell::ping(const QString &target)
         out(QString("\nPing statistics for %1:\n"
                     "    Packets: Sent = %2, Received = %3, Lost = %4 (%5% loss),\n")
                 .arg(name).arg(sent).arg(received).arg(lost).arg(sent ? lost * 100 / sent : 0));
+        if (sent > 0 && received == 0) {
+            const QString reason = sendFailureReason(*Ipv4Address::parse(name));
+            if (!reason.isEmpty())
+                out(reason + "\n");
+        }
         if (received > 0) {
             out(QString("Approximate round trip times in milli-seconds:\n"
                         "    Minimum = %1ms, Maximum = %2ms, Average = %3ms\n")
@@ -114,7 +137,14 @@ void PcShell::tracert(const QString &target)
     out(QString("\nTracing route to %1 over a maximum of 30 hops:\n\n").arg(address.toString()));
 
     m_trace = std::make_unique<TracerouteProcess>(ipHostOf(m_pc), address);
-    m_trace->onHop = [this](const TracerouteProcess::Hop &hop) {
+    m_trace->onHop = [this, address](const TracerouteProcess::Hop &hop) {
+        if (hop.probes.front().status == ProbeResult::SendFailed) {
+            out("Transmit error: General failure.\n");
+            const QString reason = sendFailureReason(address);
+            if (!reason.isEmpty())
+                out(reason + "\n");
+            return;
+        }
         QString line = QString("%1").arg(hop.ttl, 3);
         Ipv4Address from;
         bool answered = false, unreachable = false;

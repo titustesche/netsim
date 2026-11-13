@@ -5,7 +5,8 @@
 namespace sim {
 
 struct ProbeResult {
-    enum Status { Reply, Timeout, Unreachable, TtlExpired };
+    // SendFailed: the device itself could not send (no address, no gateway, no route).
+    enum Status { Reply, Timeout, Unreachable, TtlExpired, SendFailed };
     Status status = Timeout;
     Ipv4Address from; // who answered (unset for Timeout)
     Time rtt = 0;
@@ -16,7 +17,7 @@ struct ProbeResult {
 // What a ping/traceroute needs from a device; lets the processes run on PCs and routers alike.
 struct IpHost {
     IpStack *ip = nullptr; // null for devices without IP (switches)
-    std::function<void(Ipv4Packet)> send;
+    std::function<bool(Ipv4Packet)> send; // false: could not be sent
     Simulator *sim = nullptr;
 };
 IpHost ipHostOf(Device &device);
@@ -41,6 +42,7 @@ public:
 
 private:
     void sendNext();
+    void failProbe(int sequence);
     void complete(ProbeResult result);
     void finish();
 

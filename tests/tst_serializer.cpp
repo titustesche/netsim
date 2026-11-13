@@ -173,7 +173,8 @@ private slots:
         Router *r = addRouter(t);
         r->setInterfaceAddress(port(r, 0), ip("10.0.1.1"), 24);
         t.connect(pc->nic(), port(r, 0));
-        QCOMPARE(messages(t), QStringList({"GigabitEthernet0/0 is cabled but administratively down",
+        QCOMPARE(messages(t), QStringList({"No default gateway: PC1 can only reach its own subnet 10.0.5.0/24",
+                                           "GigabitEthernet0/0 is cabled but administratively down",
                                            "FastEthernet0 (10.0.5.0/24) and Router1 GigabitEthernet0/0 (10.0.1.0/24) are in different subnets"}));
     }
     void switchingLoop()

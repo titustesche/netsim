@@ -208,6 +208,16 @@ std::vector<Diagnostic> Topology::diagnostics() const
         if (dev->kind() == DeviceKind::Pc) {
             const Pc *pc = static_cast<const Pc *>(dev.get());
             const Interface &nic = pc->nic();
+            if (nic.hasAddress && !pc->hasGateway && nic.link) {
+                // Only worth a hint when there is a router to use: an isolated LAN needs no gateway.
+                bool routerPresent = false;
+                for (Interface *other : broadcastDomain(nic))
+                    routerPresent = routerPresent || other->device->kind() == DeviceKind::Router;
+                if (routerPresent) {
+                    out.push_back({dev->id(), QString("No default gateway: %1 can only reach its own subnet %2")
+                                                  .arg(dev->hostname, nic.network().toString())});
+                }
+            }
             if (nic.hasAddress && pc->hasGateway) {
                 if (!nic.network().contains(pc->gateway)) {
                     out.push_back({dev->id(), QString("Gateway %1 is outside the PC's subnet %2")

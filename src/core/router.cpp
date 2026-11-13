@@ -10,7 +10,7 @@ Router::Router(Topology &topology, int id) : Device(topology, id, DeviceKind::Ro
 {
     for (int n = 0; n < 4; ++n)
         addInterface(QString("GigabitEthernet0/%1").arg(n), false);
-    m_ip.originate = [this](Ipv4Packet packet) { sendPacket(std::move(packet)); };
+    m_ip.originate = [this](Ipv4Packet packet) { return sendPacket(std::move(packet)); };
 }
 
 Result Router::setInterfaceAddress(Interface &iface, Ipv4Address address, int prefix)
@@ -113,20 +113,21 @@ std::optional<Route> Router::lookup(Ipv4Address destination) const
     return best;
 }
 
-void Router::sendPacket(Ipv4Packet packet)
+bool Router::sendPacket(Ipv4Packet packet)
 {
     if (m_ip.loopbackIfLocal(packet))
-        return;
+        return true;
     const std::optional<Route> route = lookup(packet.dst);
     if (!route) {
         EthernetFrame frame;
         frame.payload = packet;
         traceEvent(nullptr, TraceAction::Dropped, frame, "no route to host");
-        return;
+        return false;
     }
     if (packet.src.isNull())
         packet.src = route->iface->address;
     m_ip.sendVia(*route->iface, route->connected ? packet.dst : route->nextHop, packet);
+    return true;
 }
 
 void Router::sendIcmpError(Interface &in, const Ipv4Packet &offending, IcmpMessage::Type type)

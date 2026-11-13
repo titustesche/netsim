@@ -247,6 +247,7 @@ void IosSession::ping(const QString &target)
         switch (r.status) {
         case ProbeResult::Reply: out("!"); break;
         case ProbeResult::Timeout: out("."); break;
+        case ProbeResult::SendFailed: out("."); break;
         case ProbeResult::Unreachable: out("U"); break;
         case ProbeResult::TtlExpired: out("&"); break;
         }
@@ -276,7 +277,7 @@ void IosSession::traceroute(const QString &target)
         QString line = QString("%1   ").arg(hop.ttl, 3);
         bool addressShown = false;
         for (const ProbeResult &probe : hop.probes) {
-            if (probe.status == ProbeResult::Timeout) {
+            if (probe.status == ProbeResult::Timeout || probe.status == ProbeResult::SendFailed) {
                 line += "*  ";
                 continue;
             }
