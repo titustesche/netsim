@@ -15,8 +15,20 @@ int main(int argc, char *argv[])
 {
     QGuiApplication app(argc, argv);
     app.setApplicationName("NetSim");
+    app.setApplicationDisplayName("NetSim");
     app.setApplicationVersion("0.1");
-    QQuickStyle::setStyle("Basic");
+    // Stock controls (switches, pop-up buttons, sliders, dialogs, scroll bars) use the
+    // platform's own look where Qt has one. QT_QUICK_CONTROLS_STYLE overrides this.
+    if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {
+#if defined(Q_OS_MACOS)
+        // The native style draws with AppKit, which needs the real window system.
+        QQuickStyle::setStyle(QGuiApplication::platformName() == "cocoa" ? "macOS" : "Basic");
+#elif defined(Q_OS_WIN)
+        QQuickStyle::setStyle("FluentWinUI3");
+#else
+        QQuickStyle::setStyle("Fusion");
+#endif
+    }
 
     QCommandLineParser parser;
     parser.setApplicationDescription("Network simulator");

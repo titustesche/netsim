@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls.Basic
+import QtQuick.Controls
 
 // Scrollback plus an input line for a device's command line.
 Rectangle {

@@ -4,6 +4,8 @@ import QtQuick.Layouts
 Rectangle {
     id: root
     required property var app
+    // On macOS, New / Open / Save are in the system menu bar and not repeated here.
+    readonly property bool mac: Qt.platform.os === "osx"
     height: 46
     color: Theme.surface
 
@@ -15,11 +17,11 @@ Rectangle {
         anchors.rightMargin: 10
         spacing: 6
 
-        Btn { text: "New"; tip: "New network (Ctrl+N)"; onClicked: root.app.newFile() }
-        Btn { text: "Open"; tip: "Open a network file (Ctrl+O)"; onClicked: root.app.openFile() }
-        Btn { text: "Save"; tip: "Save (Ctrl+S)"; onClicked: root.app.saveFile() }
+        Btn { visible: !root.mac; text: "New"; tip: "New network (Ctrl+N)"; onClicked: root.app.newFile() }
+        Btn { visible: !root.mac; text: "Open"; tip: "Open a network file (Ctrl+O)"; onClicked: root.app.openFile() }
+        Btn { visible: !root.mac; text: "Save"; tip: "Save (Ctrl+S)"; onClicked: root.app.saveFile() }
 
-        Rectangle { width: 1; height: 22; color: Theme.border; Layout.leftMargin: 6; Layout.rightMargin: 6 }
+        Rectangle { visible: !root.mac; width: 1; height: 22; color: Theme.border; Layout.leftMargin: 6; Layout.rightMargin: 6 }
 
         Btn {
             text: "Delete"

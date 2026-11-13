@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls.Basic
+import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
 
@@ -11,7 +11,78 @@ ApplicationWindow {
     minimumHeight: 560
     visible: true
     color: Theme.bg
-    title: (topology.fileName !== "" ? topology.fileName : "Untitled") + (topology.dirty ? " •" : "") + " — NetSim"
+    // Just the document: Qt appends the application name where the platform expects it
+    // (not on macOS, where a window title is the document name).
+    title: (topology.fileName !== "" ? topology.fileName : "Untitled") + (topology.dirty ? " •" : "")
+
+    // On macOS this becomes the system menu bar at the top of the screen; elsewhere it is
+    // a menu bar inside the window. Single-key tool shortcuts are deliberately not menu
+    // shortcuts: a native menu would swallow those keys while typing in a field.
+    menuBar: MenuBar {
+        Menu {
+            title: qsTr("&File")
+            Action { text: qsTr("&New"); shortcut: StandardKey.New; onTriggered: app.newFile() }
+            Action { text: qsTr("&Open…"); shortcut: StandardKey.Open; onTriggered: app.openFile() }
+            MenuSeparator { }
+            Action { text: qsTr("&Save"); shortcut: StandardKey.Save; onTriggered: app.saveFile() }
+            Action { text: qsTr("Save &As…"); shortcut: StandardKey.SaveAs; onTriggered: app.saveFileAs() }
+            MenuSeparator { }
+            // Qt moves these two into the application menu on macOS.
+            Action { text: qsTr("About NetSim"); onTriggered: aboutDialog.open() }
+            Action { text: qsTr("Quit NetSim"); shortcut: StandardKey.Quit; onTriggered: app.close() }
+        }
+        Menu {
+            title: qsTr("&Edit")
+            Action { text: qsTr("Select &All"); shortcut: StandardKey.SelectAll; onTriggered: app.selectAll() }
+            Action {
+                text: qsTr("&Delete Selection")
+                enabled: app.selectionCount > 0 || app.selectedLinkId >= 0
+                onTriggered: app.deleteSelection()
+            }
+        }
+        Menu {
+            title: qsTr("&View")
+            Action { text: qsTr("Zoom &In"); shortcut: StandardKey.ZoomIn; onTriggered: canvas.zoomAt(canvas.width / 2, canvas.height / 2, 1.2) }
+            Action { text: qsTr("Zoom &Out"); shortcut: StandardKey.ZoomOut; onTriggered: canvas.zoomAt(canvas.width / 2, canvas.height / 2, 1 / 1.2) }
+            Action { text: qsTr("&Actual Size"); shortcut: "Ctrl+0"; onTriggered: canvas.zoomAt(canvas.width / 2, canvas.height / 2, 1 / canvas.zoom) }
+            Action { text: qsTr("Zoom to &Fit"); shortcut: "Ctrl+9"; onTriggered: canvas.fitToContent() }
+            MenuSeparator { }
+            Action {
+                text: qsTr("&Realtime Mode"); checkable: true
+                checked: simulation.mode === "realtime"
+                onTriggered: simulation.mode = "realtime"
+            }
+            Action {
+                text: qsTr("&Simulation Mode"); checkable: true
+                checked: simulation.mode === "simulation"
+                onTriggered: simulation.mode = "simulation"
+            }
+        }
+        Menu {
+            title: qsTr("&Tools")
+            Action { text: qsTr("Select") + "\t(V)"; checkable: true; checked: app.tool === "select"; onTriggered: app.tool = "select" }
+            Action { text: qsTr("Pan") + "\t(H)"; checkable: true; checked: app.tool === "pan"; onTriggered: app.tool = "pan" }
+            Action { text: qsTr("Cable") + "\t(C)"; checkable: true; checked: app.tool === "cable"; onTriggered: app.tool = "cable" }
+            MenuSeparator { }
+            Action { text: qsTr("Box") + "\t(B)"; checkable: true; checked: app.tool === "box"; onTriggered: app.tool = "box" }
+            Action { text: qsTr("Text") + "\t(T)"; checkable: true; checked: app.tool === "text"; onTriggered: app.tool = "text" }
+        }
+        Menu {
+            title: qsTr("&Simulation")
+            Action {
+                text: simulation.playing ? qsTr("&Pause") : qsTr("&Play")
+                enabled: simulation.mode === "simulation"
+                onTriggered: simulation.playing ? simulation.pause() : simulation.play()
+            }
+            Action {
+                text: qsTr("&Step"); shortcut: "Ctrl+Right"
+                enabled: simulation.mode === "simulation" && !simulation.playing
+                onTriggered: simulation.step()
+            }
+            MenuSeparator { }
+            Action { text: qsTr("&Clear Events"); onTriggered: simulation.reset() }
+        }
+    }
 
     // "select" | "pan" | "cable" | "place" | "box" | "text"
     property string tool: "select"
@@ -57,6 +128,12 @@ ApplicationWindow {
         }
     }
     function selectAll() {
+        // With a menu shortcut, Cmd+A arrives here even while typing: then it means the text.
+        const focused = app.activeFocusItem
+        if (focused && typeof focused.selectAll === "function" && typeof focused.cursorPosition === "number") {
+            focused.selectAll()
+            return
+        }
         tool = "select"
         setSelection(topology.devices.map(d => d.deviceId), topology.annotations.map(a => a.annotationId))
     }
@@ -229,6 +306,7 @@ ApplicationWindow {
         else
             saveDialog.open()
     }
+    function saveFileAs() { saveDialog.then = null; saveDialog.open() }
     property url currentFile: ""
     function doSave(url) {
         let target = url
@@ -342,6 +420,13 @@ ApplicationWindow {
         }
     }
     MessageDialog {
+        id: aboutDialog
+        title: "About NetSim"
+        text: "NetSim " + Qt.application.version
+        informativeText: "A network simulator for learning: build a topology, configure it, and watch the packets.\n\nOpens Cisco Packet Tracer files (.pkt)."
+        buttons: MessageDialog.Ok
+    }
+    MessageDialog {
         id: errorDialog
         title: "NetSim"
         buttons: MessageDialog.Ok
@@ -362,16 +447,13 @@ ApplicationWindow {
     }
 
     // ---- shortcuts ----
-    Shortcut { sequences: [StandardKey.New]; onActivated: app.newFile() }
-    Shortcut { sequences: [StandardKey.Open]; onActivated: app.openFile() }
-    Shortcut { sequences: [StandardKey.Save]; onActivated: app.saveFile() }
+    // New, Open, Save, Select All, zoom and Quit are menu actions (see menuBar).
     Shortcut { sequences: ["Delete", "Backspace"]; onActivated: app.deleteSelection() }
     Shortcut { sequence: "C"; onActivated: app.tool = "cable" }
     Shortcut { sequence: "V"; onActivated: app.tool = "select" }
     Shortcut { sequence: "H"; onActivated: app.tool = "pan" }
     Shortcut { sequence: "B"; onActivated: app.tool = "box" }
     Shortcut { sequence: "T"; onActivated: app.tool = "text" }
-    Shortcut { sequences: [StandardKey.SelectAll]; onActivated: app.selectAll() }
     Shortcut {
         sequence: "Escape"
         onActivated: {

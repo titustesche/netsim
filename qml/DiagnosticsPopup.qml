@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls.Basic
+import QtQuick.Controls
 
 // Lists likely configuration mistakes; clicking one selects the device concerned.
 Popup {

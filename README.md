@@ -49,6 +49,14 @@ configure it through forms or an IOS-style console, and check it with `ping` and
 - **Files:** save and open networks as `*.netsim.json`. `examples/three-routers.netsim.json`
   is a ready-made lab.
 
+## Platform look
+
+On macOS the app has a regular menu bar in the system bar (File, Edit, View, Tools,
+Simulation; About and Quit in the application menu), and switches, pop-up buttons,
+sliders, checkboxes, scroll bars and dialogs are drawn in the native macOS style, in
+light and dark mode. Windows uses Qt's Fluent style and Linux Fusion, with the menu bar
+inside the window. Set `QT_QUICK_CONTROLS_STYLE` to try another style.
+
 ## Using it
 
 1. Click **PC**, **Switch** or **Router** on the left, then click the canvas (or drag it there).

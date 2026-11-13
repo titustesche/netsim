@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls.Basic
+import QtQuick.Controls
 
 // The topology workspace: pan/zoom, devices, cables and animated packets.
 Item {

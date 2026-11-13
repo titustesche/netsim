@@ -49,7 +49,8 @@ Item {
         height: icon === "router" ? 44 : flat ? 24 : icon === "accesspoint" ? 16 : 40
         y: icon === "accesspoint" ? 6 : 0
         radius: icon === "router" ? 22 : 4
-        color: Theme.canvas
+        // Matches what is behind the icon: plain canvas, or canvas under the selection halo.
+        color: root.selected || root.cableSource ? Qt.tint(Theme.canvas, Qt.alpha(Theme.accent, 0.14)) : Theme.canvas
     }
     DeviceIcon {
         anchors.centerIn: parent
