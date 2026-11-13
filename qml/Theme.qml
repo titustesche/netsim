@@ -28,6 +28,11 @@ QtObject {
     readonly property color router: accent
     readonly property color sw: dark ? "#2dd4bf" : "#0d9488"
     readonly property color pc: dark ? "#a5b0c5" : "#475569"
+    readonly property color l3: dark ? "#a78bfa" : "#7c3aed"
+
+    // Cable media
+    readonly property color fibre: dark ? "#fb923c" : "#ea580c"
+    readonly property color serial: dark ? "#f472b6" : "#db2777"
 
     readonly property string mono: Qt.platform.os === "osx" ? "Menlo" : (Qt.platform.os === "windows" ? "Consolas" : "monospace")
     readonly property int fontSize: 13
@@ -38,7 +43,12 @@ QtObject {
     function kindColor(kind) {
         return kind === "arp" ? arp : kind === "error" ? icmpError : icmp
     }
-    function deviceColor(kind) {
-        return kind === "router" ? router : kind === "switch" ? sw : pc
+    // `icon` is one of pc | laptop | server | hub | switch | l3switch | router.
+    function deviceColor(icon) {
+        return icon === "router" ? router : icon === "l3switch" ? l3
+             : (icon === "switch" || icon === "hub") ? sw : pc
+    }
+    function cableColor(cable) {
+        return cable === "fiber" ? fibre : cable === "serial" ? serial : textMuted
     }
 }

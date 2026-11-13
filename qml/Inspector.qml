@@ -13,6 +13,8 @@ Rectangle {
 
     function showTerminal() { tab = 1; terminalView.focusInput() }
     onDeviceChanged: {
+        if (device && !device.hasTerminal)
+            tab = 0 // a hub has no command line
         nameField.error = ""
         if (device)
             nameField.text = device.hostname
@@ -29,7 +31,7 @@ Rectangle {
             Layout.margins: 12
             Layout.bottomMargin: 6
             spacing: 10
-            DeviceIcon { width: 34; height: 34; kind: root.device ? root.device.kind : "pc" }
+            DeviceIcon { width: 34; height: 34; kind: root.device ? root.device.icon : "pc" }
             ColumnLayout {
                 spacing: 2
                 Field {
@@ -46,6 +48,7 @@ Rectangle {
                     Keys.onEscapePressed: { error = ""; text = current; root.forceActiveFocus() }
                 }
                 Text { visible: nameField.error !== ""; text: nameField.error; color: Theme.bad; font.pixelSize: Theme.smallFont }
+                Text { text: root.device ? root.device.model : ""; color: Theme.textMuted; font.pixelSize: Theme.smallFont }
             }
             Btn { text: "✕"; tip: "Close"; onClicked: root.app.selectedDeviceId = -1 }
         }
@@ -57,6 +60,7 @@ Rectangle {
             spacing: 4
             Btn { text: "Config"; checked: root.tab === 0; onClicked: root.tab = 0 }
             Btn {
+                visible: root.device !== null && root.device.hasTerminal
                 text: root.device && root.device.kind === "pc" ? "Terminal" : "CLI"
                 checked: root.tab === 1
                 onClicked: root.showTerminal()
@@ -70,7 +74,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             currentIndex: root.tab
-            ConfigTab { device: root.device }
+            ConfigTab { device: root.device; onFailed: message => root.app.toast(message) }
             TerminalView { id: terminalView; terminal: root.device ? root.device.terminal : null }
         }
     }

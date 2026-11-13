@@ -7,8 +7,14 @@ configure it through forms or an IOS-style console, and check it with `ping` and
 
 ## What v0.1 does
 
-- **Devices:** PC (one NIC, default gateway), switch (24 + 2 ports, MAC learning),
-  router (4 interfaces, connected and static routes).
+- **Devices:** PC, laptop and server; hub; switches (2960-24TT, 2950-24, Switch-PT);
+  Layer 3 switch (3560-24PS: switchports, routed ports, `ip routing`); routers (2911,
+  1941, 2811, ISR 4331, generic 4-port).
+- **Modules:** routers take slot-in cards (HWIC-2T serial, HWIC-1GE-SFP fibre, HWIC-1FE;
+  NIM-2T and NIM-1GE-SFP for the 4331) from the Config tab.
+- **Cables:** copper straight-through and crossover, fibre and serial. The default
+  **Auto** cable picks the right one. A wrong copper cable can be plugged in, but the
+  link stays down and the hints badge says which cable is needed.
 - **Subnetting:** any prefix length /1–/32 (VLSM), with validation of network/broadcast
   addresses, overlapping router subnets and inconsistent routes. Each address shows its
   network, host range and broadcast address.
@@ -19,6 +25,7 @@ configure it through forms or an IOS-style console, and check it with `ping` and
 - **PC terminal:** `ping`, `tracert`, `ipconfig`, `arp -a`, `cls`, `help`.
 - **IOS console** (routers and switches): `enable`, `configure terminal`, `hostname`,
   `interface`, `ip address`, `shutdown` / `no shutdown`, `description`, `ip route`,
+  `clock rate`, `switchport` / `no switchport`, `ip routing`,
   `do`, `ping`, `traceroute`, `show ip interface brief`, `show ip route`,
   `show running-config`, `show arp`, `show mac address-table`, `show interfaces`,
   `clear arp-cache`, `clear mac address-table`. Abbreviations (`conf t`, `sh ip int br`),
@@ -74,6 +81,4 @@ servers and services, switch management IP, undo/redo.
 
 Requested for a later version:
 
-- more kinds of devices;
-- several models within a device family (different routers and switches);
-- slot-in expansion modules for routers, as in Packet Tracer.
+- wireless devices, VLANs on the Layer 3 switch (SVIs), switching modules for routers.

@@ -1,7 +1,9 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-// Tool and device palette. Click a device then click the canvas, or drag it onto the canvas.
+// Tools and the device catalog. Click a device then click the canvas, or drag it there.
+// Entries with a ▾ offer several models of the same family.
 Rectangle {
     id: root
     required property var app
@@ -9,34 +11,64 @@ Rectangle {
     color: Theme.surface
 
     // Emitted while a device is dragged out of the palette (scene coordinates).
-    signal dragMoved(string kind, point scenePos)
-    signal dragDropped(string kind, point scenePos)
+    signal dragMoved(string model, point scenePos)
+    signal dragDropped(string model, point scenePos)
     signal dragCancelled()
+
+    // Model currently offered by each multi-model entry.
+    property string switchModel: "2960-24TT"
+    property string routerModel: "2911"
+
+    function modelInfo(id) {
+        const families = topology.catalog
+        for (let f = 0; f < families.length; ++f)
+            for (let m = 0; m < families[f].models.length; ++m)
+                if (families[f].models[m].id === id)
+                    return families[f].models[m]
+        return null
+    }
+    function iconOf(id) { const info = modelInfo(id); return info ? info.icon : "pc" }
+    function modelsOf(ids) { return ids.map(id => modelInfo(id)).filter(m => m !== null) }
+    // Short label that fits under the icon: "2960-24TT" -> "2960".
+    function shortName(id) {
+        const info = modelInfo(id)
+        if (!info)
+            return ""
+        return info.name.replace(/-24.*$/, "").replace("Generic router", "Generic").replace("ISR ", "")
+    }
+
+    readonly property var cableLabels: ({ "auto": "Auto cable", "straight": "Straight", "cross": "Crossover", "fiber": "Fibre", "serial": "Serial" })
 
     Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.border }
 
-    component ToolEntry: Rectangle {
+    component Entry: Rectangle {
         id: entry
-        property string tool
+        property bool active: false
         property string label
         property string hint
-        property bool draggable: false
+        property string dragModel: ""    // non-empty: can be dragged onto the canvas
+        property bool hasMenu: false
+        signal activated()
+        signal menuRequested()
         default property alias content: holder.data
 
         Layout.fillWidth: true
         Layout.leftMargin: 8
         Layout.rightMargin: 9
-        implicitHeight: 66
+        implicitHeight: 60
         radius: Theme.radius
-        color: root.app.tool === tool ? Qt.alpha(Theme.accent, 0.18) : area.containsMouse ? Theme.surfaceAlt : "transparent"
-        border.width: root.app.tool === tool ? 1 : 0
+        color: active ? Qt.alpha(Theme.accent, 0.18) : area.containsMouse ? Theme.surfaceAlt : "transparent"
+        border.width: active ? 1 : 0
         border.color: Theme.accent
 
-        Item { id: holder; width: 36; height: 36; anchors.horizontalCenter: parent.horizontalCenter; y: 7 }
+        Item { id: holder; width: 32; height: 32; anchors.horizontalCenter: parent.horizontalCenter; y: 6 }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 6
+            anchors.bottomMargin: 5
+            width: parent.width - 6
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
             text: entry.label
             color: Theme.text
             font.pixelSize: Theme.smallFont
@@ -49,71 +81,160 @@ Rectangle {
             property point start
             onPressed: mouse => { start = Qt.point(mouse.x, mouse.y); dragging = false }
             onPositionChanged: mouse => {
-                if (!pressed || !entry.draggable)
+                if (!pressed || entry.dragModel === "")
                     return
                 if (!dragging && Math.hypot(mouse.x - start.x, mouse.y - start.y) > 6)
                     dragging = true
                 if (dragging)
-                    root.dragMoved(entry.tool, mapToItem(null, mouse.x, mouse.y))
+                    root.dragMoved(entry.dragModel, mapToItem(null, mouse.x, mouse.y))
             }
             onReleased: mouse => {
                 if (dragging) {
                     dragging = false
-                    root.dragDropped(entry.tool, mapToItem(null, mouse.x, mouse.y))
+                    root.dragDropped(entry.dragModel, mapToItem(null, mouse.x, mouse.y))
                 } else {
-                    root.app.tool = root.app.tool === entry.tool ? "select" : entry.tool
+                    entry.activated()
                 }
             }
             onCanceled: { dragging = false; root.dragCancelled() }
         }
-        Text {
-            visible: area.containsMouse && !area.pressed
-            parent: root
-            x: root.width + 6
-            y: entry.y + column.y + 20
-            z: 10
-            text: entry.hint
-            color: Theme.text
-            font.pixelSize: Theme.smallFont
-            padding: 6
-            Rectangle { z: -1; anchors.fill: parent; radius: 4; color: Theme.surface; border.color: Theme.border; border.width: 1 }
+        // Model / type chooser
+        Rectangle {
+            visible: entry.hasMenu
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 2
+            width: 18; height: 18; radius: 4
+            color: menuArea.containsMouse ? Theme.border : "transparent"
+            Text { anchors.centerIn: parent; text: "▾"; color: Theme.textMuted; font.pixelSize: 12 }
+            MouseArea { id: menuArea; anchors.fill: parent; hoverEnabled: true; onClicked: entry.menuRequested() }
+            ToolTip.visible: menuArea.containsMouse; ToolTip.delay: 500; ToolTip.text: "Choose a model"
         }
+        ToolTip.visible: area.containsMouse && !area.pressed && entry.hint !== ""
+        ToolTip.delay: 700
+        ToolTip.text: entry.hint
     }
 
-    ColumnLayout {
-        id: column
-        anchors.top: parent.top
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.topMargin: 10
-        spacing: 4
+    component DeviceEntry: Entry {
+        property string model
+        readonly property var info: root.modelInfo(model)
+        active: root.app.tool === "place" && root.app.placeModel === model
+        dragModel: model
+        hint: info ? info.name + " — " + info.description : ""
+        onActivated: active ? root.app.tool = "select" : root.app.startPlacing(model)
+        DeviceIcon { anchors.fill: parent; kind: parent.parent.info ? parent.parent.info.icon : "pc" }
+    }
 
-        ToolEntry {
-            tool: "select"; label: "Select"; hint: "Select and move devices (Esc)"
-            Text { anchors.centerIn: parent; text: "↖"; font.pixelSize: 24; color: Theme.text }
-        }
-        ToolEntry {
-            tool: "cable"; label: "Cable"; hint: "Click one device, then another, to connect them (C)"
-            Rectangle {
-                anchors.centerIn: parent; width: 30; height: 2.5; radius: 1; rotation: -35; color: Theme.text
-                Rectangle { width: 8; height: 8; radius: 4; color: Theme.ok; anchors.verticalCenter: parent.verticalCenter; x: -4 }
-                Rectangle { width: 8; height: 8; radius: 4; color: Theme.ok; anchors.verticalCenter: parent.verticalCenter; x: parent.width - 4 }
+    // Popup list shared by the model and cable choosers.
+    Popup {
+        id: chooser
+        property var items: []          // [{id, name, description}]
+        property string current: ""
+        property var choose: null       // function(id)
+        x: root.width + 4
+        width: 280
+        padding: 6
+        background: Rectangle { radius: Theme.radius + 2; color: Theme.surface; border.color: Theme.border; border.width: 1 }
+        contentItem: Column {
+            spacing: 2
+            Repeater {
+                model: chooser.items
+                Rectangle {
+                    required property var modelData
+                    width: 268
+                    height: 40
+                    radius: Theme.radius
+                    color: modelData.id === chooser.current ? Qt.alpha(Theme.accent, 0.18) : itemArea.containsMouse ? Theme.surfaceAlt : "transparent"
+                    Column {
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: 10
+                        Text { text: modelData.name; color: Theme.text; font.pixelSize: Theme.fontSize; font.weight: Font.Medium }
+                        Text { text: modelData.description; color: Theme.textMuted; font.pixelSize: Theme.smallFont; visible: text !== "" }
+                    }
+                    MouseArea {
+                        id: itemArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: { chooser.choose(modelData.id); chooser.close() }
+                    }
+                }
             }
         }
+    }
+    function openChooser(entry, items, current, choose) {
+        chooser.items = items
+        chooser.current = current
+        chooser.choose = choose
+        chooser.y = Math.max(4, Math.min(entry.mapToItem(root, 0, 0).y, root.height - items.length * 42 - 20))
+        chooser.open()
+    }
 
-        Rectangle { Layout.fillWidth: true; Layout.margins: 10; height: 1; color: Theme.border }
+    Flickable {
+        anchors.fill: parent
+        anchors.topMargin: 8
+        contentHeight: column.implicitHeight + 12
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
 
-        ToolEntry {
-            tool: "pc"; label: "PC"; hint: "End device with a terminal — click, then click the canvas (or drag)"; draggable: true
-            DeviceIcon { anchors.fill: parent; kind: "pc" }
-        }
-        ToolEntry {
-            tool: "switch"; label: "Switch"; hint: "Layer 2 switch, 26 ports"; draggable: true
-            DeviceIcon { anchors.fill: parent; kind: "switch" }
-        }
-        ToolEntry {
-            tool: "router"; label: "Router"; hint: "Router with 4 interfaces and static routing"; draggable: true
-            DeviceIcon { anchors.fill: parent; kind: "router" }
+        ColumnLayout {
+            id: column
+            width: root.width
+            spacing: 3
+
+            Entry {
+                label: "Select"; hint: "Select and move devices (Esc)"
+                active: root.app.tool === "select"
+                onActivated: root.app.tool = "select"
+                Text { anchors.centerIn: parent; text: "↖"; font.pixelSize: 22; color: Theme.text }
+            }
+            Entry {
+                id: cableEntry
+                label: root.cableLabels[root.app.cableType]
+                hint: root.app.cableType === "auto"
+                      ? "Click one device, then another: the right cable is chosen for you (C)"
+                      : "Click one device, then another, to connect them with this cable (C)"
+                active: root.app.tool === "cable"
+                hasMenu: true
+                onActivated: root.app.tool = active ? "select" : "cable"
+                onMenuRequested: root.openChooser(cableEntry, [
+                    { id: "auto", name: "Automatic", description: "Picks the cable the two ports need" },
+                    { id: "straight", name: "Copper straight-through", description: "Unlike devices: PC or router to switch or hub" },
+                    { id: "cross", name: "Copper crossover", description: "Like devices: switch to switch, PC to PC or router" },
+                    { id: "fiber", name: "Fibre", description: "Between fibre ports" },
+                    { id: "serial", name: "Serial", description: "Between router serial ports (needs a serial module)" }
+                ], root.app.cableType, id => { root.app.cableType = id; root.app.tool = "cable" })
+                Rectangle {
+                    anchors.centerIn: parent; width: 28; height: 2.5; radius: 1; rotation: -35
+                    color: root.app.cableType === "auto" ? Theme.text : Theme.cableColor(root.app.cableType)
+                    Rectangle { width: 8; height: 8; radius: 4; color: Theme.ok; anchors.verticalCenter: parent.verticalCenter; x: -4 }
+                    Rectangle { width: 8; height: 8; radius: 4; color: Theme.ok; anchors.verticalCenter: parent.verticalCenter; x: parent.width - 4 }
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.margins: 8; height: 1; color: Theme.border }
+
+            DeviceEntry { model: "PC-PT"; label: "PC" }
+            DeviceEntry { model: "Laptop-PT"; label: "Laptop" }
+            DeviceEntry { model: "Server-PT"; label: "Server" }
+
+            Rectangle { Layout.fillWidth: true; Layout.margins: 8; height: 1; color: Theme.border }
+
+            DeviceEntry { model: "Hub-PT"; label: "Hub" }
+            DeviceEntry {
+                id: switchEntry
+                model: root.switchModel; label: root.shortName(model)
+                hasMenu: true
+                onMenuRequested: root.openChooser(switchEntry, root.modelsOf(["2960-24TT", "2950-24", "Switch-PT"]), root.switchModel,
+                                                  id => { root.switchModel = id; root.app.startPlacing(id) })
+            }
+            DeviceEntry { model: "3560-24PS"; label: "L3 switch" }
+            DeviceEntry {
+                id: routerEntry
+                model: root.routerModel; label: root.shortName(model)
+                hasMenu: true
+                onMenuRequested: root.openChooser(routerEntry, root.modelsOf(["2911", "1941", "2811", "ISR4331", "Router-Generic"]), root.routerModel,
+                                                  id => { root.routerModel = id; root.app.startPlacing(id) })
+            }
         }
     }
 }

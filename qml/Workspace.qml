@@ -82,7 +82,7 @@ Item {
     MouseArea {
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-        cursorShape: ["pc", "switch", "router"].includes(root.app.tool) ? Qt.CrossCursor : pressed && moved ? Qt.ClosedHandCursor : Qt.ArrowCursor
+        cursorShape: root.app.tool === "place" ? Qt.CrossCursor : pressed && moved ? Qt.ClosedHandCursor : Qt.ArrowCursor
         property point last
         property bool moved: false
         onPressed: mouse => {
@@ -286,7 +286,7 @@ Item {
             font.pixelSize: 12
             text: root.app.tool === "cable"
                   ? (root.app.cableFromId >= 0 ? "Now click the device to connect to — Esc to cancel" : "Click the first device to cable")
-                  : ["pc", "switch", "router"].includes(root.app.tool) ? "Click on the canvas to place the device — Esc to cancel" : ""
+                  : root.app.tool === "place" ? "Click on the canvas to place the device — Esc to cancel" : ""
         }
     }
 
@@ -338,6 +338,35 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.selectedLink && topology.device(root.selectedLink.b) ? topology.device(root.selectedLink.b).hostname : ""
                 color: Theme.text; font.pixelSize: 12; font.weight: Font.Medium
+            }
+            ComboBox {
+                id: cablePicker
+                anchors.verticalCenter: parent.verticalCenter
+                implicitWidth: 190
+                implicitHeight: 30
+                font.pixelSize: 12
+                model: topology.cableTypes
+                textRole: "name"
+                valueRole: "id"
+                // Shows the cable actually fitted; "Automatic" is an action, not a state.
+                currentIndex: {
+                    const cable = root.selectedLink ? root.selectedLink.cable : ""
+                    for (let i = 0; i < topology.cableTypes.length; ++i)
+                        if (topology.cableTypes[i].id === cable)
+                            return i
+                    return 0
+                }
+                onActivated: index => {
+                    const error = topology.setLinkCable(root.app.selectedLinkId, valueAt(index))
+                    if (error !== "")
+                        root.app.toast(error)
+                }
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: root.selectedLink !== null && !root.selectedLink.cableOk
+                text: root.selectedLink ? "⚠ wrong cable — needs " + root.selectedLink.cableNeeded : ""
+                color: Theme.warn; font.pixelSize: 12; font.weight: Font.Medium
             }
             Btn { anchors.verticalCenter: parent.verticalCenter; text: "Remove cable"; onClicked: root.app.deleteSelection() }
         }

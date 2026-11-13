@@ -8,6 +8,11 @@ Flickable {
     id: root
     property var device: null
     readonly property string kind: device ? device.kind : ""
+    readonly property bool canRoute: device ? device.canRoute : false
+    readonly property bool hasMacTable: device ? device.hasMacTable : false
+    // Devices whose ports are listed compactly: switches, hubs, layer 3 switches.
+    readonly property bool portList: kind === "switch" || kind === "hub" || kind === "l3switch"
+    signal failed(string message)
     property bool showAllPorts: false
 
     contentWidth: width
@@ -51,7 +56,7 @@ Flickable {
             font.pixelSize: 10
             font.weight: Font.Medium
             color: parent.operUp ? Theme.ok : !parent.adminUp ? Theme.textMuted : Theme.bad
-            text: parent.operUp ? "up" : !parent.adminUp ? "disabled" : parent.connected ? "down — far end disabled" : "down — no cable"
+            text: parent.operUp ? "up" : !parent.adminUp ? "disabled" : parent.connected ? "down — check far end or cable" : "down — no cable"
         }
     }
 
@@ -221,13 +226,61 @@ Flickable {
         }
 
         // ---------- Router interfaces ----------
+        // ---------- Module slots ----------
+        SectionTitle { text: "Modules"; visible: root.device !== null && root.device.slots.length > 0 }
+        Card {
+            visible: root.device !== null && root.device.slots.length > 0
+            Text {
+                Layout.fillWidth: true
+                text: "Slot-in cards add ports, such as serial or fibre. Changing a card unplugs the cables on it."
+                color: Theme.textMuted; font.pixelSize: Theme.smallFont; wrapMode: Text.WordWrap
+            }
+            Repeater {
+                model: root.device ? root.device.slots.length : 0
+                RowLayout {
+                    id: slotRow
+                    required property int index
+                    readonly property var info: root.device && index < root.device.slots.length ? root.device.slots[index] : null
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text {
+                        text: slotRow.info ? "Slot " + slotRow.info.slot : ""
+                        color: Theme.text; font.pixelSize: Theme.fontSize; Layout.preferredWidth: 48
+                    }
+                    ComboBox {
+                        id: moduleBox
+                        Layout.fillWidth: true
+                        implicitHeight: 30
+                        font.pixelSize: 12
+                        readonly property var choices: slotRow.info
+                            ? [{ id: "", label: "Empty" }].concat(slotRow.info.options.map(o => ({ id: o.id, label: o.id + " — " + o.description })))
+                            : []
+                        model: choices
+                        textRole: "label"
+                        currentIndex: {
+                            for (let i = 0; i < choices.length; ++i)
+                                if (slotRow.info && choices[i].id === slotRow.info.module)
+                                    return i
+                            return 0
+                        }
+                        onActivated: i => {
+                            const error = root.device.setModule(slotRow.info.slot, choices[i].id)
+                            if (error !== "")
+                                root.failed(error)
+                        }
+                    }
+                }
+            }
+        }
+
         SectionTitle { text: "Interfaces"; visible: root.kind === "router" }
         Repeater {
             model: root.kind === "router" ? root.device.interfaces.length : 0
             Card {
                 id: ifCard
                 required property int index
-                readonly property var iface: root.device && root.kind === "router" ? root.device.interfaces[index] : null
+                readonly property var iface: root.device && root.kind === "router" && index < root.device.interfaces.length
+                                             ? root.device.interfaces[index] : null
                 RowLayout {
                     Switch {
                         id: ifSwitch
@@ -256,17 +309,17 @@ Flickable {
         }
 
         // ---------- Static routes ----------
-        SectionTitle { text: "Static routes"; visible: root.kind === "router" }
+        SectionTitle { text: "Static routes"; visible: root.canRoute }
         Card {
-            visible: root.kind === "router"
+            visible: root.canRoute
             Text {
-                visible: root.kind === "router" && root.device.routes.length === 0
+                visible: root.canRoute && root.device.routes.length === 0
                 text: "No static routes. Connected networks are routed automatically."
                 color: Theme.textMuted; font.pixelSize: Theme.smallFont
                 wrapMode: Text.WordWrap; Layout.fillWidth: true
             }
             Repeater {
-                model: root.kind === "router" ? root.device.routes : []
+                model: root.canRoute ? root.device.routes : []
                 RowLayout {
                     required property var modelData
                     required property int index
@@ -308,43 +361,101 @@ Flickable {
             }
         }
 
-        // ---------- Switch ports ----------
-        SectionTitle { text: "Ports"; visible: root.kind === "switch" }
+        // ---------- Layer 3 switch: routing master switch ----------
+        SectionTitle { text: "Routing"; visible: root.kind === "l3switch" }
         Card {
-            visible: root.kind === "switch"
+            visible: root.kind === "l3switch"
+            RowLayout {
+                Switch {
+                    implicitHeight: 22; scale: 0.8
+                    checked: root.device ? root.device.ipRouting : false
+                    onToggled: root.device.setIpRouting(checked)
+                }
+                Text { text: "IP routing"; color: Theme.text; font.pixelSize: Theme.fontSize; font.weight: Font.Medium }
+            }
             Text {
-                visible: root.kind === "switch" && !root.showAllPorts && !root.device.interfaces.some(i => i.connected)
+                Layout.fillWidth: true
+                text: "Off by default, as on real hardware. While it is off the switch forwards nothing between its routed ports. "
+                      + "Mark a port as Routed below to give it an IP address."
+                color: Theme.textMuted; font.pixelSize: Theme.smallFont; wrapMode: Text.WordWrap
+            }
+        }
+
+        // ---------- Switch, hub and layer 3 switch ports ----------
+        SectionTitle { text: "Ports"; visible: root.portList }
+        Card {
+            visible: root.portList
+            Text {
+                visible: root.kind === "hub"
+                Layout.fillWidth: true
+                text: "A hub has nothing to configure: every frame it receives is repeated out of all other ports."
+                color: Theme.textMuted; font.pixelSize: Theme.smallFont; wrapMode: Text.WordWrap
+            }
+            Text {
+                visible: root.portList && !root.showAllPorts && !root.device.interfaces.some(i => i.connected || i.routable)
                 text: "No ports are cabled yet."
                 color: Theme.textMuted; font.pixelSize: Theme.smallFont
             }
             Repeater {
-                model: root.kind === "switch" ? root.device.interfaces.length : 0
-                RowLayout {
+                model: root.portList ? root.device.interfaces.length : 0
+                ColumnLayout {
+                    id: portRow
                     required property int index
-                    readonly property var iface: root.device && root.kind === "switch" ? root.device.interfaces[index] : null
-                    visible: iface && (root.showAllPorts || iface.connected)
+                    readonly property var iface: root.device && root.portList && index < root.device.interfaces.length
+                                                 ? root.device.interfaces[index] : null
+                    visible: iface && (root.showAllPorts || iface.connected || iface.routable)
                     Layout.fillWidth: true
-                    Switch {
-                        implicitHeight: 20; scale: 0.75
-                        checked: parent.iface ? parent.iface.adminUp : false
-                        onToggled: root.device.setAdminUp(parent.iface.name, checked)
+                    spacing: 4
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Switch {
+                            implicitHeight: 20; scale: 0.75
+                            checked: portRow.iface ? portRow.iface.adminUp : false
+                            onToggled: root.device.setAdminUp(portRow.iface.name, checked)
+                        }
+                        Text { text: portRow.iface ? portRow.iface.shortName : ""; color: Theme.text; font.family: Theme.mono; font.pixelSize: 12; Layout.preferredWidth: 52 }
+                        Text {
+                            Layout.fillWidth: true
+                            text: portRow.iface ? (portRow.iface.media !== "copper" ? portRow.iface.media + "  " : "")
+                                                  + (portRow.iface.peer !== "" ? "→ " + portRow.iface.peer : "") : ""
+                            color: Theme.textMuted; font.pixelSize: Theme.smallFont; elide: Text.ElideRight
+                        }
+                        CheckBox {
+                            visible: root.kind === "l3switch"
+                            text: "Routed"
+                            font.pixelSize: Theme.smallFont
+                            implicitHeight: 22
+                            checked: portRow.iface ? !portRow.iface.switchport : false
+                            onToggled: root.device.setSwitchport(portRow.iface.name, !checked)
+                            ToolTip.visible: hovered; ToolTip.delay: 600
+                            ToolTip.text: "Routed port (no switchport): takes an IP address instead of bridging"
+                        }
+                        StatusPill {
+                            adminUp: portRow.iface ? portRow.iface.adminUp : false
+                            operUp: portRow.iface ? portRow.iface.operUp : false
+                            connected: portRow.iface ? portRow.iface.connected : false
+                        }
                     }
-                    Text { text: parent.iface ? parent.iface.shortName : ""; color: Theme.text; font.family: Theme.mono; font.pixelSize: 12; Layout.preferredWidth: 52 }
-                    Text { Layout.fillWidth: true; text: parent.iface && parent.iface.peer !== "" ? "→ " + parent.iface.peer : ""; color: Theme.textMuted; font.pixelSize: Theme.smallFont; elide: Text.ElideRight }
-                    StatusPill {
-                        adminUp: parent.iface ? parent.iface.adminUp : false
-                        operUp: parent.iface ? parent.iface.operUp : false
-                        connected: parent.iface ? parent.iface.connected : false
+                    Loader {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 44
+                        active: portRow.iface !== null && portRow.iface.routable
+                        visible: active
+                        sourceComponent: AddressEditor { iface: portRow.iface }
                     }
                 }
             }
-            Btn { text: root.showAllPorts ? "Show cabled ports only" : "Show all 26 ports"; onClicked: root.showAllPorts = !root.showAllPorts }
+            Btn {
+                visible: root.portList
+                text: root.showAllPorts ? "Show cabled ports only" : "Show all " + (root.device ? root.device.interfaces.length : 0) + " ports"
+                onClicked: root.showAllPorts = !root.showAllPorts
+            }
         }
 
         // ---------- Live tables ----------
-        SectionTitle { text: "ARP table"; visible: root.kind === "pc" || root.kind === "router" }
+        SectionTitle { text: "ARP table"; visible: root.kind === "pc" || root.canRoute }
         Card {
-            visible: root.kind === "pc" || root.kind === "router"
+            visible: root.kind === "pc" || root.canRoute
             TableRow { header: true; cells: ["IP address", "MAC address", "Port"] }
             Text {
                 visible: root.device && root.device.arpTable.length === 0
@@ -352,13 +463,13 @@ Flickable {
                 color: Theme.textMuted; font.pixelSize: Theme.smallFont; wrapMode: Text.WordWrap; Layout.fillWidth: true
             }
             Repeater {
-                model: root.device && root.kind !== "switch" ? root.device.arpTable : []
+                model: root.device && (root.kind === "pc" || root.canRoute) ? root.device.arpTable : []
                 TableRow { required property var modelData; cells: [modelData.ip, modelData.mac, modelData.port] }
             }
         }
-        SectionTitle { text: "MAC address table"; visible: root.kind === "switch" }
+        SectionTitle { text: "MAC address table"; visible: root.hasMacTable }
         Card {
-            visible: root.kind === "switch"
+            visible: root.hasMacTable
             TableRow { header: true; cells: ["MAC address", "Port"] }
             Text {
                 visible: root.device && root.device.macTable.length === 0
@@ -366,7 +477,7 @@ Flickable {
                 color: Theme.textMuted; font.pixelSize: Theme.smallFont; wrapMode: Text.WordWrap; Layout.fillWidth: true
             }
             Repeater {
-                model: root.device && root.kind === "switch" ? root.device.macTable : []
+                model: root.device && root.hasMacTable ? root.device.macTable : []
                 TableRow { required property var modelData; cells: [modelData.mac, modelData.port] }
             }
         }

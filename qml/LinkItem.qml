@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Shapes
 
 // A cable between two devices, with a link light and an interface label at each end.
 Item {
@@ -18,17 +19,31 @@ Item {
     // Distance of lights/labels from the device centre, shortened for very short cables.
     readonly property real lightAt: Math.min(46, len * 0.3)
 
-    Rectangle {
+    // The cable. Crossover is dashed; fibre and serial have their own colours.
+    readonly property color cableColor: selected ? Theme.accent
+                                       : link.cable === "fiber" || link.cable === "serial" ? Theme.cableColor(link.cable)
+                                       : hit.containsMouse ? Theme.text : Theme.textMuted
+    Shape {
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+            strokeColor: root.cableColor
+            strokeWidth: (root.selected ? 3.5 : 2) + (root.link.cable === "serial" ? 1 : 0)
+            fillColor: "transparent"
+            capStyle: ShapePath.RoundCap
+            strokeStyle: root.link.cable === "cross" ? ShapePath.DashLine : ShapePath.SolidLine
+            dashPattern: [5, 4]
+            startX: root.ax; startY: root.ay
+            PathLine { x: root.bx; y: root.by }
+        }
+    }
+    // Hit area along the cable
+    Item {
         x: root.ax
         y: root.ay - height / 2
         width: root.len
-        height: root.selected ? 3.5 : 2
-        radius: height / 2
-        color: root.selected ? Theme.accent : hit.containsMouse ? Theme.text : Theme.textMuted
+        height: 16
         transformOrigin: Item.Left
         rotation: Math.atan2(root.by - root.ay, root.bx - root.ax) * 180 / Math.PI
-        antialiasing: true
-
         MouseArea {
             id: hit
             anchors.centerIn: parent

@@ -13,8 +13,13 @@ ApplicationWindow {
     color: Theme.bg
     title: (topology.fileName !== "" ? topology.fileName : "Untitled") + (topology.dirty ? " •" : "") + " — NetSim"
 
-    // "select" | "cable" | "pc" | "switch" | "router"
+    // "select" | "cable" | "place"
     property string tool: "select"
+    // Catalog id of the device the place tool puts down, e.g. "2911".
+    property string placeModel: "PC-PT"
+    // "auto" | "straight" | "cross" | "fiber" | "serial"
+    property string cableType: "auto"
+    function startPlacing(model) { placeModel = model; tool = "place" }
     property int selectedDeviceId: -1
     property int selectedLinkId: -1
     property int cableFromId: -1
@@ -32,8 +37,8 @@ ApplicationWindow {
     function selectDevice(id) { selectedLinkId = -1; selectedDeviceId = id; pulseDevice(id) }
 
     function canvasClicked(worldPos) {
-        if (tool === "pc" || tool === "switch" || tool === "router") {
-            const id = topology.addDevice(tool, worldPos.x, worldPos.y)
+        if (tool === "place") {
+            const id = topology.addDevice(placeModel, worldPos.x, worldPos.y)
             tool = "select"
             selectedLinkId = -1
             selectedDeviceId = id
@@ -50,7 +55,7 @@ ApplicationWindow {
                 cableFromId = id
             } else if (cableFromId !== id) {
                 const from = cableFromId
-                const error = topology.connectDevices(from, id)
+                const error = topology.connectDevices(from, id, cableType)
                 cableFromId = -1
                 if (error !== "")
                     toast(error)
@@ -222,7 +227,7 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 app: app
                 onDragMoved: (kind, scenePos) => {
-                    ghost.kind = kind
+                    ghost.kind = palette.iconOf(kind)
                     const p = app.contentItem.mapFromItem(null, scenePos.x, scenePos.y)
                     ghost.x = p.x - ghost.width / 2
                     ghost.y = p.y - ghost.height / 2
@@ -233,7 +238,7 @@ ApplicationWindow {
                     if (!canvas.containsScene(scenePos))
                         return
                     const w = canvas.sceneToWorld(scenePos)
-                    app.tool = kind
+                    app.startPlacing(kind)
                     app.canvasClicked(w)
                 }
                 onDragCancelled: ghost.visible = false
@@ -280,6 +285,6 @@ ApplicationWindow {
         opacity: toastTimer.running ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: 200 } }
         Text { id: toastText; anchors.centerIn: parent; color: "white"; font.pixelSize: Theme.fontSize }
-        Timer { id: toastTimer; interval: 3200 }
+        Timer { id: toastTimer; interval: 4500 }
     }
 }

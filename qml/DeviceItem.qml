@@ -43,15 +43,17 @@ Item {
     // Opaque backing so cables end at the icon instead of showing through it.
     Rectangle {
         anchors.centerIn: parent
-        width: root.device && root.device.kind === "router" ? 44 : 50
-        height: root.device && root.device.kind === "router" ? 44 : root.device && root.device.kind === "switch" ? 24 : 40
-        radius: root.device && root.device.kind === "router" ? 22 : 4
+        readonly property string icon: root.device ? root.device.icon : "pc"
+        readonly property bool flat: icon === "switch" || icon === "l3switch" || icon === "hub"
+        width: icon === "router" ? 44 : icon === "server" ? 30 : 50
+        height: icon === "router" ? 44 : flat ? 24 : 40
+        radius: icon === "router" ? 22 : 4
         color: Theme.canvas
     }
     DeviceIcon {
         anchors.centerIn: parent
         width: 52; height: 52
-        kind: root.device ? root.device.kind : "pc"
+        kind: root.device ? root.device.icon : "pc"
     }
     Text {
         anchors.horizontalCenter: parent.horizontalCenter
