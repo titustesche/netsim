@@ -1,6 +1,7 @@
 #include "app/devtools.h"
 
 #include <QCoreApplication>
+#include <QCursor>
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -78,6 +79,13 @@ void next(std::shared_ptr<Script> script)
                           Qt::NoScrollPhase, false);
         QCoreApplication::sendEvent(window, &event);
         pause = 20;
+    } else if (name == "cursor" && args.size() == 1) {
+        // Sets a cursor shape on the window (to find shapes the platform cannot create).
+        printf("cursor %d\n", args[0].toInt());
+        fflush(stdout);
+        window->setCursor(QCursor(Qt::CursorShape(args[0].toInt())));
+        QCoreApplication::processEvents();
+        pause = 60;
     } else if (name == "eval") {
         // Evaluates JavaScript in the main window's scope and prints the result.
         QQmlExpression expression(qmlContext(window), window, rest);

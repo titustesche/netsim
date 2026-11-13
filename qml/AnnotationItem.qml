@@ -27,7 +27,9 @@ Item {
         property bool moved: false
         hoverEnabled: true
         preventStealing: true
-        cursorShape: Qt.SizeAllCursor
+        // Not Qt.SizeAllCursor: with Qt 6.11 on current macOS, showing it (or Qt.WaitCursor)
+        // crashes inside the platform plugin (QImage::toCGImage). The hand cursors are native.
+        cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
         onPressed: mouse => {
             root.world.forceActiveFocus()
             last = mapToItem(root.world, mouse.x, mouse.y)
