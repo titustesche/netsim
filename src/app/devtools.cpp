@@ -55,6 +55,13 @@ void next(std::shared_ptr<Script> script)
         mouse(window, QEvent::MouseMove, p, Qt::NoButton, Qt::NoButton);
         mouse(window, QEvent::MouseButtonPress, p, Qt::LeftButton, Qt::LeftButton);
         mouse(window, QEvent::MouseButtonRelease, p, Qt::LeftButton, Qt::NoButton);
+    } else if (name == "dblclick" && args.size() == 2) {
+        const QPointF p(args[0].toDouble(), args[1].toDouble());
+        mouse(window, QEvent::MouseMove, p, Qt::NoButton, Qt::NoButton);
+        mouse(window, QEvent::MouseButtonPress, p, Qt::LeftButton, Qt::LeftButton);
+        mouse(window, QEvent::MouseButtonRelease, p, Qt::LeftButton, Qt::NoButton);
+        mouse(window, QEvent::MouseButtonDblClick, p, Qt::LeftButton, Qt::LeftButton);
+        mouse(window, QEvent::MouseButtonRelease, p, Qt::LeftButton, Qt::NoButton);
     } else if (name == "drag" && args.size() == 4) {
         const QPointF a(args[0].toDouble(), args[1].toDouble()), b(args[2].toDouble(), args[3].toDouble());
         mouse(window, QEvent::MouseMove, a, Qt::NoButton, Qt::NoButton);
@@ -87,7 +94,10 @@ void next(std::shared_ptr<Script> script)
         static const QHash<QString, int> keys = {
             {"enter", Qt::Key_Return}, {"tab", Qt::Key_Tab}, {"escape", Qt::Key_Escape},
             {"delete", Qt::Key_Delete}, {"backspace", Qt::Key_Backspace}, {"up", Qt::Key_Up}, {"down", Qt::Key_Down}, {"c", Qt::Key_C}};
-        key(window, keys.value(rest, 0), rest == "c" ? "c" : QString());
+        if (rest.size() == 1) // a letter key, e.g. a single-key shortcut
+            key(window, rest.toUpper().at(0).unicode(), rest);
+        else
+            key(window, keys.value(rest, 0));
     } else if (name == "wait") {
         pause = rest.toInt();
     } else if (name == "shot") {

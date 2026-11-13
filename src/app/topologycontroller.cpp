@@ -1,10 +1,12 @@
 #include "app/topologycontroller.h"
 
+#include "app/annotationobject.h"
 #include "app/deviceobject.h"
 #include "core/serializer.h"
 
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QSet>
 
@@ -267,10 +269,64 @@ QStringList TopologyController::freePorts(int deviceId) const
     return ports;
 }
 
+AnnotationObject *TopologyController::createAnnotation(const QString &kind)
+{
+    auto *object = new AnnotationObject(++m_lastAnnotationId, kind, this);
+    connect(object, &AnnotationObject::edited, this, &TopologyController::markDirty);
+    m_annotations << object;
+    return object;
+}
+
+int TopologyController::addAnnotation(const QString &kind, qreal x, qreal y, qreal width, qreal height,
+                                      const QString &color)
+{
+    if (kind != "box" && kind != "text")
+        return -1;
+    AnnotationObject *object = createAnnotation(kind);
+    object->setColor(color);
+    object->setGeometry(x, y, width, height);
+    emit annotationsChanged();
+    markDirty();
+    return object->annotationId();
+}
+
+void TopologyController::removeAnnotation(int id)
+{
+    for (int i = 0; i < m_annotations.size(); ++i) {
+        auto *object = static_cast<AnnotationObject *>(m_annotations[i]);
+        if (object->annotationId() != id)
+            continue;
+        m_annotations.removeAt(i);
+        object->deleteLater();
+        emit annotationsChanged();
+        markDirty();
+        return;
+    }
+}
+
+QObject *TopologyController::annotation(int id) const
+{
+    for (QObject *object : m_annotations) {
+        if (static_cast<AnnotationObject *>(object)->annotationId() == id)
+            return object;
+    }
+    return nullptr;
+}
+
+void TopologyController::clearAnnotations()
+{
+    for (QObject *object : std::as_const(m_annotations))
+        object->deleteLater();
+    m_annotations.clear();
+    m_lastAnnotationId = 0;
+    emit annotationsChanged();
+}
+
 void TopologyController::newFile()
 {
     emit aboutToReset();
     dropAllObjects();
+    clearAnnotations();
     m_loading = true;
     m_topology.clear();
     m_loading = false;
@@ -284,7 +340,13 @@ QString TopologyController::save(const QUrl &url)
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return QString("Cannot write %1: %2").arg(path, file.errorString());
-    const QByteArray data = QJsonDocument(toJson(m_topology)).toJson();
+    QJsonObject root = toJson(m_topology);
+    QJsonArray notes;
+    for (QObject *object : std::as_const(m_annotations))
+        notes.append(static_cast<AnnotationObject *>(object)->toJson());
+    if (!notes.isEmpty())
+        root["annotations"] = notes;
+    const QByteArray data = QJsonDocument(root).toJson();
     if (file.write(data) != data.size())
         return QString("Cannot write %1: %2").arg(path, file.errorString());
     setFile(QFileInfo(path).fileName(), false);
@@ -311,9 +373,16 @@ QString TopologyController::load(const QUrl &url)
     }
     emit aboutToReset();
     dropAllObjects();
+    clearAnnotations();
     m_loading = true;
     const Result result = fromJson(doc.object(), m_topology);
+    for (const QJsonValue &value : doc.object()["annotations"].toArray()) {
+        const QJsonObject note = value.toObject();
+        if (AnnotationObject::isValid(note)) // a damaged note is skipped, not fatal
+            createAnnotation(note["kind"].toString())->fromJson(note);
+    }
     m_loading = false;
+    emit annotationsChanged();
     refresh();
     setFile(QFileInfo(path).fileName(), false);
     return result.error;

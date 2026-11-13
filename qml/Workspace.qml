@@ -78,35 +78,104 @@ Item {
         }
     }
 
-    // Background: click to place/deselect, drag to pan
+    // Background. What a left-drag does depends on the tool:
+    //   select: rubber band   pan: move the view   box: draw a box
+    // The right or middle button always pans, and a plain click places / deselects.
     MouseArea {
+        id: background
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-        cursorShape: root.app.tool === "place" ? Qt.CrossCursor : pressed && moved ? Qt.ClosedHandCursor : Qt.ArrowCursor
+        cursorShape: (root.app.tool === "place" || root.app.tool === "box") ? Qt.CrossCursor
+                   : root.app.tool === "text" ? Qt.IBeamCursor
+                   : root.app.tool === "pan" ? (pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
+                   : mode === "pan" ? Qt.ClosedHandCursor : Qt.ArrowCursor
+        property point start
         property point last
         property bool moved: false
+        property string mode: ""   // "", "pan", "band", "box" while dragging
+
         onPressed: mouse => {
             root.forceActiveFocus() // commits any field being edited; keys now go to shortcuts
-            last = Qt.point(mouse.x, mouse.y)
+            start = last = Qt.point(mouse.x, mouse.y)
             moved = false
+            mode = ""
         }
         onPositionChanged: mouse => {
             if (!pressed)
                 return
-            if (!moved && Math.hypot(mouse.x - last.x, mouse.y - last.y) < 4)
-                return
-            moved = true
-            root.panX += mouse.x - last.x
-            root.panY += mouse.y - last.y
+            if (!moved) {
+                if (Math.hypot(mouse.x - start.x, mouse.y - start.y) < 4)
+                    return
+                moved = true
+                const left = pressedButtons & Qt.LeftButton
+                mode = !left || root.app.tool === "pan" ? "pan"
+                     : root.app.tool === "select" ? "band"
+                     : root.app.tool === "box" ? "box" : "pan"
+            }
+            if (mode === "pan") {
+                root.panX += mouse.x - last.x
+                root.panY += mouse.y - last.y
+            } else {
+                band.x = Math.min(start.x, mouse.x)
+                band.y = Math.min(start.y, mouse.y)
+                band.width = Math.abs(mouse.x - start.x)
+                band.height = Math.abs(mouse.y - start.y)
+            }
             last = Qt.point(mouse.x, mouse.y)
         }
         onReleased: mouse => {
-            if (!moved && mouse.button === Qt.LeftButton)
-                root.app.canvasClicked(root.toWorld(mouse.x, mouse.y))
-            else if (!moved)
-                root.app.tool = "select"
+            const dragMode = mode
+            mode = ""
+            if (!moved) {
+                if (mouse.button !== Qt.LeftButton)
+                    root.app.tool = "select"
+                else if (root.app.tool === "box")
+                    root.createBox(root.toWorld(mouse.x - 120, mouse.y - 80), root.toWorld(mouse.x + 120, mouse.y + 80))
+                else
+                    root.app.canvasClicked(root.toWorld(mouse.x, mouse.y))
+                return
+            }
+            const a = root.toWorld(band.x, band.y)
+            const b = root.toWorld(band.x + band.width, band.y + band.height)
+            if (dragMode === "band")
+                root.selectInRect(a, b, mouse.modifiers & Qt.ShiftModifier)
+            else if (dragMode === "box")
+                root.createBox(a, b)
         }
+        onCanceled: mode = ""
     }
+    // Rubber band (selection) or the outline of a box being drawn.
+    Rectangle {
+        id: band
+        visible: background.mode === "band" || background.mode === "box"
+        z: 20
+        color: Qt.alpha(background.mode === "box" ? root.app.annotationColor : Theme.accent, 0.12)
+        border.color: background.mode === "box" ? root.app.annotationColor : Theme.accent
+        border.width: 1
+        radius: background.mode === "box" ? 8 * root.zoom : 0
+    }
+    function createBox(a, b) {
+        const id = topology.addAnnotation("box", a.x, a.y, b.x - a.x, b.y - a.y, root.app.annotationColor)
+        root.app.tool = "select"
+        root.app.setSelection([], [id])
+    }
+    // Selects devices whose centre, and annotations that lie entirely, inside the rectangle.
+    function selectInRect(a, b, additive) {
+        let devices = additive ? root.app.selectedDevices.slice() : []
+        let notes = additive ? root.app.selectedAnnotations.slice() : []
+        for (const d of topology.devices) {
+            if (d.x >= a.x && d.x <= b.x && d.y >= a.y && d.y <= b.y && !devices.includes(d.deviceId))
+                devices.push(d.deviceId)
+        }
+        for (let i = 0; i < annotationRepeater.count; ++i) {
+            const item = annotationRepeater.itemAt(i)
+            if (item && item.x >= a.x && item.y >= a.y && item.x + item.width <= b.x && item.y + item.height <= b.y
+                && !notes.includes(item.annotationId))
+                notes.push(item.annotationId)
+        }
+        root.app.setSelection(devices, notes)
+    }
+
     HoverHandler {
         onPointChanged: root.hover = root.toWorld(point.position.x, point.position.y)
     }
@@ -171,6 +240,18 @@ Item {
         y: root.panY
         scale: root.zoom
         transformOrigin: Item.TopLeft
+
+        // Annotations are created first so they always sit behind cables and devices.
+        Repeater {
+            id: annotationRepeater
+            model: topology.annotations
+            AnnotationItem {
+                required property var modelData
+                annotation: modelData
+                app: root.app
+                world: worldLayer
+            }
+        }
 
         Repeater {
             model: topology.links
@@ -248,7 +329,7 @@ Item {
     // Empty state
     Column {
         anchors.centerIn: parent
-        visible: topology.devices.length === 0
+        visible: topology.devices.length === 0 && topology.annotations.length === 0
         spacing: 8
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -286,7 +367,11 @@ Item {
             font.pixelSize: 12
             text: root.app.tool === "cable"
                   ? (root.app.cableFromId >= 0 ? "Now click the device to connect to — Esc to cancel" : "Click the first device to cable")
-                  : root.app.tool === "place" ? "Click on the canvas to place the device — Esc to cancel" : ""
+                  : root.app.tool === "place" ? "Click on the canvas to place the device — Esc to cancel"
+                  : root.app.tool === "box" ? "Drag to draw a box — it stays behind your devices"
+                  : root.app.tool === "text" ? "Click where the text should go"
+                  : root.app.tool === "pan" ? "Drag to move the view"
+                  : root.app.selectionCount > 1 ? root.app.selectionCount + " items selected — drag one to move them all, Del to delete" : ""
         }
     }
 
@@ -371,6 +456,59 @@ Item {
             Btn { anchors.verticalCenter: parent.verticalCenter; text: "Remove cable"; onClicked: root.app.deleteSelection() }
         }
     }
+    // Selected annotations: colour, text size, delete
+    Rectangle {
+        visible: root.app.selectedAnnotations.length > 0 && root.selectedLink === null
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: 12
+        z: 21
+        width: noteRow.implicitWidth + 24
+        height: 44
+        radius: Theme.radius + 2
+        color: Theme.surface
+        border.color: Theme.border
+        border.width: 1
+        readonly property var single: root.app.selectedAnnotations.length === 1
+                                      ? topology.annotation(root.app.selectedAnnotations[0]) : null
+        Row {
+            id: noteRow
+            anchors.centerIn: parent
+            spacing: 8
+            Repeater {
+                model: root.app.annotationColors
+                Rectangle {
+                    required property string modelData
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 22; height: 22; radius: 11
+                    color: modelData
+                    border.width: parent.parent.single && parent.parent.single.color === modelData ? 3 : 0
+                    border.color: Theme.text
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.app.setSelectionColor(modelData) }
+                }
+            }
+            Rectangle { width: 1; height: 22; color: Theme.border; anchors.verticalCenter: parent.verticalCenter }
+            Btn {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: parent.parent.single !== null && parent.parent.single.kind === "text"
+                text: "A−"; tip: "Smaller text"
+                onClicked: parent.parent.single.fontSize = parent.parent.single.fontSize - 2
+            }
+            Btn {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: parent.parent.single !== null && parent.parent.single.kind === "text"
+                text: "A+"; tip: "Larger text"
+                onClicked: parent.parent.single.fontSize = parent.parent.single.fontSize + 2
+            }
+            Btn {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: parent.parent.single !== null && parent.parent.single.kind === "text"
+                text: "Edit"; tip: "Edit the text (or double-click it)"
+                onClicked: root.app.editAnnotation(parent.parent.single.annotationId)
+            }
+            Btn { anchors.verticalCenter: parent.verticalCenter; text: "Delete"; onClicked: root.app.deleteSelection() }
+        }
+    }
+
     // Remembered so the cable stays selected after its id changes when a port is moved.
     property int selectedLinkA: selectedLink ? selectedLink.a : selectedLinkA
     property int selectedLinkB: selectedLink ? selectedLink.b : selectedLinkB

@@ -55,17 +55,17 @@ Rectangle {
         Layout.fillWidth: true
         Layout.leftMargin: 8
         Layout.rightMargin: 9
-        implicitHeight: 60
+        implicitHeight: 52
         radius: Theme.radius
         color: active ? Qt.alpha(Theme.accent, 0.18) : area.containsMouse ? Theme.surfaceAlt : "transparent"
         border.width: active ? 1 : 0
         border.color: Theme.accent
 
-        Item { id: holder; width: 32; height: 32; anchors.horizontalCenter: parent.horizontalCenter; y: 6 }
+        Item { id: holder; width: 28; height: 28; anchors.horizontalCenter: parent.horizontalCenter; y: 4 }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 5
+            anchors.bottomMargin: 3
             width: parent.width - 6
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight
@@ -179,13 +179,19 @@ Rectangle {
         ColumnLayout {
             id: column
             width: root.width
-            spacing: 3
+            spacing: 2
 
             Entry {
-                label: "Select"; hint: "Select and move devices (Esc)"
+                label: "Select"; hint: "Click to select, drag on empty space to select several, Shift adds (V)"
                 active: root.app.tool === "select"
                 onActivated: root.app.tool = "select"
                 Text { anchors.centerIn: parent; text: "↖"; font.pixelSize: 22; color: Theme.text }
+            }
+            Entry {
+                label: "Pan"; hint: "Drag to move the view (H). Two-finger scroll and right-drag also pan."
+                active: root.app.tool === "pan"
+                onActivated: root.app.tool = active ? "select" : "pan"
+                Text { anchors.centerIn: parent; text: "✥"; font.pixelSize: 22; color: Theme.text }
             }
             Entry {
                 id: cableEntry
@@ -211,13 +217,13 @@ Rectangle {
                 }
             }
 
-            Rectangle { Layout.fillWidth: true; Layout.margins: 8; height: 1; color: Theme.border }
+            Rectangle { Layout.fillWidth: true; Layout.margins: 4; Layout.leftMargin: 8; Layout.rightMargin: 8; height: 1; color: Theme.border }
 
             DeviceEntry { model: "PC-PT"; label: "PC" }
             DeviceEntry { model: "Laptop-PT"; label: "Laptop" }
             DeviceEntry { model: "Server-PT"; label: "Server" }
 
-            Rectangle { Layout.fillWidth: true; Layout.margins: 8; height: 1; color: Theme.border }
+            Rectangle { Layout.fillWidth: true; Layout.margins: 4; Layout.leftMargin: 8; Layout.rightMargin: 8; height: 1; color: Theme.border }
 
             DeviceEntry { model: "Hub-PT"; label: "Hub" }
             DeviceEntry {
@@ -234,6 +240,24 @@ Rectangle {
                 hasMenu: true
                 onMenuRequested: root.openChooser(routerEntry, root.modelsOf(["2911", "1941", "2811", "ISR4331", "Router-Generic"]), root.routerModel,
                                                   id => { root.routerModel = id; root.app.startPlacing(id) })
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.margins: 4; Layout.leftMargin: 8; Layout.rightMargin: 8; height: 1; color: Theme.border }
+
+            Entry {
+                label: "Box"; hint: "Draw a coloured box behind your devices, e.g. around a subnet (B)"
+                active: root.app.tool === "box"
+                onActivated: root.app.tool = active ? "select" : "box"
+                Rectangle {
+                    anchors.centerIn: parent; width: 28; height: 20; radius: 4
+                    color: Qt.alpha(root.app.annotationColor, 0.15); border.color: root.app.annotationColor; border.width: 1.5
+                }
+            }
+            Entry {
+                label: "Text"; hint: "Add a text note (T)"
+                active: root.app.tool === "text"
+                onActivated: root.app.tool = active ? "select" : "text"
+                Text { anchors.centerIn: parent; text: "T"; font.pixelSize: 22; font.weight: Font.DemiBold; color: root.app.annotationColor }
             }
         }
     }

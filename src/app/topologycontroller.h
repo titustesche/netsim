@@ -7,6 +7,7 @@
 #include <QUrl>
 #include <QVariantList>
 
+class AnnotationObject;
 class DeviceObject;
 
 // Owns the simulated network and exposes its structure to QML.
@@ -19,6 +20,8 @@ class TopologyController : public QObject {
     Q_PROPERTY(QVariantList catalog READ catalog CONSTANT)
     // Cable choices: [{id, name}] with "auto" first.
     Q_PROPERTY(QVariantList cableTypes READ cableTypes CONSTANT)
+    // Boxes and text notes, in drawing order (first = furthest back).
+    Q_PROPERTY(QList<QObject *> annotations READ annotations NOTIFY annotationsChanged)
     Q_PROPERTY(QString fileName READ fileName NOTIFY fileChanged)
     Q_PROPERTY(bool dirty READ dirty NOTIFY fileChanged)
 
@@ -33,6 +36,7 @@ public:
     QVariantList diagnostics() const;
     QVariantList catalog() const;
     QVariantList cableTypes() const;
+    QList<QObject *> annotations() const { return m_annotations; }
     QString fileName() const { return m_fileName; }
     bool dirty() const { return m_dirty; }
 
@@ -51,6 +55,12 @@ public:
     // Unconnected ports of a device, for the port picker.
     Q_INVOKABLE QStringList freePorts(int deviceId) const;
 
+    // kind: "box" | "text". Returns the new annotation's id, or -1.
+    Q_INVOKABLE int addAnnotation(const QString &kind, qreal x, qreal y, qreal width, qreal height,
+                                  const QString &color);
+    Q_INVOKABLE void removeAnnotation(int id);
+    Q_INVOKABLE QObject *annotation(int id) const;
+
     Q_INVOKABLE void newFile();
     Q_INVOKABLE QString save(const QUrl &url);
     Q_INVOKABLE QString load(const QUrl &url);
@@ -59,6 +69,7 @@ public:
 
 signals:
     void devicesChanged();
+    void annotationsChanged();
     void changed();     // any structural or configuration change
     void fileChanged();
     void aboutToReset(); // the whole topology is being replaced
@@ -66,11 +77,15 @@ signals:
 private:
     void refresh();
     void dropAllObjects();
+    void clearAnnotations();
+    AnnotationObject *createAnnotation(const QString &kind);
     void setFile(const QString &name, bool dirty);
 
     sim::Topology m_topology;
     QHash<int, DeviceObject *> m_objects;
     QList<QObject *> m_deviceList;
+    QList<QObject *> m_annotations;
+    int m_lastAnnotationId = 0;
     QString m_fileName;
     bool m_dirty = false;
     bool m_loading = false;

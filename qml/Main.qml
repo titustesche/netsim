@@ -13,15 +13,96 @@ ApplicationWindow {
     color: Theme.bg
     title: (topology.fileName !== "" ? topology.fileName : "Untitled") + (topology.dirty ? " •" : "") + " — NetSim"
 
-    // "select" | "cable" | "place"
+    // "select" | "pan" | "cable" | "place" | "box" | "text"
     property string tool: "select"
     // Catalog id of the device the place tool puts down, e.g. "2911".
     property string placeModel: "PC-PT"
     // "auto" | "straight" | "cross" | "fiber" | "serial"
     property string cableType: "auto"
     function startPlacing(model) { placeModel = model; tool = "place" }
+    // Selection. `selectedDeviceId` is the single device shown in the inspector (-1 when
+    // none or several are selected); the arrays hold the full selection.
     property int selectedDeviceId: -1
     property int selectedLinkId: -1
+    property var selectedDevices: []
+    property var selectedAnnotations: []
+    readonly property int selectionCount: selectedDevices.length + selectedAnnotations.length
+    property int editingAnnotationId: -1
+    property string annotationColor: "#3b82f6"
+    readonly property var annotationColors: ["#3b82f6", "#22c55e", "#f59e0b", "#ef4444", "#a855f7", "#64748b"]
+    property bool syncingSelection: false
+
+    function setSelection(devices, annotations) {
+        syncingSelection = true
+        selectedLinkId = -1
+        selectedDevices = devices
+        selectedAnnotations = annotations
+        selectedDeviceId = devices.length === 1 && annotations.length === 0 ? devices[0] : -1
+        syncingSelection = false
+        if (selectedDeviceId < 0)
+            canvas.forceActiveFocus()
+    }
+    function clearSelection() { setSelection([], []) }
+    function toggled(list, id) { return list.includes(id) ? list.filter(v => v !== id) : list.concat([id]) }
+    function moveSelection(dx, dy) {
+        for (const id of selectedDevices) {
+            const d = topology.device(id)
+            if (d)
+                d.setPosition(d.x + dx, d.y + dy)
+        }
+        for (const id of selectedAnnotations) {
+            const a = topology.annotation(id)
+            if (a)
+                a.moveBy(dx, dy)
+        }
+    }
+    function selectAll() {
+        tool = "select"
+        setSelection(topology.devices.map(d => d.deviceId), topology.annotations.map(a => a.annotationId))
+    }
+    // Double-click is detected here rather than with the platform's double-click event:
+    // two clicks on the same text note within 400 ms start editing it.
+    property int lastClickedAnnotation: -1
+    property double lastAnnotationClick: 0
+    function annotationClicked(id, shift) {
+        if (tool !== "select" || editingAnnotationId === id)
+            return
+        const now = Date.now()
+        const again = !shift && id === lastClickedAnnotation && now - lastAnnotationClick < 400
+        lastClickedAnnotation = id
+        lastAnnotationClick = now
+        const a = topology.annotation(id)
+        if (again && a && a.kind === "text") {
+            editAnnotation(id)
+        } else if (shift) {
+            setSelection(selectedDevices, toggled(selectedAnnotations, id))
+        } else {
+            setSelection([], [id])
+        }
+    }
+    function editAnnotation(id) { setSelection([], [id]); editingAnnotationId = id }
+    function finishEditing(id, text) {
+        if (editingAnnotationId !== id)
+            return
+        editingAnnotationId = -1
+        const a = topology.annotation(id)
+        if (!a)
+            return
+        if (text.trim() === "") {
+            setSelection(selectedDevices, selectedAnnotations.filter(v => v !== id))
+            topology.removeAnnotation(id) // an empty note is no note
+        } else {
+            a.text = text
+        }
+    }
+    function setSelectionColor(color) {
+        annotationColor = color
+        for (const id of selectedAnnotations) {
+            const a = topology.annotation(id)
+            if (a)
+                a.color = color
+        }
+    }
     property int cableFromId: -1
     readonly property var selectedDevice: {
         topology.devices // re-evaluate when devices come and go
@@ -29,7 +110,21 @@ ApplicationWindow {
     }
     onToolChanged: cableFromId = -1
     // A hidden inspector must not keep the keyboard: Delete would edit an invisible field.
-    onSelectedDeviceIdChanged: if (selectedDeviceId < 0) canvas.forceActiveFocus()
+    onSelectedDeviceIdChanged: {
+        if (!syncingSelection) {
+            // Set directly (inspector, diagnostics, placing a device): becomes the whole selection.
+            selectedDevices = selectedDeviceId >= 0 ? [selectedDeviceId] : []
+            selectedAnnotations = []
+        }
+        if (selectedDeviceId < 0)
+            canvas.forceActiveFocus()
+    }
+    onSelectedLinkIdChanged: {
+        if (selectedLinkId >= 0 && !syncingSelection) {
+            selectedDevices = []
+            selectedAnnotations = []
+        }
+    }
     onSelectedDeviceChanged: if (selectedDevice === null && selectedDeviceId >= 0) selectedDeviceId = -1
 
     function toast(message) { toastText.text = message; toastTimer.restart() }
@@ -44,12 +139,15 @@ ApplicationWindow {
             selectedDeviceId = id
         } else if (tool === "cable") {
             cableFromId = -1
+        } else if (tool === "text") {
+            const id = topology.addAnnotation("text", worldPos.x, worldPos.y, 0, 0, annotationColor)
+            tool = "select"
+            editAnnotation(id)
         } else {
-            selectedDeviceId = -1
-            selectedLinkId = -1
+            clearSelection()
         }
     }
-    function deviceClicked(id) {
+    function deviceClicked(id, shift) {
         if (tool === "cable") {
             if (cableFromId < 0) {
                 cableFromId = id
@@ -64,8 +162,13 @@ ApplicationWindow {
             }
             return
         }
-        selectedLinkId = -1
-        selectedDeviceId = id
+        if (tool !== "select") {
+            tool = "select"
+        }
+        if (shift)
+            setSelection(toggled(selectedDevices, id), selectedAnnotations)
+        else
+            setSelection([id], [])
     }
     function linkClicked(id) {
         if (tool !== "select")
@@ -86,10 +189,13 @@ ApplicationWindow {
         }
     }
     function deleteSelection() {
-        if (selectedDeviceId >= 0) {
-            const id = selectedDeviceId
-            selectedDeviceId = -1
-            topology.removeDevice(id)
+        if (selectionCount > 0) {
+            const devices = selectedDevices, annotations = selectedAnnotations
+            clearSelection()
+            for (const id of devices)
+                topology.removeDevice(id)
+            for (const id of annotations)
+                topology.removeAnnotation(id)
         } else if (selectedLinkId >= 0) {
             const id = selectedLinkId
             selectedLinkId = -1
@@ -113,7 +219,7 @@ ApplicationWindow {
             action()
         }
     }
-    function resetSelection() { selectedDeviceId = -1; selectedLinkId = -1; cableFromId = -1; tool = "select" }
+    function resetSelection() { editingAnnotationId = -1; clearSelection(); cableFromId = -1; tool = "select" }
     function newFile() { guarded(() => { resetSelection(); topology.newFile() }) }
     function openFile() { guarded(() => openDialog.open()) }
     function saveFile(then) {
@@ -201,12 +307,18 @@ ApplicationWindow {
     Shortcut { sequences: [StandardKey.Save]; onActivated: app.saveFile() }
     Shortcut { sequences: ["Delete", "Backspace"]; onActivated: app.deleteSelection() }
     Shortcut { sequence: "C"; onActivated: app.tool = "cable" }
+    Shortcut { sequence: "V"; onActivated: app.tool = "select" }
+    Shortcut { sequence: "H"; onActivated: app.tool = "pan" }
+    Shortcut { sequence: "B"; onActivated: app.tool = "box" }
+    Shortcut { sequence: "T"; onActivated: app.tool = "text" }
+    Shortcut { sequences: [StandardKey.SelectAll]; onActivated: app.selectAll() }
     Shortcut {
         sequence: "Escape"
         onActivated: {
             if (app.tool !== "select" || app.cableFromId >= 0)
                 app.tool = "select"
-            else { app.selectedDeviceId = -1; app.selectedLinkId = -1 }
+            else
+                app.clearSelection()
         }
     }
 

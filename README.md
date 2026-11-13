@@ -34,6 +34,10 @@ configure it through forms or an IOS-style console, and check it with `ping` and
   inspect the Ethernet / ARP / IPv4 / ICMP headers at each hop.
 - **Hints:** a toolbar badge lists likely mistakes (gateway outside the subnet, duplicate
   IPs, cabled-but-disabled interfaces, switching loops).
+- **Selecting:** click to select, drag on empty space for a rubber band, Shift adds or
+  removes, `Ctrl/Cmd+A` selects all. Dragging one selected item moves the whole selection.
+- **Annotations:** coloured boxes and text notes that always stay behind devices and
+  cables. A box is grabbed by its border, so devices inside it remain easy to select.
 - **Files:** save and open networks as `*.netsim.json`. `examples/three-routers.netsim.json`
   is a ready-made lab.
 
@@ -46,8 +50,9 @@ configure it through forms or an IOS-style console, and check it with `ping` and
 4. Open the **Terminal** tab of a PC and run `ping` or `tracert`.
 5. Switch to **Simulation** (top right) and press **Step** to follow each packet.
 
-Shortcuts: `C` cable, `Esc` cancel / deselect, `Del` delete selection,
-`Ctrl/Cmd+N`, `O`, `S`. Two-finger scroll or drag the background to pan; pinch, `Ctrl`+scroll or the mouse wheel to zoom.
+Shortcuts: `V` select, `H` pan, `C` cable, `B` box, `T` text, `Esc` cancel / deselect,
+`Del` delete selection, `Ctrl/Cmd+A`, `N`, `O`, `S`. Two-finger scroll, right-drag or
+the Pan tool move the view; pinch, `Ctrl`+scroll or the mouse wheel zoom.
 
 ## Building
 

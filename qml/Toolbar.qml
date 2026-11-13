@@ -23,8 +23,8 @@ Rectangle {
 
         Btn {
             text: "Delete"
-            tip: "Delete the selected device or cable (Del)"
-            enabled: root.app.selectedDeviceId >= 0 || root.app.selectedLinkId >= 0
+            tip: "Delete everything selected (Del)"
+            enabled: root.app.selectionCount > 0 || root.app.selectedLinkId >= 0
             onClicked: root.app.deleteSelection()
         }
 

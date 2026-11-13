@@ -19,10 +19,11 @@ endif()
 add_library(simapp STATIC
     src/app/terminalobject.h src/app/terminalobject.cpp
     src/app/deviceobject.h src/app/deviceobject.cpp
+    src/app/annotationobject.h src/app/annotationobject.cpp
     src/app/topologycontroller.h src/app/topologycontroller.cpp
     src/app/simulationcontroller.h src/app/simulationcontroller.cpp
 )
-target_link_libraries(simapp PUBLIC simcli Qt6::Core)
+target_link_libraries(simapp PUBLIC simcli Qt6::Core Qt6::Gui)
 
 qt_add_executable(apppackettracer src/app/main.cpp src/app/devtools.h src/app/devtools.cpp)
 
@@ -41,6 +42,7 @@ qt_add_qml_module(apppackettracer
         qml/Workspace.qml
         qml/DeviceItem.qml
         qml/LinkItem.qml
+        qml/AnnotationItem.qml
         qml/PacketMarker.qml
         qml/Inspector.qml
         qml/ConfigTab.qml

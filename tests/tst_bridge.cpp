@@ -1,3 +1,4 @@
+#include "app/annotationobject.h"
 #include "app/deviceobject.h"
 #include "app/simulationcontroller.h"
 #include "app/terminalobject.h"
@@ -176,6 +177,70 @@ private slots:
         QCOMPARE(l3->addRoute("0.0.0.0", "/0", "10.0.0.254"), QString());
         QCOMPARE(l3->routes().size(), 1);
         QCOMPARE(qobject_cast<TerminalObject *>(l3->terminal())->prompt(), QString("MLSwitch1>"));
+    }
+    void annotations()
+    {
+        QTemporaryDir dir;
+        const QUrl url = QUrl::fromLocalFile(dir.filePath("notes.netsim.json"));
+        Lab l;
+        l.topo.save(url);
+        QVERIFY(!l.topo.dirty());
+        QSignalSpy listSpy(&l.topo, &TopologyController::annotationsChanged);
+
+        const int box = l.topo.addAnnotation("box", 10, 20, 300, 200, "#22c55e");
+        const int text = l.topo.addAnnotation("text", 50, 60, 0, 0, "#ef4444");
+        QCOMPARE(l.topo.addAnnotation("circle", 0, 0, 1, 1, "#000000"), -1);
+        QCOMPARE(l.topo.annotations().size(), 2);
+        QCOMPARE(listSpy.count(), 2);
+        QVERIFY(l.topo.dirty());
+        auto *b = qobject_cast<AnnotationObject *>(l.topo.annotation(box));
+        auto *t = qobject_cast<AnnotationObject *>(l.topo.annotation(text));
+        QVERIFY(b && t);
+        QCOMPARE(b->kind(), QString("box"));
+        t->setText("Sales LAN");
+        t->setFontSize(500);
+        QCOMPARE(t->fontSize(), 72);
+        b->setColor("not a colour");
+        QCOMPARE(b->color(), QString("#22c55e"));
+        b->setGeometry(0, 0, 1, 1); // boxes keep a usable size
+        QCOMPARE(b->width(), AnnotationObject::kMinBoxSize);
+        b->setGeometry(10, 20, 300, 200);
+        b->moveBy(5, -5);
+        QCOMPARE(b->x(), 15.0);
+        QCOMPARE(b->y(), 15.0);
+
+        // Editing an annotation marks the document dirty again after a save.
+        l.topo.save(url);
+        QVERIFY(!l.topo.dirty());
+        t->setText("Sales");
+        QVERIFY(l.topo.dirty());
+        l.topo.save(url);
+
+        l.topo.newFile();
+        QCOMPARE(l.topo.annotations().size(), 0);
+        QCOMPARE(l.topo.load(url), QString());
+        QCOMPARE(l.topo.annotations().size(), 2);
+        QCOMPARE(l.topo.devices().size(), 3);
+        QVERIFY(!l.topo.dirty());
+        auto *loadedBox = qobject_cast<AnnotationObject *>(l.topo.annotations()[0]);
+        auto *loadedText = qobject_cast<AnnotationObject *>(l.topo.annotations()[1]);
+        QCOMPARE(loadedBox->kind(), QString("box"));
+        QCOMPARE(loadedBox->width(), 300.0);
+        QCOMPARE(loadedBox->color(), QString("#22c55e"));
+        QCOMPARE(loadedText->text(), QString("Sales"));
+        QCOMPARE(loadedText->fontSize(), 72);
+
+        l.topo.removeAnnotation(loadedBox->annotationId());
+        l.topo.removeAnnotation(12345);
+        QCOMPARE(l.topo.annotations().size(), 1);
+
+        // A file with a damaged note still opens; the bad note is dropped.
+        QFile f(dir.filePath("odd.json"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(R"({"version":2,"devices":[],"links":[],"annotations":[{"kind":"blob"},7,{"kind":"text","x":1,"y":2,"text":"ok"}]})");
+        f.close();
+        QCOMPARE(l.topo.load(QUrl::fromLocalFile(f.fileName())), QString());
+        QCOMPARE(l.topo.annotations().size(), 1);
     }
     void simulationModeSteps()
     {

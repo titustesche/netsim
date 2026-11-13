@@ -50,7 +50,7 @@ Rectangle {
                 Text { visible: nameField.error !== ""; text: nameField.error; color: Theme.bad; font.pixelSize: Theme.smallFont }
                 Text { text: root.device ? root.device.model : ""; color: Theme.textMuted; font.pixelSize: Theme.smallFont }
             }
-            Btn { text: "✕"; tip: "Close"; onClicked: root.app.selectedDeviceId = -1 }
+            Btn { text: "✕"; tip: "Close"; onClicked: root.app.clearSelection() }
         }
 
         RowLayout {

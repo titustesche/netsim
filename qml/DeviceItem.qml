@@ -8,7 +8,7 @@ Item {
     required property Item world
 
     readonly property int deviceId: device ? device.deviceId : -1
-    readonly property bool selected: app.selectedDeviceId === deviceId
+    readonly property bool selected: app.selectedDevices.includes(deviceId)
     readonly property bool cableSource: app.cableFromId === deviceId
 
     x: device ? device.x : 0
@@ -87,28 +87,31 @@ Item {
         hoverEnabled: true
         preventStealing: true
         cursorShape: root.app.tool === "cable" ? Qt.CrossCursor : Qt.PointingHandCursor
-        property point start
-        property point origin
+        property point last
         property bool moved: false
 
         onPressed: mouse => {
             root.world.forceActiveFocus() // commits any field being edited
-            start = mapToItem(root.world, mouse.x, mouse.y)
-            origin = Qt.point(root.device.x, root.device.y)
+            last = mapToItem(root.world, mouse.x, mouse.y)
             moved = false
         }
         onPositionChanged: mouse => {
             if (!pressed || root.app.tool === "cable")
                 return
             const p = mapToItem(root.world, mouse.x, mouse.y)
-            if (!moved && Math.hypot(p.x - start.x, p.y - start.y) < 4)
+            if (!moved && Math.hypot(p.x - last.x, p.y - last.y) < 4)
                 return
             moved = true
-            root.device.setPosition(origin.x + p.x - start.x, origin.y + p.y - start.y)
+            // Dragging one of several selected things moves them all together.
+            if (root.selected && root.app.selectionCount > 1)
+                root.app.moveSelection(p.x - last.x, p.y - last.y)
+            else
+                root.device.setPosition(root.device.x + p.x - last.x, root.device.y + p.y - last.y)
+            last = p
         }
-        onReleased: {
+        onReleased: mouse => {
             if (!moved)
-                root.app.deviceClicked(root.deviceId)
+                root.app.deviceClicked(root.deviceId, mouse.modifiers & Qt.ShiftModifier)
         }
     }
 }
