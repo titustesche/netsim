@@ -40,7 +40,7 @@ configure it through forms or an IOS-style console, and check it with `ping` and
 5. Switch to **Simulation** (top right) and press **Step** to follow each packet.
 
 Shortcuts: `C` cable, `Esc` cancel / deselect, `Del` delete selection,
-`Ctrl/Cmd+N`, `O`, `S`. Scroll or drag the background to pan, pinch or `Ctrl`+wheel to zoom.
+`Ctrl/Cmd+N`, `O`, `S`. Two-finger scroll or drag the background to pan; pinch, `Ctrl`+scroll or the mouse wheel to zoom.
 
 ## Building
 
@@ -71,3 +71,9 @@ CMake and Ninja that ship with the Qt installer.
 
 VLANs and trunking, DHCP, dynamic routing (RIP/OSPF), NAT, ACLs, IPv6, wireless,
 servers and services, switch management IP, undo/redo.
+
+Requested for a later version:
+
+- more kinds of devices;
+- several models within a device family (different routers and switches);
+- slot-in expansion modules for routers, as in Packet Tracer.

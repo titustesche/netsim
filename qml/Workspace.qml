@@ -110,16 +110,48 @@ Item {
     HoverHandler {
         onPointChanged: root.hover = root.toWorld(point.position.x, point.position.y)
     }
+    // Scrolling pans, Ctrl+scroll zooms, a mouse wheel notch zooms.
+    //
+    // Telling a touchpad from a mouse wheel cannot rely on the device type alone:
+    //  - macOS touchpads send pixel deltas, but slow movement also produces events whose
+    //    pixel delta rounds to zero (only a tiny angle delta), and gesture begin/end
+    //    events with no delta at all;
+    //  - Windows precision touchpads send no pixel deltas, only small angle deltas;
+    //  - a mouse wheel sends whole notches: vertical angle deltas in multiples of 120.
+    // Anything that is not clearly a wheel notch must never zoom.
     WheelHandler {
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        property double lastPixelScroll: 0 // time of the last event that carried pixel deltas
+
         onWheel: event => {
+            const px = event.pixelDelta
+            const angle = event.angleDelta
+            const hasPixels = px.x !== 0 || px.y !== 0
+            if (!hasPixels && angle.x === 0 && angle.y === 0)
+                return
+
             if (event.modifiers & Qt.ControlModifier) {
-                root.zoomAt(event.x, event.y, event.angleDelta.y > 0 ? 1.1 : 1 / 1.1)
-            } else if (event.pixelDelta.x !== 0 || event.pixelDelta.y !== 0) {
-                root.panX += event.pixelDelta.x
-                root.panY += event.pixelDelta.y
+                // Proportional, so a touchpad (or a Windows pinch, which arrives as
+                // Ctrl+scroll) zooms smoothly and a wheel notch is about 20%.
+                const amount = hasPixels ? px.y * 0.005 : angle.y * 0.0015
+                root.zoomAt(event.x, event.y, Math.exp(amount))
+                return
+            }
+            if (hasPixels) {
+                lastPixelScroll = Date.now()
+                root.panX += px.x
+                root.panY += px.y
+                return
+            }
+            // Angle-only event. During a pixel-precise scroll these are sub-pixel leftovers.
+            if (Date.now() - lastPixelScroll < 500)
+                return
+            const wheelNotch = angle.x === 0 && angle.y % 120 === 0
+            if (wheelNotch) {
+                root.zoomAt(event.x, event.y, Math.pow(1.1, angle.y / 120))
             } else {
-                root.zoomAt(event.x, event.y, event.angleDelta.y > 0 ? 1.1 : 1 / 1.1)
+                root.panX += angle.x * 0.4
+                root.panY += angle.y * 0.4
             }
         }
     }

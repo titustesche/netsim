@@ -4,6 +4,9 @@
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QQmlContext>
+#include <QQmlExpression>
+#include <QWheelEvent>
 #include <QQuickWindow>
 #include <QTimer>
 #include <memory>
@@ -59,6 +62,24 @@ void next(std::shared_ptr<Script> script)
         for (int i = 1; i <= 8; ++i)
             mouse(window, QEvent::MouseMove, a + (b - a) * i / 8.0, Qt::NoButton, Qt::LeftButton);
         mouse(window, QEvent::MouseButtonRelease, b, Qt::LeftButton, Qt::NoButton);
+    } else if (name == "wheel" && args.size() >= 6) {
+        // wheel X Y PIXELDX PIXELDY ANGLEDX ANGLEDY [ctrl]
+        const QPointF p(args[0].toDouble(), args[1].toDouble());
+        QWheelEvent event(p, window->mapToGlobal(p), QPoint(args[2].toInt(), args[3].toInt()),
+                          QPoint(args[4].toInt(), args[5].toInt()), Qt::NoButton,
+                          args.value(6) == "ctrl" ? Qt::ControlModifier : Qt::NoModifier,
+                          Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &event);
+        pause = 20;
+    } else if (name == "eval") {
+        // Evaluates JavaScript in the main window's scope and prints the result.
+        QQmlExpression expression(qmlContext(window), window, rest);
+        const QVariant value = expression.evaluate();
+        if (expression.hasError())
+            qWarning("%s", qPrintable(expression.error().toString()));
+        else
+            printf("%s = %s\n", qPrintable(rest), qPrintable(value.toString()));
+        fflush(stdout);
     } else if (name == "type") {
         for (QChar c : rest)
             key(window, c == QChar('?') ? Qt::Key_Question : 0, QString(c));
