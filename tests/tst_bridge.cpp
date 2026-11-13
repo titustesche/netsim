@@ -1,0 +1,268 @@
+#include "app/deviceobject.h"
+#include "app/simulationcontroller.h"
+#include "app/terminalobject.h"
+#include "app/topologycontroller.h"
+
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QtTest>
+
+static DeviceObject *dev(TopologyController &t, int id) { return qobject_cast<DeviceObject *>(t.device(id)); }
+static TerminalObject *term(TopologyController &t, int id) { return qobject_cast<TerminalObject *>(dev(t, id)->terminal()); }
+
+class TestBridge : public QObject {
+    Q_OBJECT
+    struct Lab {
+        TopologyController topo;
+        SimulationController simulation{&topo};
+        int pc1, pc2, sw;
+        Lab()
+        {
+            simulation.pause(); // tests drive the clock explicitly
+            pc1 = topo.addDevice("pc", 10, 20);
+            pc2 = topo.addDevice("pc", 200, 20);
+            sw = topo.addDevice("switch", 100, 100);
+            topo.connectDevices(pc1, sw);
+            topo.connectDevices(pc2, sw);
+            dev(topo, pc1)->setAddress("FastEthernet0", "10.0.0.1", "/24");
+            dev(topo, pc2)->setAddress("FastEthernet0", "10.0.0.2", "255.255.255.0");
+        }
+    };
+private slots:
+    void structure()
+    {
+        Lab l;
+        QCOMPARE(l.topo.devices().size(), 3);
+        QCOMPARE(l.topo.links().size(), 2);
+        QCOMPARE(dev(l.topo, l.pc1)->hostname(), QString("PC1"));
+        QCOMPARE(dev(l.topo, l.sw)->kind(), QString("switch"));
+        QCOMPARE(dev(l.topo, l.pc1)->x(), 10.0);
+        const QVariantMap nic = dev(l.topo, l.pc2)->interfaces()[0].toMap();
+        QCOMPARE(nic["ip"].toString(), QString("10.0.0.2"));
+        QCOMPARE(nic["prefix"].toInt(), 24);
+        QCOMPARE(nic["operUp"].toBool(), true);
+        QCOMPARE(nic["peer"].toString(), QString("Switch1 Fa0/2"));
+        QCOMPARE(nic["subnetInfo"].toString(), QString("Network 10.0.0.0/24 · Hosts 10.0.0.1 – 10.0.0.254 · Broadcast 10.0.0.255"));
+        const QVariantMap link = l.topo.links()[0].toMap();
+        QCOMPARE(link["aLabel"].toString(), QString("10.0.0.1/24"));
+        QCOMPARE(link["bIf"].toString(), QString("Fa0/1"));
+        QVERIFY(l.topo.dirty());
+        QCOMPARE(l.topo.addDevice("toaster", 0, 0), -1);
+    }
+    void validation()
+    {
+        Lab l;
+        DeviceObject *pc = dev(l.topo, l.pc1);
+        QVERIFY(!pc->setAddress("FastEthernet0", "10.0.0", "/24").isEmpty());
+        QVERIFY(!pc->setAddress("FastEthernet0", "10.0.0.5", "255.0.255.0").isEmpty());
+        QVERIFY(!pc->setAddress("FastEthernet0", "10.0.0.255", "/24").isEmpty());
+        QVERIFY(!pc->setAddress("FastEthernet0", "10.0.0.5", "/33").isEmpty());
+        QCOMPARE(pc->interfaces()[0].toMap()["ip"].toString(), QString("10.0.0.1"));
+        QCOMPARE(pc->setAddress("FastEthernet0", " 10.0.0.9 ", "24"), QString());
+        QCOMPARE(pc->interfaces()[0].toMap()["ip"].toString(), QString("10.0.0.9"));
+        QCOMPARE(pc->setAddress("FastEthernet0", "", ""), QString());
+        QCOMPARE(pc->interfaces()[0].toMap()["ip"].toString(), QString());
+        QVERIFY(!pc->setGateway("nope").isEmpty());
+        QCOMPARE(pc->setGateway("10.0.0.254"), QString());
+        QCOMPARE(pc->gateway(), QString("10.0.0.254"));
+        QCOMPARE(pc->setGateway(""), QString());
+        QCOMPARE(pc->gateway(), QString());
+        QVERIFY(!pc->setHostname("has space").isEmpty());
+        QCOMPARE(pc->setHostname("Alice"), QString());
+        QCOMPARE(pc->hostname(), QString("Alice"));
+        QVERIFY(!dev(l.topo, l.sw)->setAddress("FastEthernet0/1", "10.0.0.3", "/24").isEmpty());
+
+        const int r = l.topo.addDevice("router", 0, 0);
+        DeviceObject *router = dev(l.topo, r);
+        QCOMPARE(router->setAddress("GigabitEthernet0/0", "10.0.0.254", "/24"), QString());
+        QCOMPARE(router->setAddress("GigabitEthernet0/1", "10.0.0.130", "/25"),
+                 QString("10.0.0.128/25 overlaps with GigabitEthernet0/0"));
+        router->setAdminUp("GigabitEthernet0/0", true);
+        QVERIFY(router->interfaces()[0].toMap()["adminUp"].toBool());
+        QCOMPARE(router->addRoute("10.9.0.5", "/16", "10.0.0.1"),
+                 QString("10.9.0.5 is not a network address for /16 — did you mean 10.9.0.0?"));
+        QVERIFY(!router->addRoute("10.9.0.0", "/16", "10.0.0.254").isEmpty()); // itself
+        QCOMPARE(router->addRoute("10.9.0.0", "/16", "10.0.0.1"), QString());
+        QCOMPARE(router->routes().size(), 1);
+        QCOMPARE(router->routes()[0].toMap()["active"].toBool(), false); // Gi0/0 not cabled
+        router->removeRoute(5);
+        router->removeRoute(0);
+        QCOMPARE(router->routes().size(), 0);
+    }
+    void cabling()
+    {
+        Lab l;
+        QCOMPARE(l.topo.connectDevices(l.pc1, l.sw), QString("PC1 has no free port"));
+        QCOMPARE(l.topo.connectDevices(l.pc1, l.pc1), QString("Cannot connect a device to itself"));
+        const int linkId = l.topo.links()[0].toMap()["linkId"].toInt();
+        QVERIFY(!l.topo.freePorts(l.sw).contains("FastEthernet0/1"));
+        QVERIFY(!l.topo.setLinkPort(linkId, l.sw, "FastEthernet0/2").isEmpty()); // occupied
+        QCOMPARE(l.topo.links().size(), 2);
+        QCOMPARE(l.topo.setLinkPort(linkId, l.sw, "GigabitEthernet0/1"), QString());
+        QCOMPARE(l.topo.links().size(), 2);
+        QVERIFY(l.topo.freePorts(l.sw).contains("FastEthernet0/1"));
+        l.topo.removeLink(l.topo.links()[0].toMap()["linkId"].toInt());
+        QCOMPARE(l.topo.links().size(), 1);
+    }
+    void simulationModeSteps()
+    {
+        Lab l;
+        l.simulation.setMode("simulation");
+        QVERIFY(!l.simulation.playing());
+        QSignalSpy moved(&l.simulation, &SimulationController::packetMoved);
+        TerminalObject *t = term(l.topo, l.pc1);
+        t->submit("ping 10.0.0.2");
+        QVERIFY(t->busy());
+        QVERIFY(t->text().startsWith("C:\\>ping 10.0.0.2\n"));
+        QCOMPARE(l.simulation.eventCount(), 0);
+
+        l.simulation.step();
+        QCOMPARE(l.simulation.eventCount(), 1); // PC1 sends the ARP request
+        QCOMPARE(moved.count(), 1);
+        QCOMPARE(moved[0][1].toInt(), l.pc1);
+        QCOMPARE(moved[0][2].toString(), QString("arp"));
+        const QAbstractItemModel *events = l.simulation.events();
+        QCOMPARE(events->data(events->index(0, 0), EventListModel::DeviceRole).toString(), QString("PC1"));
+        QCOMPARE(events->data(events->index(0, 0), EventListModel::ActionRole).toString(), QString("Sent"));
+
+        int before = l.simulation.eventCount();
+        l.simulation.step();
+        QVERIFY(l.simulation.eventCount() > before);
+
+        l.simulation.select(1);
+        const QVariantMap selected = l.simulation.selectedEvent();
+        QCOMPARE(selected["device"].toString(), QString("PC1"));
+        const QVariantList layers = selected["layers"].toList();
+        QCOMPARE(layers.size(), 2);
+        QCOMPARE(layers[1].toMap()["title"].toString(), QString("ARP"));
+        l.simulation.select(99999);
+        QVERIFY(l.simulation.selectedEvent().isEmpty());
+
+        for (int i = 0; i < 200 && t->busy(); ++i)
+            l.simulation.step();
+        QVERIFY(!t->busy());
+        QVERIFY(t->text().contains("Received = 4"));
+
+        l.simulation.reset();
+        QCOMPARE(l.simulation.eventCount(), 0);
+    }
+    void realtimeTick()
+    {
+        Lab l;
+        TerminalObject *t = term(l.topo, l.pc1);
+        t->submit("ping 10.0.0.2");
+        for (int i = 0; i < 400 && t->busy(); ++i)
+            l.simulation.tick(16);
+        QVERIFY(!t->busy());
+        QVERIFY(t->text().contains("Lost = 0 (0% loss)"));
+        QVERIFY(l.simulation.eventCount() > 0);
+        l.simulation.setSpeed(100);
+        QCOMPARE(l.simulation.speed(), 4.0);
+    }
+    void stormStaysResponsive()
+    {
+        Lab l;
+        const int sw2 = l.topo.addDevice("switch", 0, 0);
+        const int sw3 = l.topo.addDevice("switch", 0, 0);
+        for (int n = 0; n < 2; ++n) {
+            l.topo.connectDevices(l.sw, sw2);
+            l.topo.connectDevices(sw2, sw3);
+            l.topo.connectDevices(sw3, l.sw);
+        }
+        QVERIFY(!l.topo.diagnostics().isEmpty());
+        term(l.topo, l.pc1)->submit("ping 10.0.0.77");
+        QElapsedTimer timer;
+        timer.start();
+        for (int i = 0; i < 100; ++i)
+            l.simulation.tick(16);
+        QVERIFY(timer.elapsed() < 5000);
+        QVERIFY(l.simulation.eventCount() <= EventListModel::kMaxRows);
+        // Breaking the ring lets the network settle again.
+        l.topo.removeDevice(sw2);
+        l.topo.removeDevice(sw3);
+        for (int i = 0; i < 1000; ++i)
+            l.simulation.tick(16);
+        QVERIFY(!term(l.topo, l.pc1)->busy());
+    }
+    void removeDeviceWhilePinging()
+    {
+        Lab l;
+        term(l.topo, l.pc1)->submit("ping 10.0.0.2");
+        l.simulation.tick(100);
+        l.topo.removeDevice(l.pc1);
+        QCOMPARE(l.topo.devices().size(), 2);
+        for (int i = 0; i < 100; ++i)
+            l.simulation.tick(16);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(!l.topo.device(l.pc1));
+    }
+    void saveLoad()
+    {
+        QTemporaryDir dir;
+        const QUrl url = QUrl::fromLocalFile(dir.filePath("lab.netsim.json"));
+        Lab l;
+        QCOMPARE(l.topo.save(url), QString());
+        QVERIFY(!l.topo.dirty());
+        QCOMPARE(l.topo.fileName(), QString("lab.netsim.json"));
+        term(l.topo, l.pc1)->submit("ping 10.0.0.2");
+        l.simulation.tick(50);
+
+        l.topo.newFile();
+        QCOMPARE(l.topo.devices().size(), 0);
+        QCOMPARE(l.simulation.eventCount(), 0);
+        QCOMPARE(l.topo.fileName(), QString());
+        const int fresh = l.topo.addDevice("router", 0, 0);
+        QCOMPARE(dev(l.topo, fresh)->kind(), QString("router")); // id 1 reused, wrapper is not stale
+
+        QCOMPARE(l.topo.load(url), QString());
+        QCOMPARE(l.topo.devices().size(), 3);
+        QCOMPARE(l.topo.links().size(), 2);
+        QVERIFY(!l.topo.dirty());
+        QCOMPARE(dev(l.topo, l.pc1)->kind(), QString("pc"));
+        TerminalObject *t = term(l.topo, l.pc1);
+        t->submit("ping 10.0.0.2");
+        for (int i = 0; i < 400 && t->busy(); ++i)
+            l.simulation.tick(16);
+        QVERIFY(t->text().contains("Received = 4"));
+
+        // Failed loads leave everything in place.
+        QFile bad(dir.filePath("bad.json"));
+        QVERIFY(bad.open(QIODevice::WriteOnly));
+        bad.write("{\"version\":1,\"devices\":[{\"id\":1,\"kind\":\"pc\"");
+        bad.close();
+        QCOMPARE(l.topo.load(QUrl::fromLocalFile(bad.fileName())), QString("Not a network file"));
+        QVERIFY(!l.topo.load(QUrl::fromLocalFile(dir.filePath("missing.json"))).isEmpty());
+        QCOMPARE(l.topo.devices().size(), 3);
+        QCOMPARE(l.topo.fileName(), QString("lab.netsim.json"));
+        QVERIFY(!l.topo.save(QUrl::fromLocalFile("/nonexistent-dir/x.json")).isEmpty());
+    }
+    void terminalHistoryAndHelp()
+    {
+        Lab l;
+        const int r = l.topo.addDevice("router", 0, 0);
+        TerminalObject *t = term(l.topo, r);
+        QVERIFY(t->ios());
+        QVERIFY(!term(l.topo, l.pc1)->ios());
+        QCOMPARE(t->prompt(), QString("Router1>"));
+        QSignalSpy state(t, &TerminalObject::stateChanged);
+        t->submit("enable");
+        QCOMPARE(t->prompt(), QString("Router1#"));
+        QVERIFY(state.count() >= 1);
+        t->submit("conf t");
+        t->help("ho");
+        QVERIFY(t->text().contains("Router1(config)#ho?\n  hostname "));
+        QCOMPARE(t->complete("host"), QString("hostname "));
+        t->submit("hostname Core");
+        QCOMPARE(dev(l.topo, r)->hostname(), QString("Core"));
+        QCOMPARE(t->historyPrev(), QString("hostname Core"));
+        QCOMPARE(t->historyPrev(), QString("conf t"));
+        QCOMPARE(t->historyPrev(), QString("enable"));
+        QCOMPARE(t->historyPrev(), QString("enable"));
+        QCOMPARE(t->historyNext(), QString("conf t"));
+        QCOMPARE(t->historyNext(), QString("hostname Core"));
+        QCOMPARE(t->historyNext(), QString());
+    }
+};
+
+QTEST_GUILESS_MAIN(TestBridge)
+#include "tst_bridge.moc"

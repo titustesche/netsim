@@ -16,6 +16,14 @@ if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/src/cli/terminalsession.h")
     add_subdirectory(src/cli)
 endif()
 
+add_library(simapp STATIC
+    src/app/terminalobject.h src/app/terminalobject.cpp
+    src/app/deviceobject.h src/app/deviceobject.cpp
+    src/app/topologycontroller.h src/app/topologycontroller.cpp
+    src/app/simulationcontroller.h src/app/simulationcontroller.cpp
+)
+target_link_libraries(simapp PUBLIC simcli Qt6::Core)
+
 qt_add_executable(apppackettracer src/app/main.cpp)
 
 qt_add_qml_module(apppackettracer
@@ -30,6 +38,6 @@ set_target_properties(apppackettracer PROPERTIES
     WIN32_EXECUTABLE TRUE
 )
 
-target_link_libraries(apppackettracer PRIVATE Qt6::Quick)
+target_link_libraries(apppackettracer PRIVATE simapp Qt6::Quick Qt6::QuickControls2)
 
 add_subdirectory(tests)
