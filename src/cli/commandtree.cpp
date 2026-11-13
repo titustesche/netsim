@@ -178,12 +178,12 @@ QString displayName(const QString &patternToken)
 
 std::optional<QString> expandInterfaceName(const QString &typed)
 {
-    static const QRegularExpression re("^([A-Za-z]+)\\s*(\\d+(?:/\\d+)?)$");
+    static const QRegularExpression re("^([A-Za-z]+)\\s*(\\d+(?:/\\d+){0,2})$");
     const QRegularExpressionMatch m = re.match(typed.trimmed());
     if (!m.hasMatch())
         return std::nullopt;
     const QString type = m.captured(1);
-    for (const QString &full : {QString("GigabitEthernet"), QString("FastEthernet")}) {
+    for (const QString &full : {QString("GigabitEthernet"), QString("FastEthernet"), QString("Serial")}) {
         if (full.startsWith(type, Qt::CaseInsensitive))
             return full + m.captured(2);
     }

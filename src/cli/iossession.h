@@ -3,6 +3,7 @@
 #include "cli/commandtree.h"
 #include "cli/terminalsession.h"
 #include "core/processes.h"
+#include "core/multilayerswitch.h"
 #include "core/router.h"
 #include "core/switch.h"
 
@@ -48,8 +49,11 @@ private:
     void ipRoute(const QStringList &args, bool remove);
 
     Device &m_device;
-    Router *m_router = nullptr;
-    Switch *m_switch = nullptr;
+    Router *m_router = nullptr;           // routers and multilayer switches
+    Switch *m_switch = nullptr;           // layer 2 switches
+    MultilayerSwitch *m_mls = nullptr;
+    bool hasMacTable() const { return m_switch || m_mls; }
+    std::vector<Bridge::Entry> macEntries() const;
     Mode m_mode = Mode::UserExec;
     Interface *m_interface = nullptr;
     std::vector<CommandSpec> m_user, m_priv, m_config, m_configIf;

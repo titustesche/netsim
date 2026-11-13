@@ -1,6 +1,7 @@
 #include "testutil.h"
 
 #include "cli/iossession.h"
+#include "core/multilayerswitch.h"
 
 using namespace sim;
 using namespace testutil;
@@ -26,7 +27,11 @@ private slots:
         QCOMPARE(expandInterfaceName("GigabitEthernet 0/2"), std::optional<QString>("GigabitEthernet0/2"));
         QCOMPARE(expandInterfaceName("fa0/24"), std::optional<QString>("FastEthernet0/24"));
         QCOMPARE(expandInterfaceName("f0"), std::optional<QString>("FastEthernet0"));
-        QVERIFY(!expandInterfaceName("serial0/0"));
+        QCOMPARE(expandInterfaceName("s0/1/0"), std::optional<QString>("Serial0/1/0"));
+        QCOMPARE(expandInterfaceName("serial0/0"), std::optional<QString>("Serial0/0"));
+        QCOMPARE(expandInterfaceName("gi0/0/2"), std::optional<QString>("GigabitEthernet0/0/2"));
+        QVERIFY(!expandInterfaceName("g0/0/0/0"));
+        QVERIFY(!expandInterfaceName("tunnel0"));
         QVERIFY(!expandInterfaceName("gig"));
         QVERIFY(!expandInterfaceName("0/0"));
     }
@@ -112,7 +117,9 @@ private slots:
         QVERIFY(!port(r, 1).hasAddress);
         s.execute("int g0/9");
         QCOMPARE(c.take(), QString("%Invalid interface type and number\n"));
-        s.execute("int serial0/0");
+        s.execute("int serial0/0"); // valid name, but this router has no such port
+        QCOMPARE(c.take(), QString("%Invalid interface type and number\n"));
+        s.execute("int tunnel0");
         QVERIFY(c.take().contains("% Invalid input"));
     }
     void staticRoutes()
@@ -335,6 +342,80 @@ private slots:
         QVERIFY(!a->nic().isUp());
         s.execute("do show run");
         QVERIFY(c.take().contains("interface FastEthernet0/1\n shutdown\n!\n"));
+    }
+    void serialInterface()
+    {
+        Topology t;
+        Router *r = static_cast<Router *>(t.addDevice(*findModel("2911")));
+        QVERIFY(t.setModule(*r, 0, "HWIC-2T").ok);
+        IosSession s(*r);
+        Console c;
+        c.attach(s);
+        for (const char *cmd : {"en", "conf t", "int s0/0/0", "ip address 10.1.1.1 255.255.255.252", "clock rate 64000", "no shut"})
+            s.execute(cmd);
+        QCOMPARE(s.prompt(), QString("Router1(config-if)#"));
+        Interface *serial = r->interface("Serial0/0/0");
+        QCOMPARE(serial->address, ip("10.1.1.1"));
+        QCOMPARE(serial->clockRate, quint32(64000));
+        QVERIFY(serial->adminUp);
+        c.take();
+        s.execute("clock rate banana");
+        QCOMPARE(c.take(), QString("%Error: Unknown clock rate\n"));
+        s.execute("int g0/0");
+        s.execute("clock rate 64000");
+        QCOMPARE(c.take(), QString("%Error: This command applies only to serial interfaces\n"));
+        s.execute("do show run");
+        const QString run = c.take();
+        QVERIFY2(run.contains("interface Serial0/0/0\n ip address 10.1.1.1 255.255.255.252\n clock rate 64000\n!\n"), qPrintable(run));
+        s.execute("do sh ip int br");
+        QVERIFY(c.take().contains("Serial0/0/0            10.1.1.1        YES manual down                  down"));
+    }
+    void multilayerSwitchConsole()
+    {
+        Topology t;
+        auto *mls = static_cast<MultilayerSwitch *>(t.addDevice(*findModel("3560-24PS")));
+        IosSession s(*mls);
+        Console c;
+        c.attach(s);
+        QCOMPARE(s.prompt(), QString("MLSwitch1>"));
+        for (const char *cmd : {"en", "conf t", "int fa0/1"})
+            s.execute(cmd);
+        c.take();
+        s.execute("ip address 10.0.1.1 255.255.255.0");
+        QCOMPARE(c.take(), QString("% IP addresses may not be configured on L2 links\n"));
+        s.execute("no switchport");
+        s.execute("ip address 10.0.1.1 255.255.255.0");
+        QCOMPARE(c.take(), QString());
+        QVERIFY(!port(mls, 0).switchport);
+        QCOMPARE(port(mls, 0).address, ip("10.0.1.1"));
+        s.execute("exit");
+        s.execute("ip routing");
+        QVERIFY(mls->ipRouting);
+        s.execute("ip route 0.0.0.0 0.0.0.0 10.0.1.254");
+        QCOMPARE(int(mls->staticRoutes().size()), 1);
+        s.execute("do show run");
+        const QString run = c.take();
+        QVERIFY2(run.contains("hostname MLSwitch1\n!\nip routing\n!\n"), qPrintable(run));
+        QVERIFY(run.contains("interface FastEthernet0/1\n no switchport\n ip address 10.0.1.1 255.255.255.0\n!\n"));
+        QVERIFY(run.contains("interface FastEthernet0/2\n!\n"));
+        s.execute("do show mac address-table");
+        QVERIFY(c.take().contains("Mac Address Table"));
+        s.execute("do show ip route");
+        QVERIFY(c.take().contains("Gateway of last resort"));
+        s.execute("no ip routing");
+        QVERIFY(!mls->ipRouting);
+        s.execute("int fa0/1");
+        s.execute("switchport");
+        QVERIFY(port(mls, 0).switchport);
+        QVERIFY(!port(mls, 0).hasAddress);
+        // A plain router has no switchport command.
+        Router *r = addRouter(t);
+        IosSession rs(*r);
+        Console rc;
+        rc.attach(rs);
+        for (const char *cmd : {"en", "conf t", "int g0/0", "switchport"})
+            rs.execute(cmd);
+        QVERIFY(rc.take().contains("% Invalid input"));
     }
 };
 

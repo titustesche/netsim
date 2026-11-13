@@ -34,7 +34,8 @@ QStringList helpFor(const std::vector<CommandSpec> &specs, const QString &text);
 // Tab completion of the last word when it is an unambiguous keyword prefix.
 QString completeLine(const std::vector<CommandSpec> &specs, const QString &line);
 
-// "g0/0", "gi0/0", "gig 0/0" -> "GigabitEthernet0/0"; "fa0/1" -> "FastEthernet0/1".
+// "g0/0", "gi0/0", "gig 0/0" -> "GigabitEthernet0/0"; "fa0/1" -> "FastEthernet0/1";
+// "s0/1/0" -> "Serial0/1/0".
 std::optional<QString> expandInterfaceName(const QString &typed);
 
 } // namespace sim

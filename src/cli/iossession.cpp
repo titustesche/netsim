@@ -13,9 +13,9 @@ static QString msec(Time rtt)
 
 IosSession::IosSession(Device &device) : m_device(device)
 {
-    if (device.kind() == DeviceKind::Router)
-        m_router = static_cast<Router *>(&device);
-    else if (device.kind() == DeviceKind::Switch)
+    m_router = dynamic_cast<Router *>(&device);
+    m_mls = dynamic_cast<MultilayerSwitch *>(&device);
+    if (device.kind() == DeviceKind::Switch)
         m_switch = static_cast<Switch *>(&device);
     buildTrees();
 }
@@ -72,7 +72,7 @@ void IosSession::addExecCommands(std::vector<CommandSpec> &specs, bool privilege
         specs.push_back({"show ip route", "IP routing table", [this](const QStringList &) { showIpRoute(); }});
         specs.push_back({"show arp", "ARP table", [this](const QStringList &) { showArp(); }});
     }
-    if (m_switch) {
+    if (hasMacTable()) {
         specs.push_back({"show mac address-table", "MAC forwarding table",
                          [this](const QStringList &) { showMacTable(); }});
     }
@@ -84,9 +84,13 @@ void IosSession::addExecCommands(std::vector<CommandSpec> &specs, bool privilege
         specs.push_back({"clear arp-cache", "Delete all ARP table entries",
                          [this](const QStringList &) { m_router->ip().clearArp(); }});
     }
-    if (m_switch) {
-        specs.push_back({"clear mac address-table", "Delete all MAC table entries",
-                         [this](const QStringList &) { m_switch->clearMacTable(); }});
+    if (hasMacTable()) {
+        specs.push_back({"clear mac address-table", "Delete all MAC table entries", [this](const QStringList &) {
+                             if (m_switch)
+                                 m_switch->clearMacTable();
+                             else
+                                 m_mls->bridge().clear();
+                         }});
     }
 }
 
@@ -133,6 +137,10 @@ void IosSession::buildTrees()
         m_config.push_back({"no ip route <ip> <mask> <ip>", "Remove a static route",
                             [this](const QStringList &a) { ipRoute(a, true); }});
     }
+    if (m_mls) {
+        m_config.push_back({"ip routing", "Enable IP routing", [this](const QStringList &) { m_mls->setIpRouting(true); }});
+        m_config.push_back({"no ip routing", "Disable IP routing", [this](const QStringList &) { m_mls->setIpRouting(false); }});
+    }
     m_config.push_back({"exit", "Exit from configure mode", [this](const QStringList &) { setMode(Mode::PrivExec); }});
     addCommon(m_config);
 
@@ -142,6 +150,28 @@ void IosSession::buildTrees()
                               [this](const QStringList &a) { ipAddress(a[0], a[1]); }});
         m_configIf.push_back({"no ip address", "Remove the IP address", [this](const QStringList &) {
                                   m_router->clearInterfaceAddress(*m_interface);
+                              }});
+    }
+    if (m_mls) {
+        m_configIf.push_back({"switchport", "Make this a layer 2 port", [this](const QStringList &) {
+                                  m_mls->setSwitchport(*m_interface, true);
+                              }});
+        m_configIf.push_back({"no switchport", "Make this a routed (layer 3) port", [this](const QStringList &) {
+                                  m_mls->setSwitchport(*m_interface, false);
+                              }});
+    }
+    if (m_router && !m_mls) {
+        m_configIf.push_back({"clock rate <word>", "Serial clock rate in bits per second", [this](const QStringList &a) {
+                                  bool ok = false;
+                                  const uint rate = a[0].toUInt(&ok);
+                                  if (m_interface->media != PortMedia::Serial) {
+                                      out("%Error: This command applies only to serial interfaces\n");
+                                  } else if (!ok || rate < 300 || rate > 4000000) {
+                                      out("%Error: Unknown clock rate\n");
+                                  } else {
+                                      m_interface->clockRate = rate;
+                                      m_device.topology().notifyChanged();
+                                  }
                               }});
     }
     m_configIf.push_back({"shutdown", "Shutdown the selected interface", [this](const QStringList &) { setShutdown(true); }});
@@ -340,16 +370,22 @@ void IosSession::showRunningConfig()
 {
     QString text = "Building configuration...\n\nCurrent configuration:\n!\n";
     text += QString("hostname %1\n!\n").arg(m_device.hostname);
+    if (m_mls && m_mls->ipRouting)
+        text += "ip routing\n!\n";
     for (const auto &iface : m_device.interfaces()) {
         text += QString("interface %1\n").arg(iface->name);
         if (!iface->description.isEmpty())
             text += QString(" description %1\n").arg(iface->description);
-        if (m_router) {
+        if (m_mls && !iface->switchport)
+            text += " no switchport\n";
+        if (m_router && !iface->switchport) {
             if (iface->hasAddress)
                 text += QString(" ip address %1 %2\n").arg(iface->address.toString(), iface->network().mask().toString());
             else
                 text += " no ip address\n";
         }
+        if (iface->clockRate != 0)
+            text += QString(" clock rate %1\n").arg(iface->clockRate);
         if (!iface->adminUp)
             text += " shutdown\n";
         text += "!\n";
@@ -388,9 +424,14 @@ void IosSession::showMacTable()
                    "-------------------------------------------\n\n"
                    "Vlan    Mac Address       Type        Ports\n"
                    "----    -----------       --------    -----\n\n";
-    for (const auto &entry : m_switch->macTable())
+    for (const auto &entry : macEntries())
         text += QString("   1    %1    DYNAMIC     %2\n").arg(entry.mac.toCiscoString(), entry.port->shortName());
     out(text);
+}
+
+std::vector<Bridge::Entry> IosSession::macEntries() const
+{
+    return m_switch ? m_switch->macTable() : m_mls ? m_mls->bridge().table() : std::vector<Bridge::Entry>();
 }
 
 void IosSession::showInterfaces()
