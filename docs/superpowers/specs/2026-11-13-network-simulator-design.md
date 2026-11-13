@@ -92,6 +92,8 @@ only `core`. QML talks only to `app` objects.
 - `Link` joins exactly two interfaces. Delivery delay 1 ms virtual. A frame
   sent on a down interface is dropped with reason `interface down`.
 - Any port connects to any port. No cable types.
+- A cable carries at most 32 frames in flight per direction; further frames are
+  dropped with reason `link congested`. This bounds broadcast storms.
 - Removing a device removes its links.
 
 ### 3.4 Devices
@@ -208,7 +210,7 @@ QObjects registered with the `NetSim` QML module:
 
 - `TopologyController` — owns the `Topology`; `addDevice(kind, x, y)`,
   `removeDevice`, `moveDevice`, `connect(devA, ifA, devB, ifB)`,
-  `removeLink`, `newFile`, `save(url)`, `load(url)`, undo-free in v0.1.
+  `removeLink`, `newFile`, `save(url)`, `load(url)`. No undo in v0.1.
   Exposes `devices` (`DeviceListModel`), `links` (`LinkListModel`),
   `diagnostics`.
 - `DeviceObject` — per device: hostname, kind, x, y, `interfaces` (list
@@ -247,7 +249,8 @@ One window, four regions:
 +----------------------------------------------------------------------+
 ```
 
-- **Palette**: PC, Switch, Router. Drag onto the canvas or click then click.
+- **Palette** (`DevicePalette.qml`; the canvas is `Workspace.qml` — `Palette` and
+  `Canvas` are existing Qt Quick type names): PC, Switch, Router. Drag onto the canvas or click then click.
 - **Canvas**: pan (drag background / two-finger scroll), zoom (pinch,
   Ctrl+wheel), dot grid. Devices are draggable icons with the hostname and,
   for each addressed interface, an `ip/prefix` label near the cable end.

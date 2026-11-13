@@ -1,16 +1,74 @@
+#include "app/devtools.h"
+#include "app/simulationcontroller.h"
+#include "app/topologycontroller.h"
+
+#include <QCommandLineParser>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
-
+#include <QQmlContext>
+#include <QQmlExpression>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QTimer>
 
 int main(int argc, char *argv[])
 {
     QGuiApplication app(argc, argv);
+    app.setApplicationName("NetSim");
+    app.setApplicationVersion("0.1");
+    QQuickStyle::setStyle("Basic");
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription("Network simulator");
+    parser.addHelpOption();
+    parser.addVersionOption();
+    parser.addPositionalArgument("file", "Network file to open (*.netsim.json)", "[file]");
+    // Developer option: renders the window to an image and exits. Used to check the UI
+    // without a display; "--eval" runs a line of JavaScript on the window first.
+    QCommandLineOption shotOption("screenshot", "Save a screenshot of the window and exit.", "png");
+    QCommandLineOption evalOption("eval", "JavaScript to run on the main window before the screenshot.", "js");
+    QCommandLineOption delayOption("delay", "Milliseconds to wait before the screenshot.", "ms", "1200");
+    QCommandLineOption inputOption("input", "Input script to replay (see devtools.h), then screenshot and exit.", "script");
+    parser.addOptions({shotOption, evalOption, delayOption, inputOption});
+    parser.process(app);
+
+    TopologyController topology;
+    SimulationController simulation(&topology);
 
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("topology", &topology);
+    engine.rootContext()->setContextProperty("simulation", &simulation);
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed,
                      &app, []() { QCoreApplication::exit(-1); },
                      Qt::QueuedConnection);
+
+    const QStringList files = parser.positionalArguments();
+    if (!files.isEmpty()) {
+        const QString error = topology.load(QUrl::fromLocalFile(files.first()));
+        if (!error.isEmpty())
+            qWarning("Could not open %s: %s", qPrintable(files.first()), qPrintable(error));
+    }
+
     engine.loadFromModule("packettracer", "Main");
+
+    if (parser.isSet(inputOption) && !engine.rootObjects().isEmpty()) {
+        if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first()))
+            runInputScript(window, parser.value(inputOption), parser.value(shotOption));
+    } else if (parser.isSet(shotOption) && !engine.rootObjects().isEmpty()) {
+        QObject *root = engine.rootObjects().first();
+        if (parser.isSet(evalOption)) {
+            QQmlExpression expression(qmlContext(root), root, parser.value(evalOption));
+            expression.evaluate();
+            if (expression.hasError())
+                qWarning("%s", qPrintable(expression.error().toString()));
+        }
+        const QString path = parser.value(shotOption);
+        QTimer::singleShot(parser.value(delayOption).toInt(), &app, [root, path] {
+            if (auto *window = qobject_cast<QQuickWindow *>(root))
+                window->grabWindow().save(path);
+            QCoreApplication::quit();
+        });
+    }
 
     return QGuiApplication::exec();
 }

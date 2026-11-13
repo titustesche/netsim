@@ -1,0 +1,101 @@
+import QtQuick
+
+// A cable between two devices, with a link light and an interface label at each end.
+Item {
+    id: root
+    required property var link   // map from topology.links
+    required property var app
+    readonly property var devA: topology.device(link.a)
+    readonly property var devB: topology.device(link.b)
+    readonly property real ax: devA ? devA.x : 0
+    readonly property real ay: devA ? devA.y : 0
+    readonly property real bx: devB ? devB.x : 0
+    readonly property real by: devB ? devB.y : 0
+    readonly property real len: Math.max(1, Math.hypot(bx - ax, by - ay))
+    readonly property real ux: (bx - ax) / len
+    readonly property real uy: (by - ay) / len
+    readonly property bool selected: app.selectedLinkId === link.linkId
+    // Distance of lights/labels from the device centre, shortened for very short cables.
+    readonly property real lightAt: Math.min(46, len * 0.3)
+
+    Rectangle {
+        x: root.ax
+        y: root.ay - height / 2
+        width: root.len
+        height: root.selected ? 3.5 : 2
+        radius: height / 2
+        color: root.selected ? Theme.accent : hit.containsMouse ? Theme.text : Theme.textMuted
+        transformOrigin: Item.Left
+        rotation: Math.atan2(root.by - root.ay, root.bx - root.ax) * 180 / Math.PI
+        antialiasing: true
+
+        MouseArea {
+            id: hit
+            anchors.centerIn: parent
+            width: Math.max(0, parent.width - 80)
+            height: 16
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: { root.forceActiveFocus(); root.app.linkClicked(root.link.linkId) }
+        }
+    }
+
+    component EndMarker: Item {
+        id: end
+        property real px
+        property real py
+        property bool up
+        property string label
+        property string address
+        Rectangle {
+            x: end.px - 5; y: end.py - 5
+            width: 10; height: 10; radius: 5
+            color: end.up ? Theme.ok : Theme.bad
+            border.width: 1.5
+            border.color: Theme.canvas
+        }
+    }
+    component EndLabel: Rectangle {
+        id: tag
+        property string label
+        property string address
+        property int direction: 1 // +1: label of end A, -1: label of end B
+        readonly property real half: width / 2 * Math.abs(root.ux) + height / 2 * Math.abs(root.uy)
+        // Normally each label sits just clear of its device. When the cable is too short
+        // for both, they are stacked around the midpoint, each nudged towards its own end.
+        readonly property bool fits: root.len >= 2 * (56 + half) + 8
+        readonly property real endX: direction > 0 ? root.ax : root.bx
+        readonly property real endY: direction > 0 ? root.ay : root.by
+        readonly property real otherY: direction > 0 ? root.by : root.ay
+        readonly property real px: fits ? endX + direction * root.ux * (56 + half)
+                                        : (root.ax + root.bx) / 2 - direction * root.ux * 24
+        readonly property real py: fits ? endY + direction * root.uy * (56 + half)
+                                        : (root.ay + root.by) / 2 - direction * root.uy * 24
+                                          + (endY < otherY || (endY === otherY && direction > 0) ? -11 : 11)
+        x: px - width / 2
+        y: py - height / 2
+        width: tagText.implicitWidth + 10
+        height: tagText.implicitHeight + 4
+        radius: 4
+        color: Qt.alpha(Theme.surface, 0.92)
+        border.width: 1
+        border.color: Theme.border
+        visible: root.len > 120 || root.selected || hit.containsMouse
+        Text {
+            id: tagText
+            anchors.centerIn: parent
+            textFormat: Text.StyledText
+            text: tag.address !== ""
+                  ? "<font color='" + Theme.textMuted + "'>" + tag.label + "</font> " + tag.address
+                  : "<font color='" + Theme.textMuted + "'>" + tag.label + "</font>"
+            color: Theme.text
+            font.pixelSize: 10
+            font.family: Theme.mono
+        }
+    }
+
+    EndMarker { px: root.ax + root.ux * root.lightAt; py: root.ay + root.uy * root.lightAt; up: root.link.aUp }
+    EndMarker { px: root.bx - root.ux * root.lightAt; py: root.by - root.uy * root.lightAt; up: root.link.bUp }
+    EndLabel { direction: 1; label: root.link.aIf; address: root.link.aLabel }
+    EndLabel { direction: -1; label: root.link.bIf; address: root.link.bLabel }
+}

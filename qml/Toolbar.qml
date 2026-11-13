@@ -1,0 +1,74 @@
+import QtQuick
+import QtQuick.Layouts
+
+Rectangle {
+    id: root
+    required property var app
+    height: 46
+    color: Theme.surface
+
+    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+
+    RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: 10
+        anchors.rightMargin: 10
+        spacing: 6
+
+        Btn { text: "New"; tip: "New network (Ctrl+N)"; onClicked: root.app.newFile() }
+        Btn { text: "Open"; tip: "Open a network file (Ctrl+O)"; onClicked: root.app.openFile() }
+        Btn { text: "Save"; tip: "Save (Ctrl+S)"; onClicked: root.app.saveFile() }
+
+        Rectangle { width: 1; height: 22; color: Theme.border; Layout.leftMargin: 6; Layout.rightMargin: 6 }
+
+        Btn {
+            text: "Delete"
+            tip: "Delete the selected device or cable (Del)"
+            enabled: root.app.selectedDeviceId >= 0 || root.app.selectedLinkId >= 0
+            onClicked: root.app.deleteSelection()
+        }
+
+        Item { Layout.fillWidth: true }
+
+        Btn {
+            id: diagButton
+            readonly property int count: topology.diagnostics.length
+            visible: count > 0
+            text: "⚠ " + count + (count === 1 ? " hint" : " hints")
+            checked: true
+            tint: Theme.warn
+            tip: "Likely configuration mistakes"
+            onClicked: root.app.showDiagnostics(diagButton)
+        }
+
+        // Realtime / Simulation segmented control
+        Rectangle {
+            Layout.leftMargin: 6
+            implicitWidth: modeRow.implicitWidth + 4
+            implicitHeight: 34
+            radius: Theme.radius + 2
+            color: Theme.surfaceAlt
+            border.width: 1
+            border.color: Theme.border
+            Row {
+                id: modeRow
+                anchors.centerIn: parent
+                spacing: 2
+                Btn {
+                    text: "Realtime"
+                    checked: simulation.mode === "realtime"
+                    borderless: true
+                    tip: "Packets flow at real speed"
+                    onClicked: simulation.mode = "realtime"
+                }
+                Btn {
+                    text: "Simulation"
+                    checked: simulation.mode === "simulation"
+                    borderless: true
+                    tip: "Pause time and step through packets one by one"
+                    onClicked: simulation.mode = "simulation"
+                }
+            }
+        }
+    }
+}

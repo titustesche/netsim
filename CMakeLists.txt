@@ -24,11 +24,29 @@ add_library(simapp STATIC
 )
 target_link_libraries(simapp PUBLIC simcli Qt6::Core)
 
-qt_add_executable(apppackettracer src/app/main.cpp)
+qt_add_executable(apppackettracer src/app/main.cpp src/app/devtools.h src/app/devtools.cpp)
+
+set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
 qt_add_qml_module(apppackettracer
     URI packettracer
-    QML_FILES qml/Main.qml
+    QML_FILES
+        qml/Main.qml
+        qml/Theme.qml
+        qml/Btn.qml
+        qml/Field.qml
+        qml/DeviceIcon.qml
+        qml/Toolbar.qml
+        qml/DevicePalette.qml
+        qml/Workspace.qml
+        qml/DeviceItem.qml
+        qml/LinkItem.qml
+        qml/PacketMarker.qml
+        qml/Inspector.qml
+        qml/ConfigTab.qml
+        qml/TerminalView.qml
+        qml/SimulationDock.qml
+        qml/DiagnosticsPopup.qml
 )
 
 set_target_properties(apppackettracer PROPERTIES
