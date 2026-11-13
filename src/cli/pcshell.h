@@ -1,0 +1,35 @@
+#pragma once
+
+#include "cli/terminalsession.h"
+#include "core/pc.h"
+#include "core/processes.h"
+
+#include <memory>
+
+namespace sim {
+
+// Windows-style command prompt of a PC: ping, tracert, ipconfig, arp -a.
+class PcShell : public TerminalSession {
+public:
+    explicit PcShell(Pc &pc);
+    ~PcShell() override;
+
+    QString prompt() const override { return "C:\\>"; }
+    void execute(const QString &line) override;
+    void interrupt() override;
+    bool busy() const override { return m_busy; }
+
+private:
+    void ping(const QString &target);
+    void tracert(const QString &target);
+    void ipconfig();
+    void arp();
+    void setBusy(bool busy);
+
+    Pc &m_pc;
+    std::unique_ptr<PingProcess> m_ping;
+    std::unique_ptr<TracerouteProcess> m_trace;
+    bool m_busy = false;
+};
+
+} // namespace sim
