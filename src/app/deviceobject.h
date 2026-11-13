@@ -13,7 +13,17 @@ class TopologyController;
 class DeviceObject : public QObject {
     Q_OBJECT
     Q_PROPERTY(int deviceId READ deviceId CONSTANT)
+    // Behavioural family: "pc" (any end device), "hub", "switch", "l3switch", "router".
     Q_PROPERTY(QString kind READ kind CONSTANT)
+    // Which picture to draw: pc | laptop | server | hub | switch | l3switch | router.
+    Q_PROPERTY(QString icon READ icon CONSTANT)
+    Q_PROPERTY(QString model READ model CONSTANT)
+    Q_PROPERTY(bool canRoute READ canRoute CONSTANT)       // routers and layer 3 switches
+    Q_PROPERTY(bool hasMacTable READ hasMacTable CONSTANT) // switches and layer 3 switches
+    Q_PROPERTY(bool hasTerminal READ hasTerminal CONSTANT)
+    Q_PROPERTY(bool ipRouting READ ipRouting NOTIFY changed)
+    // Module slots: [{slot, module, options: [{id, description}]}]
+    Q_PROPERTY(QVariantList slots READ moduleSlots NOTIFY changed)
     Q_PROPERTY(QString hostname READ hostname NOTIFY changed)
     Q_PROPERTY(qreal x READ x NOTIFY positionChanged)
     Q_PROPERTY(qreal y READ y NOTIFY positionChanged)
@@ -30,6 +40,13 @@ public:
 
     int deviceId() const { return m_id; }
     QString kind() const;
+    QString icon() const { return m_icon; }
+    QString model() const { return m_model; }
+    bool canRoute() const { return m_kind == "router" || m_kind == "l3switch"; }
+    bool hasMacTable() const { return m_kind == "switch" || m_kind == "l3switch"; }
+    bool hasTerminal() const { return m_terminal != nullptr; }
+    bool ipRouting() const;
+    QVariantList moduleSlots() const;
     QString hostname() const;
     qreal x() const;
     qreal y() const;
@@ -48,6 +65,11 @@ public:
     Q_INVOKABLE QString setGateway(const QString &text);
     Q_INVOKABLE QString addRoute(const QString &network, const QString &mask, const QString &nextHop);
     Q_INVOKABLE void removeRoute(int index);
+    // Fits a module into a slot ("" empties it). Cables on the old module are unplugged.
+    Q_INVOKABLE QString setModule(int slot, const QString &moduleId);
+    // Layer 3 switch: switchport (bridged) or routed port, and the routing master switch.
+    Q_INVOKABLE void setSwitchport(const QString &interfaceName, bool switchport);
+    Q_INVOKABLE void setIpRouting(bool enabled);
     Q_INVOKABLE void refreshTables() { emit tablesChanged(); }
 
     // Called by the controller just before the core device is destroyed.
@@ -64,5 +86,7 @@ private:
     TopologyController *m_controller;
     int m_id;
     QString m_kind;
+    QString m_icon;
+    QString m_model;
     TerminalObject *m_terminal = nullptr;
 };

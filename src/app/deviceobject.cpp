@@ -4,7 +4,9 @@
 #include "app/topologycontroller.h"
 #include "cli/iossession.h"
 #include "cli/pcshell.h"
+#include "core/multilayerswitch.h"
 #include "core/pc.h"
+#include "core/topology.h"
 #include "core/router.h"
 #include "core/switch.h"
 
@@ -15,14 +17,23 @@ using namespace sim;
 DeviceObject::DeviceObject(Device *device, TopologyController *controller)
     : QObject(controller), m_device(device), m_controller(controller), m_id(device->id())
 {
+    m_icon = device->model().icon;
+    m_model = device->model().displayName;
     std::unique_ptr<TerminalSession> session;
     switch (device->kind()) {
     case DeviceKind::Pc:
         m_kind = "pc";
         session = std::make_unique<PcShell>(*static_cast<Pc *>(device));
         break;
+    case DeviceKind::Hub:
+        m_kind = "hub"; // a repeater has nothing to configure
+        break;
     case DeviceKind::Switch:
         m_kind = "switch";
+        session = std::make_unique<IosSession>(*device);
+        break;
+    case DeviceKind::MultilayerSwitch:
+        m_kind = "l3switch";
         session = std::make_unique<IosSession>(*device);
         break;
     case DeviceKind::Router:
@@ -30,14 +41,16 @@ DeviceObject::DeviceObject(Device *device, TopologyController *controller)
         session = std::make_unique<IosSession>(*device);
         break;
     }
-    m_terminal = new TerminalObject(std::move(session), device->kind() != DeviceKind::Pc, this);
+    if (session)
+        m_terminal = new TerminalObject(std::move(session), device->kind() != DeviceKind::Pc, this);
 }
 
 DeviceObject::~DeviceObject() = default;
 
 void DeviceObject::detach()
 {
-    m_terminal->shutdown();
+    if (m_terminal)
+        m_terminal->shutdown();
     m_device = nullptr;
 }
 
@@ -79,6 +92,11 @@ QVariantList DeviceObject::interfaces() const
         m["peer"] = peer ? QString("%1 %2").arg(peer->device->hostname, peer->shortName()) : QString();
         m["subnetInfo"] = iface->hasAddress ? subnetInfo(*iface) : QString();
         m["description"] = iface->description;
+        m["media"] = portMediaName(iface->media);
+        m["switchport"] = iface->switchport;
+        // May this port carry an IP address?
+        m["routable"] = m_device->ipStack() != nullptr && !iface->switchport;
+        m["slot"] = iface->slot;
         list << m;
     }
     return list;
@@ -95,9 +113,9 @@ QString DeviceObject::gateway() const
 QVariantList DeviceObject::routes() const
 {
     QVariantList list;
-    if (!m_device || m_device->kind() != DeviceKind::Router)
+    const Router *router = dynamic_cast<const Router *>(m_device);
+    if (!router)
         return list;
-    const Router *router = static_cast<const Router *>(m_device);
     const std::vector<Route> active = router->routingTable();
     for (const Route &route : router->staticRoutes()) {
         bool isActive = false;
@@ -117,11 +135,7 @@ QVariantList DeviceObject::arpTable() const
     QVariantList list;
     if (!m_device)
         return list;
-    IpStack *stack = nullptr;
-    if (m_device->kind() == DeviceKind::Pc)
-        stack = &static_cast<Pc *>(m_device)->ip();
-    else if (m_device->kind() == DeviceKind::Router)
-        stack = &static_cast<Router *>(m_device)->ip();
+    IpStack *stack = m_device->ipStack();
     if (!stack)
         return list;
     for (const auto &entry : stack->arpTable()) {
@@ -137,9 +151,14 @@ QVariantList DeviceObject::arpTable() const
 QVariantList DeviceObject::macTable() const
 {
     QVariantList list;
-    if (!m_device || m_device->kind() != DeviceKind::Switch)
+    if (!m_device)
         return list;
-    for (const auto &entry : static_cast<const Switch *>(m_device)->macTable()) {
+    std::vector<Bridge::Entry> entries;
+    if (m_device->kind() == DeviceKind::Switch)
+        entries = static_cast<const Switch *>(m_device)->macTable();
+    else if (const auto *mls = dynamic_cast<const MultilayerSwitch *>(m_device))
+        entries = mls->bridge().table();
+    for (const auto &entry : entries) {
         QVariantMap m;
         m["mac"] = entry.mac.toString();
         m["port"] = entry.port->shortName();
@@ -178,14 +197,15 @@ QString DeviceObject::setAddress(const QString &interfaceName, const QString &ip
     Interface *iface = m_device->interface(interfaceName);
     if (!iface)
         return "Unknown interface";
-    if (m_device->kind() == DeviceKind::Switch)
+    Router *router = dynamic_cast<Router *>(m_device); // routers and layer 3 switches
+    if (m_device->kind() != DeviceKind::Pc && !router)
         return "Switch ports have no IP address";
 
     if (ipText.trimmed().isEmpty()) {
         if (m_device->kind() == DeviceKind::Pc)
             static_cast<Pc *>(m_device)->clearAddress();
         else
-            static_cast<Router *>(m_device)->clearInterfaceAddress(*iface);
+            router->clearInterfaceAddress(*iface);
         return {};
     }
     const auto address = Ipv4Address::parse(ipText);
@@ -196,7 +216,7 @@ QString DeviceObject::setAddress(const QString &interfaceName, const QString &ip
         return "Not a valid subnet mask (use e.g. 255.255.255.0 or /24)";
     const Result result = m_device->kind() == DeviceKind::Pc
         ? static_cast<Pc *>(m_device)->setAddress(*address, *prefix)
-        : static_cast<Router *>(m_device)->setInterfaceAddress(*iface, *address, *prefix);
+        : router->setInterfaceAddress(*iface, *address, *prefix);
     return result.error;
 }
 
@@ -223,9 +243,9 @@ QString DeviceObject::setGateway(const QString &text)
 
 QString DeviceObject::addRoute(const QString &networkText, const QString &maskText, const QString &nextHopText)
 {
-    if (!m_device || m_device->kind() != DeviceKind::Router)
+    Router *router = dynamic_cast<Router *>(m_device);
+    if (!router)
         return {};
-    Router *router = static_cast<Router *>(m_device);
     const auto network = Ipv4Address::parse(networkText);
     if (!network)
         return "Not a valid network address";
@@ -246,11 +266,55 @@ QString DeviceObject::addRoute(const QString &networkText, const QString &maskTe
 
 void DeviceObject::removeRoute(int index)
 {
-    if (!m_device || m_device->kind() != DeviceKind::Router)
+    Router *router = dynamic_cast<Router *>(m_device);
+    if (!router)
         return;
-    Router *router = static_cast<Router *>(m_device);
     if (index < 0 || index >= int(router->staticRoutes().size()))
         return;
     const Route route = router->staticRoutes()[size_t(index)];
     router->removeStaticRoute(route.network, route.nextHop);
+}
+
+bool DeviceObject::ipRouting() const
+{
+    const Router *router = dynamic_cast<const Router *>(m_device);
+    return router && router->ipRouting;
+}
+
+QVariantList DeviceObject::moduleSlots() const
+{
+    QVariantList list;
+    if (!m_device)
+        return list;
+    const DeviceModel &model = m_device->model();
+    QVariantList options;
+    for (const ModuleSpec *module : modulesFor(model))
+        options << QVariantMap{{"id", module->id}, {"description", module->description}};
+    for (int n = 0; n < model.slotCount; ++n) {
+        const int slot = model.firstSlot + n;
+        list << QVariantMap{{"slot", slot}, {"module", m_device->moduleInSlot(slot)}, {"options", options}};
+    }
+    return list;
+}
+
+QString DeviceObject::setModule(int slot, const QString &moduleId)
+{
+    if (!m_device)
+        return {};
+    return m_device->topology().setModule(*m_device, slot, moduleId).error;
+}
+
+void DeviceObject::setSwitchport(const QString &interfaceName, bool switchport)
+{
+    auto *mls = dynamic_cast<MultilayerSwitch *>(m_device);
+    if (!mls)
+        return;
+    if (Interface *iface = mls->interface(interfaceName))
+        mls->setSwitchport(*iface, switchport);
+}
+
+void DeviceObject::setIpRouting(bool enabled)
+{
+    if (auto *mls = dynamic_cast<MultilayerSwitch *>(m_device))
+        mls->setIpRouting(enabled);
 }

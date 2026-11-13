@@ -103,6 +103,11 @@ QVariantList TopologyController::links() const
         m["bName"] = l->b->name;
         m["aUp"] = l->a->isUp();
         m["bUp"] = l->b->isUp();
+        m["cable"] = cableTypeName(l->type);
+        m["cableName"] = cableTypeDisplayName(l->type);
+        m["cableOk"] = l->compatible();
+        const auto needed = autoCable(*l->a, *l->b);
+        m["cableNeeded"] = needed ? cableTypeDisplayName(*needed) : QString();
         m["aLabel"] = label(l->a);
         m["bLabel"] = label(l->b);
         list << m;
@@ -124,16 +129,43 @@ QVariantList TopologyController::diagnostics() const
     return list;
 }
 
-int TopologyController::addDevice(const QString &kind, qreal x, qreal y)
+QVariantList TopologyController::catalog() const
 {
-    DeviceKind k = DeviceKind::Pc;
-    if (kind == "switch")
-        k = DeviceKind::Switch;
-    else if (kind == "router")
-        k = DeviceKind::Router;
-    else if (kind != "pc")
+    const auto family = [](const QString &name, const QStringList &ids) {
+        QVariantList models;
+        for (const QString &id : ids) {
+            const DeviceModel *m = findModel(id);
+            models << QVariantMap{{"id", m->id}, {"name", m->displayName}, {"description", m->description}, {"icon", m->icon}};
+        }
+        return QVariantMap{{"family", name}, {"models", models}};
+    };
+    return {family("End devices", {"PC-PT", "Laptop-PT", "Server-PT"}),
+            family("Switches", {"2960-24TT", "2950-24", "Switch-PT", "3560-24PS", "Hub-PT"}),
+            family("Routers", {"2911", "1941", "2811", "ISR4331", "Router-Generic"})};
+}
+
+QVariantList TopologyController::cableTypes() const
+{
+    QVariantList list{QVariantMap{{"id", "auto"}, {"name", "Automatic"}}};
+    for (CableType type : {CableType::CopperStraight, CableType::CopperCross, CableType::Fiber, CableType::Serial})
+        list << QVariantMap{{"id", cableTypeName(type)}, {"name", "Copper " + cableTypeDisplayName(type)}};
+    list[3] = QVariantMap{{"id", "fiber"}, {"name", "Fibre"}};
+    list[4] = QVariantMap{{"id", "serial"}, {"name", "Serial"}};
+    return list;
+}
+
+int TopologyController::addDevice(const QString &model, qreal x, qreal y)
+{
+    const DeviceModel *m = findModel(model);
+    if (model == "pc")
+        m = findModel("PC-PT");
+    else if (model == "switch")
+        m = findModel("2960-24TT");
+    else if (model == "router")
+        m = findModel("2911");
+    if (!m)
         return -1;
-    return m_topology.addDevice(k, x, y)->id();
+    return m_topology.addDevice(*m, x, y)->id();
 }
 
 void TopologyController::removeDevice(int id)
@@ -148,7 +180,18 @@ QObject *TopologyController::device(int id) const
     return m_objects.value(id);
 }
 
-QString TopologyController::connectDevices(int a, int b)
+// "auto" -> nullopt; otherwise the named cable type. `ok` is false for an unknown name.
+static std::optional<CableType> parseCable(const QString &cable, bool *ok)
+{
+    *ok = true;
+    if (cable.isEmpty() || cable == "auto")
+        return std::nullopt;
+    const auto type = cableTypeFromName(cable);
+    *ok = type.has_value();
+    return type;
+}
+
+QString TopologyController::connectDevices(int a, int b, const QString &cable)
 {
     Device *da = m_topology.device(a);
     Device *db = m_topology.device(b);
@@ -156,13 +199,30 @@ QString TopologyController::connectDevices(int a, int b)
         return "Unknown device";
     if (da == db)
         return "Cannot connect a device to itself";
-    Interface *ia = da->firstFreeInterface();
-    Interface *ib = db->firstFreeInterface();
-    if (!ia)
-        return QString("%1 has no free port").arg(da->hostname);
-    if (!ib)
-        return QString("%1 has no free port").arg(db->hostname);
-    return m_topology.connect(*ia, *ib).error;
+    bool known = false;
+    const std::optional<CableType> type = parseCable(cable, &known);
+    if (!known)
+        return "Unknown cable type";
+    QString error;
+    const auto ports = m_topology.freePortPair(*da, *db, type, &error);
+    if (!ports) {
+        // Point at the fix when a module would provide the missing port.
+        for (const Device *dev : {da, db}) {
+            if (error.startsWith(dev->hostname) && dev->model().slotCount > 0)
+                error += " — add a module in its Config tab";
+        }
+        return error;
+    }
+    return m_topology.connect(*ports->first, *ports->second, type).error;
+}
+
+QString TopologyController::setLinkCable(int linkId, const QString &cable)
+{
+    bool known = false;
+    const std::optional<CableType> type = parseCable(cable, &known);
+    if (!known)
+        return "Unknown cable type";
+    return m_topology.setLinkCable(linkId, type).error;
 }
 
 QString TopologyController::setLinkPort(int linkId, int deviceId, const QString &interfaceName)
@@ -180,8 +240,14 @@ QString TopologyController::setLinkPort(int linkId, int deviceId, const QString 
     if (target->link)
         return QString("%1 is already connected").arg(target->name);
     Interface *other = moving == link->a ? link->b : link->a;
+    if (target->media != other->media) {
+        return QString("%1 is a %2 port; the other end is %3")
+            .arg(target->name, portMediaName(target->media), portMediaName(other->media));
+    }
+    // Keep the chosen cable (even a wrong one) when it still fits the ports.
+    const CableType type = link->type;
     m_topology.removeLink(linkId);
-    return m_topology.connect(*target, *other).error;
+    return m_topology.connect(*target, *other, type).error;
 }
 
 void TopologyController::removeLink(int id)

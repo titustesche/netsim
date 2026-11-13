@@ -104,6 +104,79 @@ private slots:
         l.topo.removeLink(l.topo.links()[0].toMap()["linkId"].toInt());
         QCOMPARE(l.topo.links().size(), 1);
     }
+    void catalogAndCables()
+    {
+        TopologyController topo;
+        QCOMPARE(topo.catalog().size(), 3);
+        QCOMPARE(topo.catalog()[2].toMap()["models"].toList()[0].toMap()["id"].toString(), QString("2911"));
+        QCOMPARE(topo.cableTypes().size(), 5);
+        QCOMPARE(topo.cableTypes()[0].toMap()["id"].toString(), QString("auto"));
+
+        const int laptop = topo.addDevice("Laptop-PT", 0, 0);
+        const int hub = topo.addDevice("Hub-PT", 0, 0);
+        const int r1 = topo.addDevice("2911", 0, 0);
+        const int r2 = topo.addDevice("1941", 0, 0);
+        const int mls = topo.addDevice("3560-24PS", 0, 0);
+        QCOMPARE(dev(topo, laptop)->kind(), QString("pc"));
+        QCOMPARE(dev(topo, laptop)->icon(), QString("laptop"));
+        QCOMPARE(dev(topo, laptop)->model(), QString("Laptop"));
+        QVERIFY(!dev(topo, hub)->hasTerminal());
+        QVERIFY(dev(topo, hub)->terminal() == nullptr);
+        QVERIFY(dev(topo, mls)->canRoute() && dev(topo, mls)->hasMacTable());
+        QVERIFY(dev(topo, r1)->canRoute() && !dev(topo, r1)->hasMacTable());
+
+        // Automatic cable, then a deliberately wrong one.
+        QCOMPARE(topo.connectDevices(laptop, hub), QString());
+        QVariantMap link = topo.links()[0].toMap();
+        QCOMPARE(link["cable"].toString(), QString("straight"));
+        QVERIFY(link["cableOk"].toBool());
+        QCOMPARE(topo.setLinkCable(link["linkId"].toInt(), "cross"), QString());
+        link = topo.links()[0].toMap();
+        QVERIFY(!link["cableOk"].toBool());
+        QCOMPARE(link["cableNeeded"].toString(), QString("straight-through"));
+        QVERIFY(!link["aUp"].toBool());
+        QCOMPARE(topo.diagnostics().size(), 1);
+        QVERIFY(!topo.setLinkCable(link["linkId"].toInt(), "fiber").isEmpty());
+        QCOMPARE(topo.setLinkCable(link["linkId"].toInt(), "auto"), QString());
+        QVERIFY(topo.links()[0].toMap()["aUp"].toBool());
+        QCOMPARE(topo.setLinkCable(link["linkId"].toInt(), "rope"), QString("Unknown cable type"));
+
+        // Serial needs a module; the error says so.
+        QCOMPARE(topo.connectDevices(r1, r2, "serial"),
+                 QString("Router1 has no free serial port — add a module in its Config tab"));
+        QCOMPARE(dev(topo, r1)->moduleSlots().size(), 4);
+        QCOMPARE(dev(topo, r1)->moduleSlots()[0].toMap()["options"].toList().size(), 3);
+        QCOMPARE(dev(topo, r1)->setModule(0, "HWIC-2T"), QString());
+        QCOMPARE(dev(topo, r2)->setModule(1, "HWIC-2T"), QString());
+        QVERIFY(!dev(topo, r2)->setModule(1, "NIM-2T").isEmpty());
+        QCOMPARE(topo.connectDevices(r1, r2, "serial"), QString());
+        QVariantMap serial = topo.links()[1].toMap();
+        QCOMPARE(serial["aIf"].toString(), QString("Se0/0/0"));
+        QCOMPARE(serial["bIf"].toString(), QString("Se0/1/0"));
+        QCOMPARE(dev(topo, r1)->interfaces()[3].toMap()["media"].toString(), QString("serial"));
+        // Moving an end to a port of another medium is refused; same medium keeps the cable.
+        QCOMPARE(topo.setLinkPort(serial["linkId"].toInt(), r1, "GigabitEthernet0/0"),
+                 QString("GigabitEthernet0/0 is a copper port; the other end is serial"));
+        QCOMPARE(topo.setLinkPort(serial["linkId"].toInt(), r1, "Serial0/0/1"), QString());
+        QCOMPARE(topo.links()[1].toMap()["cable"].toString(), QString("serial"));
+        // Removing the module unplugs the cable.
+        QCOMPARE(dev(topo, r1)->setModule(0, ""), QString());
+        QCOMPARE(topo.links().size(), 1);
+
+        // Layer 3 switch controls.
+        DeviceObject *l3 = dev(topo, mls);
+        QVERIFY(!l3->ipRouting());
+        QVERIFY(!l3->setAddress("FastEthernet0/1", "10.0.0.1", "/24").isEmpty());
+        QVERIFY(!l3->interfaces()[0].toMap()["routable"].toBool());
+        l3->setSwitchport("FastEthernet0/1", false);
+        QVERIFY(l3->interfaces()[0].toMap()["routable"].toBool());
+        QCOMPARE(l3->setAddress("FastEthernet0/1", "10.0.0.1", "/24"), QString());
+        l3->setIpRouting(true);
+        QVERIFY(l3->ipRouting());
+        QCOMPARE(l3->addRoute("0.0.0.0", "/0", "10.0.0.254"), QString());
+        QCOMPARE(l3->routes().size(), 1);
+        QCOMPARE(qobject_cast<TerminalObject *>(l3->terminal())->prompt(), QString("MLSwitch1>"));
+    }
     void simulationModeSteps()
     {
         Lab l;

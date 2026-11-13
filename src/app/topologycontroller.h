@@ -15,6 +15,10 @@ class TopologyController : public QObject {
     Q_PROPERTY(QList<QObject *> devices READ devices NOTIFY devicesChanged)
     Q_PROPERTY(QVariantList links READ links NOTIFY changed)
     Q_PROPERTY(QVariantList diagnostics READ diagnostics NOTIFY changed)
+    // Device palette: [{family, models: [{id, name, description, icon}]}]
+    Q_PROPERTY(QVariantList catalog READ catalog CONSTANT)
+    // Cable choices: [{id, name}] with "auto" first.
+    Q_PROPERTY(QVariantList cableTypes READ cableTypes CONSTANT)
     Q_PROPERTY(QString fileName READ fileName NOTIFY fileChanged)
     Q_PROPERTY(bool dirty READ dirty NOTIFY fileChanged)
 
@@ -27,15 +31,20 @@ public:
     QList<QObject *> devices() const { return m_deviceList; }
     QVariantList links() const;
     QVariantList diagnostics() const;
+    QVariantList catalog() const;
+    QVariantList cableTypes() const;
     QString fileName() const { return m_fileName; }
     bool dirty() const { return m_dirty; }
 
-    // kind: "pc" | "switch" | "router". Returns the new device id.
-    Q_INVOKABLE int addDevice(const QString &kind, qreal x, qreal y);
+    // `model` is a catalog id ("2911", "Laptop-PT", ...); "pc", "switch" and "router"
+    // pick the usual model of that family. Returns the new device id, or -1.
+    Q_INVOKABLE int addDevice(const QString &model, qreal x, qreal y);
     Q_INVOKABLE void removeDevice(int id);
     Q_INVOKABLE QObject *device(int id) const;
-    // Cables the first free port of each device. Returns "" or an error message.
-    Q_INVOKABLE QString connectDevices(int a, int b);
+    // Cables the first suitable free ports of two devices. `cable` is "auto" (choose the
+    // right cable), "straight", "cross", "fiber" or "serial". Returns "" or an error.
+    Q_INVOKABLE QString connectDevices(int a, int b, const QString &cable = QStringLiteral("auto"));
+    Q_INVOKABLE QString setLinkCable(int linkId, const QString &cable);
     // Moves one end of a cable to another port of the same device.
     Q_INVOKABLE QString setLinkPort(int linkId, int deviceId, const QString &interfaceName);
     Q_INVOKABLE void removeLink(int id);
