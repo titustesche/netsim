@@ -1,5 +1,6 @@
 #include "core/serializer.h"
 
+#include "core/multilayerswitch.h"
 #include "core/pc.h"
 #include "core/router.h"
 
@@ -13,6 +14,8 @@ static QString kindName(DeviceKind kind)
     case DeviceKind::Pc: return "pc";
     case DeviceKind::Switch: return "switch";
     case DeviceKind::Router: return "router";
+    case DeviceKind::Hub: return "hub";
+    case DeviceKind::MultilayerSwitch: return "l3switch";
     }
     return {};
 }
@@ -22,6 +25,8 @@ static std::optional<DeviceKind> kindFromName(const QString &name)
     if (name == "pc") return DeviceKind::Pc;
     if (name == "switch") return DeviceKind::Switch;
     if (name == "router") return DeviceKind::Router;
+    if (name == "hub") return DeviceKind::Hub;
+    if (name == "l3switch") return DeviceKind::MultilayerSwitch;
     return std::nullopt;
 }
 
@@ -32,6 +37,18 @@ QJsonObject toJson(const Topology &topology)
         QJsonObject d;
         d["id"] = dev->id();
         d["kind"] = kindName(dev->kind());
+        d["model"] = dev->model().id;
+        QJsonArray modules;
+        for (int n = 0; n < dev->model().slotCount; ++n) {
+            const int slot = dev->model().firstSlot + n;
+            if (!dev->moduleInSlot(slot).isEmpty())
+                modules.append(QJsonObject{{"slot", slot}, {"module", dev->moduleInSlot(slot)}});
+        }
+        if (!modules.isEmpty())
+            d["modules"] = modules;
+        const bool multilayer = dev->kind() == DeviceKind::MultilayerSwitch;
+        if (multilayer)
+            d["ipRouting"] = static_cast<const MultilayerSwitch *>(dev.get())->ipRouting;
         d["hostname"] = dev->hostname;
         d["x"] = dev->x;
         d["y"] = dev->y;
@@ -42,6 +59,10 @@ QJsonObject toJson(const Topology &topology)
             i["adminUp"] = iface->adminUp;
             if (!iface->description.isEmpty())
                 i["description"] = iface->description;
+            if (multilayer)
+                i["switchport"] = iface->switchport;
+            if (iface->clockRate != 0)
+                i["clockRate"] = qint64(iface->clockRate);
             if (iface->hasAddress) {
                 i["address"] = iface->address.toString();
                 i["prefix"] = iface->prefix;
@@ -53,9 +74,9 @@ QJsonObject toJson(const Topology &topology)
             const Pc *pc = static_cast<const Pc *>(dev.get());
             if (pc->hasGateway)
                 d["gateway"] = pc->gateway.toString();
-        } else if (dev->kind() == DeviceKind::Router) {
+        } else if (const Router *router = dynamic_cast<const Router *>(dev.get())) {
             QJsonArray routes;
-            for (const Route &route : static_cast<const Router *>(dev.get())->staticRoutes()) {
+            for (const Route &route : router->staticRoutes()) {
                 QJsonObject r;
                 r["network"] = route.network.address().toString();
                 r["prefix"] = route.network.prefix();
@@ -78,6 +99,7 @@ QJsonObject toJson(const Topology &topology)
         QJsonObject link;
         link["a"] = end(l->a);
         link["b"] = end(l->b);
+        link["cable"] = cableTypeName(l->type);
         links.append(link);
     }
 
@@ -92,7 +114,8 @@ static Result build(const QJsonObject &json, Topology &t)
 {
     if (!json.contains("version") || !json["devices"].isArray() || !json["links"].isArray())
         return Result::fail("Not a network file");
-    if (json["version"].toInt(-1) != kFileVersion)
+    const int version = json["version"].toInt(-1);
+    if (version < 1 || version > kFileVersion)
         return Result::fail("Unsupported file version");
 
     for (const QJsonValue &value : json["devices"].toArray()) {
@@ -101,9 +124,22 @@ static Result build(const QJsonObject &json, Topology &t)
         const int id = d["id"].toInt(-1);
         if (!kind || id <= 0)
             return Result::fail("Not a network file");
-        Device *dev = t.addDeviceWithId(*kind, id);
+        // Files from before device models existed only name the kind.
+        const DeviceModel *model = d.contains("model") ? findModel(d["model"].toString()) : defaultModel(*kind);
+        if (!model || model->kind != *kind)
+            return Result::fail(QString("Unknown device model %1").arg(d["model"].toString()));
+        Device *dev = t.addDeviceWithId(*model, id);
         if (!dev)
             return Result::fail(QString("Duplicate device id %1").arg(id));
+        for (const QJsonValue &moduleValue : d["modules"].toArray()) {
+            const QJsonObject m = moduleValue.toObject();
+            const Result fitted = t.setModule(*dev, m["slot"].toInt(-1), m["module"].toString());
+            if (!fitted)
+                return fitted;
+        }
+        Router *router = dynamic_cast<Router *>(dev); // routers and multilayer switches
+        if (auto *mls = dynamic_cast<MultilayerSwitch *>(dev))
+            mls->ipRouting = d["ipRouting"].toBool(false);
         dev->hostname = d["hostname"].toString();
         if (dev->hostname.isEmpty())
             dev->hostname = QString("Device%1").arg(id);
@@ -119,6 +155,9 @@ static Result build(const QJsonObject &json, Topology &t)
                                         .arg(i["name"].toString(), dev->hostname));
             iface->adminUp = i["adminUp"].toBool(iface->adminUp);
             iface->description = i["description"].toString();
+            iface->clockRate = quint32(i["clockRate"].toInteger(0));
+            if (dev->kind() == DeviceKind::MultilayerSwitch)
+                iface->switchport = i["switchport"].toBool(true);
             if (!i.contains("address"))
                 continue;
             const auto address = Ipv4Address::parse(i["address"].toString());
@@ -128,8 +167,8 @@ static Result build(const QJsonObject &json, Topology &t)
             Result set = Result::fail({});
             if (dev->kind() == DeviceKind::Pc)
                 set = static_cast<Pc *>(dev)->setAddress(*address, prefix);
-            else if (dev->kind() == DeviceKind::Router)
-                set = static_cast<Router *>(dev)->setInterfaceAddress(*iface, *address, prefix);
+            else if (router)
+                set = router->setInterfaceAddress(*iface, *address, prefix);
             if (!set)
                 return badAddress;
         }
@@ -139,14 +178,14 @@ static Result build(const QJsonObject &json, Topology &t)
             if (!gateway || !static_cast<Pc *>(dev)->setGateway(*gateway))
                 return badAddress;
         }
-        if (dev->kind() == DeviceKind::Router) {
+        if (router) {
             for (const QJsonValue &routeValue : d["routes"].toArray()) {
                 const QJsonObject r = routeValue.toObject();
                 const auto network = Ipv4Address::parse(r["network"].toString());
                 const auto nextHop = Ipv4Address::parse(r["nextHop"].toString());
                 const int prefix = r["prefix"].toInt(-1);
                 if (!network || !nextHop || prefix < 0 || prefix > 32
-                    || !static_cast<Router *>(dev)->addStaticRoute(Ipv4Network(*network, prefix), *nextHop))
+                    || !router->addStaticRoute(Ipv4Network(*network, prefix), *nextHop))
                     return badAddress;
             }
         }
@@ -161,7 +200,16 @@ static Result build(const QJsonObject &json, Topology &t)
             if (Device *dev = t.device(e["device"].toInt(-1)))
                 ends[n] = dev->interface(e["interface"].toString());
         }
-        if (!ends[0] || !ends[1] || !t.connect(*ends[0], *ends[1]))
+        if (!ends[0] || !ends[1])
+            return Result::fail("Link refers to unknown device or interface");
+        // Files from before cable types existed get the right cable automatically.
+        std::optional<CableType> cable;
+        if (l.contains("cable")) {
+            cable = cableTypeFromName(l["cable"].toString());
+            if (!cable)
+                return Result::fail(QString("Unknown cable type %1").arg(l["cable"].toString()));
+        }
+        if (!t.connect(*ends[0], *ends[1], cable))
             return Result::fail("Link refers to unknown device or interface");
     }
     return Result::success();

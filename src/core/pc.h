@@ -9,9 +9,10 @@ class Pc : public Device {
 public:
     static constexpr int kDefaultTtl = 128;
 
-    Pc(Topology &topology, int id);
+    Pc(Topology &topology, int id, const DeviceModel &model);
 
     IpStack &ip() { return m_ip; }
+    IpStack *ipStack() override { return &m_ip; }
     Interface &nic() const { return *interfaces().front(); }
 
     Ipv4Address gateway;

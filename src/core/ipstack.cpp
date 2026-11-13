@@ -64,6 +64,11 @@ void IpStack::sendVia(Interface &out, Ipv4Address nextHop, const Ipv4Packet &pac
         m_device.traceEvent(&out, TraceAction::Dropped, frame, "interface down");
         return;
     }
+    if (out.media == PortMedia::Serial) {
+        frame.dst = out.peer()->mac; // point-to-point: whoever is at the other end
+        m_device.send(out, frame, action);
+        return;
+    }
     const auto known = m_arp.constFind(nextHop);
     if (known != m_arp.constEnd() && known->iface == &out) {
         frame.dst = known->mac;

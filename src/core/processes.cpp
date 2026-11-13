@@ -13,8 +13,7 @@ IpHost ipHostOf(Device &device)
         Pc *pc = static_cast<Pc *>(&device);
         host.ip = &pc->ip();
         host.send = [pc](Ipv4Packet packet) { return pc->sendPacket(std::move(packet)); };
-    } else if (device.kind() == DeviceKind::Router) {
-        Router *router = static_cast<Router *>(&device);
+    } else if (Router *router = dynamic_cast<Router *>(&device)) { // routers and multilayer switches
         host.ip = &router->ip();
         host.send = [router](Ipv4Packet packet) { return router->sendPacket(std::move(packet)); };
     }

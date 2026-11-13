@@ -16,9 +16,13 @@ class Router : public Device {
 public:
     static constexpr int kDefaultTtl = 255;
 
-    Router(Topology &topology, int id);
+    Router(Topology &topology, int id, const DeviceModel &model);
 
     IpStack &ip() { return m_ip; }
+    IpStack *ipStack() override { return &m_ip; }
+    // False on a multilayer switch until "ip routing" is enabled: it then only
+    // answers for its own addresses and forwards nothing.
+    bool ipRouting = true;
 
     Result setInterfaceAddress(Interface &iface, Ipv4Address address, int prefix);
     void clearInterfaceAddress(Interface &iface);
@@ -39,6 +43,9 @@ public:
 
     void receive(Interface &in, const EthernetFrame &frame) override;
     void linkStateChanged(Interface &iface) override;
+
+protected:
+    void interfaceRemoved(Interface &iface) override { m_ip.interfaceDown(iface); }
 
 private:
     void forward(Interface &in, const EthernetFrame &frame, Ipv4Packet packet);

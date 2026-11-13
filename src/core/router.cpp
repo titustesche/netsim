@@ -6,15 +6,17 @@
 
 namespace sim {
 
-Router::Router(Topology &topology, int id) : Device(topology, id, DeviceKind::Router), m_ip(*this, kDefaultTtl)
+Router::Router(Topology &topology, int id, const DeviceModel &model) : Device(topology, id, model), m_ip(*this, kDefaultTtl)
 {
-    for (int n = 0; n < 4; ++n)
-        addInterface(QString("GigabitEthernet0/%1").arg(n), false);
+    if (model.kind == DeviceKind::Router)
+        createModelPorts(false, false);
     m_ip.originate = [this](Ipv4Packet packet) { return sendPacket(std::move(packet)); };
 }
 
 Result Router::setInterfaceAddress(Interface &iface, Ipv4Address address, int prefix)
 {
+    if (iface.switchport)
+        return Result::fail("IP addresses may not be configured on L2 links");
     const Result valid = validateHostAddress(address, prefix);
     if (!valid)
         return valid;
@@ -149,6 +151,10 @@ void Router::sendIcmpError(Interface &in, const Ipv4Packet &offending, IcmpMessa
 
 void Router::forward(Interface &in, const EthernetFrame &frame, Ipv4Packet packet)
 {
+    if (!ipRouting) {
+        traceEvent(&in, TraceAction::Dropped, frame, "IP routing disabled");
+        return;
+    }
     if (packet.ttl <= 1) {
         traceEvent(&in, TraceAction::Dropped, frame, "TTL expired");
         sendIcmpError(in, packet, IcmpMessage::TimeExceeded);

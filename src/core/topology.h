@@ -3,6 +3,8 @@
 #include "core/device.h"
 
 #include <functional>
+#include <optional>
+#include <utility>
 
 namespace sim {
 
@@ -21,16 +23,30 @@ public:
 
     Simulator &sim() { return m_sim; }
 
-    // Hostname is "PC<n>" / "Switch<n>" / "Router<n>" with the lowest unused n.
+    // Hostname is the model's prefix ("PC", "Router", ...) plus the lowest unused number.
+    Device *addDevice(const DeviceModel &model, double x = 0, double y = 0);
+    // Convenience: the default model of a kind.
     Device *addDevice(DeviceKind kind, double x = 0, double y = 0);
     // Used when loading a file. Returns nullptr if the id is taken.
-    Device *addDeviceWithId(DeviceKind kind, int id);
+    Device *addDeviceWithId(const DeviceModel &model, int id);
     Device *device(int id) const;
     const std::vector<std::unique_ptr<Device>> &devices() const { return m_devices; }
     void removeDevice(int id);
 
-    Result connect(Interface &a, Interface &b);
+    // Cables two ports. Without a type the right cable is chosen automatically. A cable
+    // whose connector does not fit a port is refused; a copper cable of the wrong kind
+    // (straight-through vs crossover) is accepted but the link stays down.
+    Result connect(Interface &a, Interface &b, std::optional<CableType> type = std::nullopt);
+    // Replaces the cable of an existing link (nullopt = choose automatically).
+    Result setLinkCable(int id, std::optional<CableType> type);
     void removeLink(int id);
+    // First pair of free ports that `type` (or, without a type, any one cable) can join.
+    // On failure `error` says what is missing.
+    std::optional<std::pair<Interface *, Interface *>> freePortPair(const Device &a, const Device &b,
+                                                                    std::optional<CableType> type,
+                                                                    QString *error = nullptr) const;
+    // Puts a module into a device's slot ("" removes it), unplugging cables on the old module.
+    Result setModule(Device &device, int slot, const QString &moduleId);
     Link *link(int id) const;
     const std::vector<std::unique_ptr<Link>> &links() const { return m_links; }
 

@@ -6,7 +6,7 @@ using namespace testutil;
 // Bare layer 2 endpoint that records what it receives.
 class TestHost : public Device {
 public:
-    TestHost(Topology &t) : Device(t, 1000 + int(t.devices().size()), DeviceKind::Pc) { addInterface("eth0", true); }
+    TestHost(Topology &t) : Device(t, 1000 + int(t.devices().size()), *defaultModel(DeviceKind::Pc)) { addInterface("eth0", true); }
     std::vector<EthernetFrame> received;
     void receive(Interface &, const EthernetFrame &frame) override { received.push_back(frame); }
     Interface &nic() { return *interfaces().front(); }

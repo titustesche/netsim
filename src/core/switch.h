@@ -1,33 +1,32 @@
 #pragma once
 
-#include "core/device.h"
-
-#include <QHash>
+#include "core/bridge.h"
 
 namespace sim {
 
-// Layer 2 learning switch. No IP address, no VLANs in v0.1.
+// Layer 2 learning switch. No IP address, no VLANs yet.
 class Switch : public Device {
 public:
-    static constexpr Time kAgeingTime = 300 * kSec;
+    static constexpr Time kAgeingTime = Bridge::kAgeingTime;
+    using MacEntry = Bridge::Entry;
 
-    Switch(Topology &topology, int id);
+    Switch(Topology &topology, int id, const DeviceModel &model);
 
-    struct MacEntry {
-        MacAddress mac;
-        Interface *port = nullptr;
-        Time learnedAt = 0;
-    };
-    // Live entries sorted by port then MAC; expired ones are purged.
-    std::vector<MacEntry> macTable() const;
-    void clearMacTable();
+    std::vector<MacEntry> macTable() const { return m_bridge.table(); }
+    void clearMacTable() { m_bridge.clear(); }
 
-    void receive(Interface &in, const EthernetFrame &frame) override;
+    void receive(Interface &in, const EthernetFrame &frame) override { m_bridge.receive(in, frame); }
     void linkStateChanged(Interface &iface) override;
 
 private:
-    void purgeExpired() const;
-    mutable QHash<MacAddress, MacEntry> m_table;
+    Bridge m_bridge;
+};
+
+// Layer 1 repeater: every frame goes out of every other port, nothing is learned.
+class Hub : public Device {
+public:
+    Hub(Topology &topology, int id, const DeviceModel &model);
+    void receive(Interface &in, const EthernetFrame &frame) override;
 };
 
 } // namespace sim

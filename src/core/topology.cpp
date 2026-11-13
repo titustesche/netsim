@@ -1,5 +1,6 @@
 #include "core/topology.h"
 
+#include "core/multilayerswitch.h"
 #include "core/pc.h"
 #include "core/router.h"
 #include "core/switch.h"
@@ -24,34 +25,30 @@ void Topology::notifyChanged()
         onChanged();
 }
 
-static QString hostnamePrefix(DeviceKind kind)
+static std::unique_ptr<Device> makeDevice(Topology &topology, const DeviceModel &model, int id)
 {
-    switch (kind) {
-    case DeviceKind::Pc: return "PC";
-    case DeviceKind::Switch: return "Switch";
-    case DeviceKind::Router: return "Router";
-    }
-    return {};
-}
-
-static std::unique_ptr<Device> makeDevice(Topology &topology, DeviceKind kind, int id)
-{
-    switch (kind) {
-    case DeviceKind::Pc: return std::make_unique<Pc>(topology, id);
-    case DeviceKind::Switch: return std::make_unique<Switch>(topology, id);
-    case DeviceKind::Router: return std::make_unique<Router>(topology, id);
+    switch (model.kind) {
+    case DeviceKind::Pc: return std::make_unique<Pc>(topology, id, model);
+    case DeviceKind::Switch: return std::make_unique<Switch>(topology, id, model);
+    case DeviceKind::Hub: return std::make_unique<Hub>(topology, id, model);
+    case DeviceKind::Router: return std::make_unique<Router>(topology, id, model);
+    case DeviceKind::MultilayerSwitch: return std::make_unique<MultilayerSwitch>(topology, id, model);
     }
     return nullptr;
 }
 
 Device *Topology::addDevice(DeviceKind kind, double x, double y)
 {
-    Device *dev = addDeviceWithId(kind, m_lastDeviceId + 1);
+    return addDevice(*defaultModel(kind), x, y);
+}
+
+Device *Topology::addDevice(const DeviceModel &model, double x, double y)
+{
+    Device *dev = addDeviceWithId(model, m_lastDeviceId + 1);
     dev->x = x;
     dev->y = y;
-    const QString prefix = hostnamePrefix(kind);
     for (int n = 1;; ++n) {
-        const QString candidate = prefix + QString::number(n);
+        const QString candidate = model.hostnamePrefix + QString::number(n);
         const bool taken = std::any_of(m_devices.begin(), m_devices.end(),
                                        [&](const auto &d) { return d->hostname == candidate; });
         if (!taken) {
@@ -63,11 +60,11 @@ Device *Topology::addDevice(DeviceKind kind, double x, double y)
     return dev;
 }
 
-Device *Topology::addDeviceWithId(DeviceKind kind, int id)
+Device *Topology::addDeviceWithId(const DeviceModel &model, int id)
 {
     if (id <= 0 || device(id))
         return nullptr;
-    m_devices.push_back(makeDevice(*this, kind, id));
+    m_devices.push_back(makeDevice(*this, model, id));
     m_lastDeviceId = qMax(m_lastDeviceId, id);
     return m_devices.back().get();
 }
@@ -99,16 +96,30 @@ void Topology::removeDevice(int id)
     notifyChanged();
 }
 
-Result Topology::connect(Interface &a, Interface &b)
+Result Topology::connect(Interface &a, Interface &b, std::optional<CableType> type)
 {
     if (a.device == b.device)
         return Result::fail("Cannot connect a device to itself");
     if (a.link || b.link)
         return Result::fail("Interface already connected");
+    if (!type) {
+        type = autoCable(a, b);
+        if (!type) {
+            return Result::fail(QString("No cable fits both ports: %1 is a %2 port, %3 is a %4 port")
+                                    .arg(a.name, portMediaName(a.media), b.name, portMediaName(b.media)));
+        }
+    }
+    for (const Interface *end : {&a, &b}) {
+        if (end->media != cableMedia(*type)) {
+            return Result::fail(QString("A %1 cable does not fit %2 (a %3 port)")
+                                    .arg(cableTypeDisplayName(*type), end->name, portMediaName(end->media)));
+        }
+    }
     auto link = std::make_unique<Link>();
     link->id = ++m_lastLinkId;
     link->a = &a;
     link->b = &b;
+    link->type = *type;
     link->owner = m_sim.newOwner();
     a.link = link.get();
     b.link = link.get();
@@ -117,6 +128,82 @@ Result Topology::connect(Interface &a, Interface &b)
     b.device->linkStateChanged(b);
     notifyChanged();
     return Result::success();
+}
+
+Result Topology::setLinkCable(int id, std::optional<CableType> type)
+{
+    Link *l = link(id);
+    if (!l)
+        return Result::fail("Unknown cable");
+    if (!type)
+        type = autoCable(*l->a, *l->b);
+    if (!type || cableMedia(*type) != l->a->media || cableMedia(*type) != l->b->media)
+        return Result::fail("That cable does not fit these ports");
+    if (l->type == *type)
+        return Result::success();
+    l->type = *type;
+    m_sim.cancelOwner(l->owner); // frames on the old cable are lost
+    l->a->inFlight = 0;
+    l->b->inFlight = 0;
+    l->a->device->linkStateChanged(*l->a);
+    l->b->device->linkStateChanged(*l->b);
+    notifyChanged();
+    return Result::success();
+}
+
+std::optional<std::pair<Interface *, Interface *>> Topology::freePortPair(const Device &a, const Device &b,
+                                                                          std::optional<CableType> type,
+                                                                          QString *error) const
+{
+    bool aHasFree = false, bHasFree = false;
+    for (const auto &pa : a.interfaces()) {
+        if (pa->link || (type && pa->media != cableMedia(*type)))
+            continue;
+        aHasFree = true;
+        for (const auto &pb : b.interfaces()) {
+            if (pb->link || (type && pb->media != cableMedia(*type)))
+                continue;
+            bHasFree = true;
+            if (pa->media == pb->media)
+                return std::make_pair(pa.get(), pb.get());
+        }
+    }
+    if (error) {
+        const QString what = type ? portMediaName(cableMedia(*type)) + " " : QString();
+        if (!aHasFree)
+            *error = QString("%1 has no free %2port").arg(a.hostname, what);
+        else if (!bHasFree)
+            *error = QString("%1 has no free %2port").arg(b.hostname, what);
+        else
+            *error = QString("%1 and %2 have no free ports of the same kind").arg(a.hostname, b.hostname);
+    }
+    return std::nullopt;
+}
+
+Result Topology::setModule(Device &device, int slot, const QString &moduleId)
+{
+    if (device.moduleInSlot(slot) == moduleId && !moduleId.isEmpty())
+        return Result::success();
+    if (!moduleId.isEmpty()) {
+        const ModuleSpec *module = findModule(moduleId);
+        if (!module || module->slotType != device.model().slotType || device.model().slotCount == 0
+            || slot < device.model().firstSlot || slot >= device.model().firstSlot + device.model().slotCount)
+            return Result::fail(QString("Module %1 does not fit slot %2 of a %3")
+                                    .arg(moduleId).arg(slot).arg(device.model().displayName));
+    }
+    std::vector<int> linkIds;
+    for (const auto &iface : device.interfaces()) {
+        if (iface->slot == slot && iface->link)
+            linkIds.push_back(iface->link->id);
+    }
+    const auto notify = std::move(onChanged);
+    onChanged = nullptr; // one notification, after the ports exist again
+    for (int linkId : linkIds)
+        removeLink(linkId);
+    const Result result = device.setModuleUncabled(slot, moduleId);
+    onChanged = notify;
+    notifyChanged();
+    return result;
 }
 
 void Topology::removeLink(int id)
@@ -172,7 +259,7 @@ std::vector<Interface *> Topology::broadcastDomain(const Interface &start) const
         Interface *peer = iface->peer();
         if (!peer)
             continue;
-        if (peer->device->kind() != DeviceKind::Switch) {
+        if (!peer->isBridging()) {
             if (peer != &start && std::find(result.begin(), result.end(), peer) == result.end())
                 result.push_back(peer);
             continue;
@@ -181,7 +268,7 @@ std::vector<Interface *> Topology::broadcastDomain(const Interface &start) const
             continue;
         visitedSwitches.insert(peer->device);
         for (const auto &port : peer->device->interfaces()) {
-            if (port.get() != peer)
+            if (port.get() != peer && port->isBridging())
                 frontier.push_back(port.get());
         }
     }
@@ -212,7 +299,7 @@ std::vector<Diagnostic> Topology::diagnostics() const
                 // Only worth a hint when there is a router to use: an isolated LAN needs no gateway.
                 bool routerPresent = false;
                 for (Interface *other : broadcastDomain(nic))
-                    routerPresent = routerPresent || other->device->kind() == DeviceKind::Router;
+                    routerPresent = routerPresent || other->device->kind() != DeviceKind::Pc;
                 if (routerPresent) {
                     out.push_back({dev->id(), QString("No default gateway: %1 can only reach its own subnet %2")
                                                   .arg(dev->hostname, nic.network().toString())});
@@ -225,7 +312,7 @@ std::vector<Diagnostic> Topology::diagnostics() const
                 } else if (nic.link) {
                     bool found = false;
                     for (Interface *other : broadcastDomain(nic)) {
-                        if (other->device->kind() == DeviceKind::Router && other->hasAddress
+                        if (other->device->kind() != DeviceKind::Pc && other->hasAddress
                             && other->address == pc->gateway)
                             found = true;
                     }
@@ -239,9 +326,27 @@ std::vector<Diagnostic> Topology::diagnostics() const
         }
     }
 
+    for (const auto &dev : m_devices) {
+        if (dev->kind() != DeviceKind::MultilayerSwitch)
+            continue;
+        const auto *mls = static_cast<const MultilayerSwitch *>(dev.get());
+        const bool hasRoutedAddress = std::any_of(dev->interfaces().begin(), dev->interfaces().end(),
+                                                  [](const auto &i) { return i->hasAddress; });
+        if (hasRoutedAddress && !mls->ipRouting)
+            out.push_back({dev->id(), "IP routing is disabled: routed ports will not forward between networks"});
+    }
+
     for (const auto &l : m_links) {
         const Interface *a = l->a;
         const Interface *b = l->b;
+        if (!l->compatible()) {
+            const auto needed = autoCable(*a, *b);
+            out.push_back({a->device->id(),
+                           QString("Wrong cable between %1 and %2 %3: this needs a %4 cable, not %5")
+                               .arg(a->name, b->device->hostname, b->name,
+                                    needed ? cableTypeDisplayName(*needed) : QString("different"),
+                                    cableTypeDisplayName(l->type))});
+        }
         if (a->hasAddress && b->hasAddress && a->network() != b->network()) {
             out.push_back({a->device->id(),
                            QString("%1 (%2) and %3 %4 (%5) are in different subnets")
@@ -260,7 +365,7 @@ std::vector<Diagnostic> Topology::diagnostics() const
     for (const auto &l : m_links) {
         const Device *a = l->a->device;
         const Device *b = l->b->device;
-        if (a->kind() != DeviceKind::Switch || b->kind() != DeviceKind::Switch)
+        if (!l->a->isBridging() || !l->b->isBridging())
             continue;
         const int ra = find(a->id());
         const int rb = find(b->id());

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/catalog.h"
 #include "core/simulator.h"
 
 #include <memory>
@@ -11,7 +12,13 @@ class Device;
 class Topology;
 class Interface;
 
-enum class DeviceKind { Pc, Switch, Router };
+class IpStack;
+
+enum class CableType { CopperStraight, CopperCross, Fiber, Serial };
+QString cableTypeName(CableType type);        // "straight", "cross", "fiber", "serial" (file format)
+QString cableTypeDisplayName(CableType type); // "straight-through", "crossover", "fibre", "serial"
+std::optional<CableType> cableTypeFromName(const QString &name);
+PortMedia cableMedia(CableType type);
 
 // A cable between exactly two interfaces. In-flight frames are scheduled under
 // `owner`, so removing the cable cancels them.
@@ -20,7 +27,16 @@ struct Link {
     Interface *a = nullptr;
     Interface *b = nullptr;
     Simulator::OwnerId owner = 0;
+    CableType type = CableType::CopperStraight;
+    // Whether this is the right cable for the two ports. A wrong cable can be plugged
+    // in (straight-through where a crossover is needed) but the link stays down.
+    bool compatible() const;
 };
+
+// The cable that makes a working link between two ports, or nullopt when their media
+// differ (no cable fits both). Copper: like devices need a crossover, unlike devices
+// a straight-through cable.
+std::optional<CableType> autoCable(const Interface &a, const Interface &b);
 
 class Interface {
 public:
@@ -34,6 +50,15 @@ public:
     int prefix = 0;
     Ipv4Network network() const { return Ipv4Network(address, prefix); }
 
+    PortMedia media = PortMedia::Copper;
+    // Copper pinout: switches and hubs are MDI-X, hosts and routers MDI.
+    bool mdix = false;
+    // Layer 2 port of a multilayer switch (bridged, no IP address).
+    bool switchport = false;
+    // Module slot this port belongs to, or -1 for a built-in port.
+    int slot = -1;
+    quint32 clockRate = 0; // serial ports; informational
+
     Device *device = nullptr;
     Link *link = nullptr;
     // Frames sent from this interface that have not arrived yet. A cable carries a
@@ -41,19 +66,22 @@ public:
     int inFlight = 0;
 
     Interface *peer() const;
-    // Operational state: enabled here, cabled, and enabled at the far end.
+    // Operational state: enabled here, cabled with the right cable, enabled at the far end.
     bool isUp() const;
+    // Forwards frames at layer 2 (switch, hub, or switchport of a multilayer switch).
+    bool isBridging() const;
     // "Gi0/0", "Fa0/1"
     QString shortName() const;
 };
 
 class Device {
 public:
-    Device(Topology &topology, int id, DeviceKind kind);
+    Device(Topology &topology, int id, const DeviceModel &model);
     virtual ~Device();
 
     int id() const { return m_id; }
-    DeviceKind kind() const { return m_kind; }
+    DeviceKind kind() const { return m_model.kind; }
+    const DeviceModel &model() const { return m_model; }
     Topology &topology() const { return m_topology; }
     Simulator &sim() const;
     Simulator::OwnerId owner() const { return m_owner; }
@@ -65,6 +93,16 @@ public:
     const std::vector<std::unique_ptr<Interface>> &interfaces() const { return m_interfaces; }
     Interface *interface(const QString &name) const;
     Interface *firstFreeInterface() const;
+
+    // The IP side of the device, if it has one (PCs, routers, multilayer switches).
+    virtual IpStack *ipStack() { return nullptr; }
+
+    // Slot-in modules: slot number -> module id. Changing a module removes the old
+    // module's ports (the topology unplugs their cables first).
+    const std::vector<QString> &modules() const { return m_modules; }
+    QString moduleInSlot(int slot) const;
+    // Replaces the module in `slot` ("" empties it). Ports must already be uncabled.
+    Result setModuleUncabled(int slot, const QString &moduleId);
 
     // Puts a frame on the cable attached to `out`. Records a trace entry; a frame sent on
     // an interface that is not up is dropped with reason "interface down".
@@ -80,11 +118,19 @@ public:
 
 protected:
     Interface &addInterface(const QString &name, bool adminUp);
+    // Creates the model's built-in ports. Called by subclass constructors.
+    void createModelPorts(bool adminUp, bool mdix, bool switchport = false);
+    // Defaults for ports added later by a module.
+    virtual bool modulePortAdminUp() const { return false; }
+    // A port is about to be destroyed: drop every reference to it.
+    virtual void interfaceRemoved(Interface &) {}
 
 private:
     Topology &m_topology;
     int m_id;
-    DeviceKind m_kind;
+    const DeviceModel &m_model;
+    std::vector<QString> m_modules; // index = slot - model.firstSlot
+    bool m_mdix = false;
     Simulator::OwnerId m_owner;
     std::vector<std::unique_ptr<Interface>> m_interfaces;
 };

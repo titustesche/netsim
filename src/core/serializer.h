@@ -6,7 +6,8 @@
 
 namespace sim {
 
-constexpr int kFileVersion = 1;
+// Version 2 adds device models, modules and cable types; version 1 files still load.
+constexpr int kFileVersion = 2;
 
 // Configuration and layout only; runtime state (ARP, MAC tables, trace) is not saved.
 QJsonObject toJson(const Topology &topology);

@@ -14,7 +14,72 @@ Interface *Interface::peer() const
 bool Interface::isUp() const
 {
     const Interface *other = peer();
-    return adminUp && other && other->adminUp;
+    return adminUp && other && other->adminUp && link->compatible();
+}
+
+bool Interface::isBridging() const
+{
+    const DeviceKind kind = device->kind();
+    return kind == DeviceKind::Switch || kind == DeviceKind::Hub || switchport;
+}
+
+QString cableTypeName(CableType type)
+{
+    switch (type) {
+    case CableType::CopperStraight: return "straight";
+    case CableType::CopperCross: return "cross";
+    case CableType::Fiber: return "fiber";
+    case CableType::Serial: return "serial";
+    }
+    return {};
+}
+
+QString cableTypeDisplayName(CableType type)
+{
+    switch (type) {
+    case CableType::CopperStraight: return "straight-through";
+    case CableType::CopperCross: return "crossover";
+    case CableType::Fiber: return "fibre";
+    case CableType::Serial: return "serial";
+    }
+    return {};
+}
+
+std::optional<CableType> cableTypeFromName(const QString &name)
+{
+    for (CableType type : {CableType::CopperStraight, CableType::CopperCross, CableType::Fiber, CableType::Serial}) {
+        if (cableTypeName(type) == name)
+            return type;
+    }
+    return std::nullopt;
+}
+
+PortMedia cableMedia(CableType type)
+{
+    switch (type) {
+    case CableType::CopperStraight:
+    case CableType::CopperCross: return PortMedia::Copper;
+    case CableType::Fiber: return PortMedia::Fiber;
+    case CableType::Serial: return PortMedia::Serial;
+    }
+    return PortMedia::Copper;
+}
+
+std::optional<CableType> autoCable(const Interface &a, const Interface &b)
+{
+    if (a.media != b.media)
+        return std::nullopt;
+    switch (a.media) {
+    case PortMedia::Fiber: return CableType::Fiber;
+    case PortMedia::Serial: return CableType::Serial;
+    case PortMedia::Copper: break;
+    }
+    return a.mdix == b.mdix ? CableType::CopperCross : CableType::CopperStraight;
+}
+
+bool Link::compatible() const
+{
+    return autoCable(*a, *b) == type;
 }
 
 QString Interface::shortName() const
@@ -22,12 +87,71 @@ QString Interface::shortName() const
     QString n = name;
     n.replace("GigabitEthernet", "Gi");
     n.replace("FastEthernet", "Fa");
+    n.replace("Serial", "Se");
     return n;
 }
 
-Device::Device(Topology &topology, int id, DeviceKind kind)
-    : m_topology(topology), m_id(id), m_kind(kind), m_owner(topology.sim().newOwner())
+Device::Device(Topology &topology, int id, const DeviceModel &model)
+    : m_topology(topology), m_id(id), m_model(model), m_modules(size_t(model.slotCount)),
+      m_owner(topology.sim().newOwner())
 {
+}
+
+void Device::createModelPorts(bool adminUp, bool mdix, bool switchport)
+{
+    m_mdix = mdix;
+    for (const PortSpec &port : m_model.ports) {
+        Interface &iface = addInterface(port.name, adminUp);
+        iface.media = port.media;
+        iface.mdix = mdix;
+        iface.switchport = switchport;
+    }
+}
+
+QString Device::moduleInSlot(int slot) const
+{
+    const int index = slot - m_model.firstSlot;
+    return index >= 0 && index < int(m_modules.size()) ? m_modules[size_t(index)] : QString();
+}
+
+Result Device::setModuleUncabled(int slot, const QString &moduleId)
+{
+    const int index = slot - m_model.firstSlot;
+    if (index < 0 || index >= int(m_modules.size()))
+        return Result::fail(QString("%1 has no slot %2").arg(m_model.displayName).arg(slot));
+    const ModuleSpec *module = nullptr;
+    if (!moduleId.isEmpty()) {
+        module = findModule(moduleId);
+        if (!module || module->slotType != m_model.slotType)
+            return Result::fail(QString("Module %1 does not fit a %2").arg(moduleId, m_model.displayName));
+    }
+    for (auto it = m_interfaces.begin(); it != m_interfaces.end();) {
+        if ((*it)->slot == slot) {
+            interfaceRemoved(**it);
+            it = m_interfaces.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    m_modules[size_t(index)] = module ? module->id : QString();
+    if (module) {
+        // Keep ports ordered: built-in first, then modules by slot.
+        auto position = m_interfaces.begin();
+        while (position != m_interfaces.end() && (*position)->slot < slot)
+            ++position;
+        for (const PortSpec &port : module->ports) {
+            auto iface = std::make_unique<Interface>();
+            iface->name = port.name.arg(slot);
+            iface->adminUp = modulePortAdminUp();
+            iface->mac = m_topology.allocateMac();
+            iface->device = this;
+            iface->media = port.media;
+            iface->mdix = m_mdix;
+            iface->slot = slot;
+            position = m_interfaces.insert(position, std::move(iface)) + 1;
+        }
+    }
+    return Result::success();
 }
 
 Device::~Device() = default;
@@ -50,7 +174,7 @@ Interface *Device::firstFreeInterface() const
 {
     for (const auto &iface : m_interfaces) {
         if (!iface->link)
-            return iface.get();
+            return iface.get(); // callers that care about media use Topology::freePortPair
     }
     return nullptr;
 }

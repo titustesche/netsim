@@ -4,9 +4,9 @@
 
 namespace sim {
 
-Pc::Pc(Topology &topology, int id) : Device(topology, id, DeviceKind::Pc), m_ip(*this, kDefaultTtl)
+Pc::Pc(Topology &topology, int id, const DeviceModel &model) : Device(topology, id, model), m_ip(*this, kDefaultTtl)
 {
-    addInterface("FastEthernet0", true);
+    createModelPorts(true, false);
     m_ip.originate = [this](Ipv4Packet packet) { return sendPacket(std::move(packet)); };
 }
 
