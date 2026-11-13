@@ -2,6 +2,7 @@
 
 #include "app/annotationobject.h"
 #include "app/deviceobject.h"
+#include "core/pktimport.h"
 #include "core/serializer.h"
 
 #include <QFile>
@@ -143,7 +144,7 @@ QVariantList TopologyController::catalog() const
     };
     return {family("End devices", {"PC-PT", "Laptop-PT", "Server-PT"}),
             family("Switches", {"2960-24TT", "2950-24", "Switch-PT", "3560-24PS", "Hub-PT"}),
-            family("Routers", {"2911", "1941", "2811", "ISR4331", "Router-Generic"})};
+            family("Routers", {"2911", "1941", "2811", "ISR4331", "PT8200", "Router-Generic"})};
 }
 
 QVariantList TopologyController::cableTypes() const
@@ -331,6 +332,8 @@ void TopologyController::newFile()
     m_topology.clear();
     m_loading = false;
     refresh();
+    m_imported = false;
+    m_importWarnings.clear();
     setFile({}, false);
 }
 
@@ -349,6 +352,8 @@ QString TopologyController::save(const QUrl &url)
     const QByteArray data = QJsonDocument(root).toJson();
     if (file.write(data) != data.size())
         return QString("Cannot write %1: %2").arg(path, file.errorString());
+    m_imported = false;
+    m_importWarnings.clear();
     setFile(QFileInfo(path).fileName(), false);
     return {};
 }
@@ -359,9 +364,14 @@ QString TopologyController::load(const QUrl &url)
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return QString("Cannot open %1: %2").arg(path, file.errorString());
+    const QByteArray data = file.readAll();
+    const QString suffix = QFileInfo(path).suffix().toLower();
     QJsonParseError parseError;
-    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
-    if (doc.isNull() || !doc.isObject())
+    const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
+    // Packet Tracer files are binary; anything that is not JSON is tried as one.
+    if (suffix == "pkt" || suffix == "pka" || doc.isNull())
+        return importPacketTracer(data, path);
+    if (!doc.isObject())
         return "Not a network file";
 
     // Validate before touching anything: a failed load must leave the open network intact.
@@ -384,6 +394,31 @@ QString TopologyController::load(const QUrl &url)
     m_loading = false;
     emit annotationsChanged();
     refresh();
+    m_imported = false;
+    m_importWarnings.clear();
     setFile(QFileInfo(path).fileName(), false);
     return result.error;
+}
+
+QString TopologyController::importPacketTracer(const QByteArray &data, const QString &path)
+{
+    // Validate first: a file we cannot read must leave the open network intact.
+    {
+        Topology scratch;
+        const PktImport check = importPacketTracerFile(data, scratch);
+        if (!check.result)
+            return check.result.error;
+    }
+    emit aboutToReset();
+    dropAllObjects();
+    clearAnnotations();
+    m_loading = true;
+    const PktImport result = importPacketTracerFile(data, m_topology);
+    m_loading = false;
+    refresh();
+    m_imported = true;
+    m_importWarnings = result.warnings;
+    // The original stays untouched: the import is an unsaved network of its own.
+    setFile(QFileInfo(path).completeBaseName() + " (imported)", false);
+    return result.result.error;
 }

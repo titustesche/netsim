@@ -38,6 +38,11 @@ configure it through forms or an IOS-style console, and check it with `ping` and
   removes, `Ctrl/Cmd+A` selects all. Dragging one selected item moves the whole selection.
 - **Annotations:** coloured boxes and text notes that always stay behind devices and
   cables. A box is grabbed by its border, so devices inside it remain easy to select.
+- **Packet Tracer import:** *Open* reads `.pkt` / `.pka` files (Packet Tracer 5 to 9):
+  devices and models, layout, addresses, gateways, static routes, interface state,
+  modules and cable types. Anything the file uses that is not supported yet (VLANs,
+  DHCP, dynamic routing, NAT, ...) is listed after the import instead of silently lost.
+  The original file is never modified; there is no export to `.pkt`.
 - **Files:** save and open networks as `*.netsim.json`. `examples/three-routers.netsim.json`
   is a ready-made lab.
 

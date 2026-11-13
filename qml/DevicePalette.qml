@@ -238,7 +238,7 @@ Rectangle {
                 id: routerEntry
                 model: root.routerModel; label: root.shortName(model)
                 hasMenu: true
-                onMenuRequested: root.openChooser(routerEntry, root.modelsOf(["2911", "1941", "2811", "ISR4331", "Router-Generic"]), root.routerModel,
+                onMenuRequested: root.openChooser(routerEntry, root.modelsOf(["2911", "1941", "2811", "ISR4331", "PT8200", "Router-Generic"]), root.routerModel,
                                                   id => { root.routerModel = id; root.app.startPlacing(id) })
             }
 

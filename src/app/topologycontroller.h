@@ -24,6 +24,10 @@ class TopologyController : public QObject {
     Q_PROPERTY(QList<QObject *> annotations READ annotations NOTIFY annotationsChanged)
     Q_PROPERTY(QString fileName READ fileName NOTIFY fileChanged)
     Q_PROPERTY(bool dirty READ dirty NOTIFY fileChanged)
+    // Set by load(): what an imported Packet Tracer file contained that we cannot represent.
+    Q_PROPERTY(QStringList importWarnings READ importWarnings NOTIFY fileChanged)
+    // True when the open network came from a Packet Tracer file (saving needs a new name).
+    Q_PROPERTY(bool imported READ imported NOTIFY fileChanged)
 
 public:
     explicit TopologyController(QObject *parent = nullptr);
@@ -39,6 +43,8 @@ public:
     QList<QObject *> annotations() const { return m_annotations; }
     QString fileName() const { return m_fileName; }
     bool dirty() const { return m_dirty; }
+    QStringList importWarnings() const { return m_importWarnings; }
+    bool imported() const { return m_imported; }
 
     // `model` is a catalog id ("2911", "Laptop-PT", ...); "pc", "switch" and "router"
     // pick the usual model of that family. Returns the new device id, or -1.
@@ -63,6 +69,7 @@ public:
 
     Q_INVOKABLE void newFile();
     Q_INVOKABLE QString save(const QUrl &url);
+    // Opens a network file, or imports a Packet Tracer file (.pkt / .pka).
     Q_INVOKABLE QString load(const QUrl &url);
 
     void markDirty();
@@ -88,5 +95,8 @@ private:
     int m_lastAnnotationId = 0;
     QString m_fileName;
     bool m_dirty = false;
+    bool m_imported = false;
+    QStringList m_importWarnings;
+    QString importPacketTracer(const QByteArray &data, const QString &path);
     bool m_loading = false;
 };

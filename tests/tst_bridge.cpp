@@ -4,6 +4,8 @@
 #include "app/terminalobject.h"
 #include "app/topologycontroller.h"
 
+#include "core/pktfile.h"
+
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -368,11 +370,67 @@ private slots:
         QVERIFY(bad.open(QIODevice::WriteOnly));
         bad.write("{\"version\":1,\"devices\":[{\"id\":1,\"kind\":\"pc\"");
         bad.close();
-        QCOMPARE(l.topo.load(QUrl::fromLocalFile(bad.fileName())), QString("Not a network file"));
+        QVERIFY(!l.topo.load(QUrl::fromLocalFile(bad.fileName())).isEmpty()); // neither JSON nor Packet Tracer
         QVERIFY(!l.topo.load(QUrl::fromLocalFile(dir.filePath("missing.json"))).isEmpty());
         QCOMPARE(l.topo.devices().size(), 3);
         QCOMPARE(l.topo.fileName(), QString("lab.netsim.json"));
         QVERIFY(!l.topo.save(QUrl::fromLocalFile("/nonexistent-dir/x.json")).isEmpty());
+    }
+    void opensPacketTracerFiles()
+    {
+        QTemporaryDir dir;
+        const QByteArray xml =
+            "<PACKETTRACER5><VERSION>9.0.1</VERSION><NETWORK><DEVICES>"
+            "<DEVICE><ENGINE><TYPE model=\"PC-PT\">Pc</TYPE><NAME>Alice</NAME><SAVE_REF_ID>a</SAVE_REF_ID>"
+            "<MODULE><PORT><IP>10.0.0.1</IP><SUBNET>255.255.255.0</SUBNET><PORT_DHCP_ENABLE>false</PORT_DHCP_ENABLE></PORT></MODULE>"
+            "</ENGINE><WORKSPACE><LOGICAL><X>100</X><Y>120</Y></LOGICAL></WORKSPACE></DEVICE>"
+            "<DEVICE><ENGINE><TYPE model=\"PC-PT\">Pc</TYPE><NAME>Bob</NAME><SAVE_REF_ID>b</SAVE_REF_ID>"
+            "<MODULE><PORT><IP>10.0.0.2</IP><SUBNET>255.255.255.0</SUBNET><PORT_DHCP_ENABLE>false</PORT_DHCP_ENABLE></PORT></MODULE>"
+            "</ENGINE><WORKSPACE><LOGICAL><X>300</X><Y>120</Y></LOGICAL></WORKSPACE></DEVICE>"
+            "<DEVICE><ENGINE><TYPE model=\"Cloud-PT\">Cloud</TYPE><NAME>Net</NAME><SAVE_REF_ID>c</SAVE_REF_ID></ENGINE></DEVICE>"
+            "</DEVICES><LINKS><LINK><TYPE>eCopper</TYPE><CABLE><FROM>a</FROM><PORT>FastEthernet0</PORT><TO>b</TO>"
+            "<PORT>FastEthernet0</PORT><TYPE>eCrossOver</TYPE></CABLE></LINK></LINKS></NETWORK></PACKETTRACER5>";
+        QFile pkt(dir.filePath("lab.pkt"));
+        QVERIFY(pkt.open(QIODevice::WriteOnly));
+        pkt.write(sim::encodePktFile(xml));
+        pkt.close();
+
+        Lab l;
+        l.topo.addAnnotation("box", 0, 0, 100, 100, "#3b82f6");
+        QCOMPARE(l.topo.load(QUrl::fromLocalFile(pkt.fileName())), QString());
+        QCOMPARE(l.topo.devices().size(), 2);
+        QCOMPARE(l.topo.links().size(), 1);
+        QCOMPARE(l.topo.annotations().size(), 0);
+        QVERIFY(l.topo.imported());
+        QVERIFY(!l.topo.dirty());
+        QCOMPARE(l.topo.fileName(), QString("lab (imported)"));
+        QCOMPARE(l.topo.importWarnings().size(), 1);
+        QVERIFY(l.topo.importWarnings()[0].contains("Net was skipped"));
+        DeviceObject *alice = qobject_cast<DeviceObject *>(l.topo.devices()[0]);
+        QCOMPARE(alice->hostname(), QString("Alice"));
+        QCOMPARE(alice->x(), 150.0);
+        TerminalObject *t = qobject_cast<TerminalObject *>(alice->terminal());
+        t->submit("ping 10.0.0.2");
+        for (int i = 0; i < 400 && t->busy(); ++i)
+            l.simulation.tick(16);
+        QVERIFY(t->text().contains("Received = 4"));
+
+        // Saving writes our own format and clears the imported state.
+        const QUrl saved = QUrl::fromLocalFile(dir.filePath("lab.netsim.json"));
+        QCOMPARE(l.topo.save(saved), QString());
+        QVERIFY(!l.topo.imported());
+        QCOMPARE(l.topo.load(saved), QString());
+        QCOMPARE(l.topo.devices().size(), 2);
+        QVERIFY(l.topo.importWarnings().isEmpty());
+
+        // A damaged .pkt is refused and nothing changes.
+        QFile bad(dir.filePath("bad.pkt"));
+        QVERIFY(bad.open(QIODevice::WriteOnly));
+        bad.write(sim::encodePktFile(xml).replace(40, 1, "Z"));
+        bad.close();
+        QVERIFY(!l.topo.load(QUrl::fromLocalFile(bad.fileName())).isEmpty());
+        QCOMPARE(l.topo.devices().size(), 2);
+        QCOMPARE(l.topo.fileName(), QString("lab.netsim.json"));
     }
     void terminalHistoryAndHelp()
     {

@@ -58,6 +58,8 @@ const std::vector<DeviceModel> &deviceModels()
              range("FastEthernet0/%1", 0, 1), 4, 0, "HWIC"});
         add({"ISR4331", "ISR 4331", "3 Gigabit ports, 2 NIM slots", DeviceKind::Router, "router", "Router",
              range("GigabitEthernet0/0/%1", 0, 2), 2, 1, "NIM"});
+        add({"PT8200", "8200", "4 Gigabit ports", DeviceKind::Router, "router", "Router",
+             range("GigabitEthernet0/0/%1", 0, 3)});
         add({"Router-Generic", "Generic router", "4 Gigabit ports, no slots", DeviceKind::Router, "router", "Router",
              range("GigabitEthernet0/%1", 0, 3)});
         return m;

@@ -35,6 +35,25 @@ Item {
         panY = py - (py - panY) * next / zoom
         zoom = next
     }
+    // Centres the network in the view, zooming out if it does not fit.
+    function fitToContent() {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+        for (const d of topology.devices) {
+            minX = Math.min(minX, d.x - 60); maxX = Math.max(maxX, d.x + 60)
+            minY = Math.min(minY, d.y - 50); maxY = Math.max(maxY, d.y + 70)
+        }
+        for (const a of topology.annotations) {
+            minX = Math.min(minX, a.x); maxX = Math.max(maxX, a.x + Math.max(a.width, 80))
+            minY = Math.min(minY, a.y); maxY = Math.max(maxY, a.y + Math.max(a.height, 24))
+        }
+        if (minX === Infinity || width <= 0 || height <= 0)
+            return
+        const margin = 60
+        const fit = Math.min((width - 2 * margin) / (maxX - minX), (height - 2 * margin) / (maxY - minY))
+        zoom = Math.max(0.4, Math.min(1.0, fit))
+        panX = width / 2 - (minX + maxX) / 2 * zoom
+        panY = height / 2 - (minY + maxY) / 2 * zoom
+    }
     function deviceItem(id) {
         for (let i = 0; i < deviceRepeater.count; ++i) {
             const item = deviceRepeater.itemAt(i)
@@ -521,6 +540,7 @@ Item {
         spacing: 4
         Btn { text: "−"; width: 30; onClicked: root.zoomAt(root.width / 2, root.height / 2, 1 / 1.2) }
         Btn { text: Math.round(root.zoom * 100) + "%"; width: 56; tip: "Reset zoom"; onClicked: root.zoomAt(root.width / 2, root.height / 2, 1 / root.zoom) }
+        Btn { text: "Fit"; width: 40; tip: "Show the whole network"; onClicked: root.fitToContent() }
         Btn { text: "+"; width: 30; onClicked: root.zoomAt(root.width / 2, root.height / 2, 1.2) }
     }
 }

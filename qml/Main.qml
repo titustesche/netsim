@@ -255,8 +255,15 @@ ApplicationWindow {
             errorDialog.open()
             return
         }
-        currentFile = url
+        // An imported Packet Tracer file is never overwritten: Save asks for a new name.
+        currentFile = topology.imported ? "" : url
+        Qt.callLater(canvas.fitToContent)
+        if (topology.imported)
+            importDialog.open()
     }
+
+    // A file given on the command line is already loaded when the window appears.
+    Component.onCompleted: Qt.callLater(canvas.fitToContent)
 
     property bool closeConfirmed: false
     onClosing: close => {
@@ -270,7 +277,7 @@ ApplicationWindow {
         id: openDialog
         title: "Open network"
         fileMode: FileDialog.OpenFile
-        nameFilters: ["Network files (*.netsim.json *.json)", "All files (*)"]
+        nameFilters: ["Networks and Packet Tracer files (*.netsim.json *.json *.pkt *.pka)", "All files (*)"]
         onAccepted: app.doOpen(selectedFile)
     }
     FileDialog {
@@ -280,6 +287,59 @@ ApplicationWindow {
         fileMode: FileDialog.SaveFile
         nameFilters: ["Network files (*.netsim.json)"]
         onAccepted: app.doSave(selectedFile)
+    }
+    // Result of importing a Packet Tracer file
+    Dialog {
+        id: importDialog
+        anchors.centerIn: parent
+        width: Math.min(620, app.width - 80)
+        modal: true
+        title: "Packet Tracer file imported"
+        standardButtons: Dialog.Ok
+        background: Rectangle { radius: Theme.radius + 2; color: Theme.surface; border.color: Theme.border; border.width: 1 }
+        contentItem: Column {
+            spacing: 10
+            Text {
+                width: parent.width
+                wrapMode: Text.WordWrap
+                color: Theme.text
+                font.pixelSize: Theme.fontSize
+                text: topology.devices.length + " devices and " + topology.links.length + " cables were imported. "
+                      + "The original file is not changed; Save stores this network as a new file."
+            }
+            Text {
+                visible: topology.importWarnings.length > 0
+                width: parent.width
+                wrapMode: Text.WordWrap
+                color: Theme.warn
+                font.pixelSize: Theme.fontSize
+                font.weight: Font.Medium
+                text: "Not everything could be carried over:"
+            }
+            Flickable {
+                visible: topology.importWarnings.length > 0
+                width: parent.width
+                height: Math.min(warningColumn.implicitHeight, 280)
+                contentHeight: warningColumn.implicitHeight
+                clip: true
+                Column {
+                    id: warningColumn
+                    width: parent.width
+                    spacing: 4
+                    Repeater {
+                        model: topology.importWarnings
+                        Text {
+                            required property string modelData
+                            width: warningColumn.width
+                            wrapMode: Text.WordWrap
+                            color: Theme.text
+                            font.pixelSize: 12
+                            text: "•  " + modelData
+                        }
+                    }
+                }
+            }
+        }
     }
     MessageDialog {
         id: errorDialog
