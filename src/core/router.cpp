@@ -1,0 +1,183 @@
+#include "core/router.h"
+
+#include "core/topology.h"
+
+#include <algorithm>
+
+namespace sim {
+
+Router::Router(Topology &topology, int id) : Device(topology, id, DeviceKind::Router), m_ip(*this, kDefaultTtl)
+{
+    for (int n = 0; n < 4; ++n)
+        addInterface(QString("GigabitEthernet0/%1").arg(n), false);
+    m_ip.originate = [this](Ipv4Packet packet) { sendPacket(std::move(packet)); };
+}
+
+Result Router::setInterfaceAddress(Interface &iface, Ipv4Address address, int prefix)
+{
+    const Result valid = validateHostAddress(address, prefix);
+    if (!valid)
+        return valid;
+    const Ipv4Network network(address, prefix);
+    for (const auto &other : interfaces()) {
+        if (other.get() != &iface && other->hasAddress && other->network().overlaps(network))
+            return Result::fail(QString("%1 overlaps with %2").arg(network.toString(), other->name));
+    }
+    iface.hasAddress = true;
+    iface.address = address;
+    iface.prefix = prefix;
+    m_ip.interfaceDown(iface);
+    topology().notifyChanged();
+    return Result::success();
+}
+
+void Router::clearInterfaceAddress(Interface &iface)
+{
+    iface.hasAddress = false;
+    iface.address = Ipv4Address();
+    iface.prefix = 0;
+    m_ip.interfaceDown(iface);
+    topology().notifyChanged();
+}
+
+Result Router::addStaticRoute(Ipv4Network network, Ipv4Address nextHop)
+{
+    if (nextHop.isNull())
+        return Result::fail("Invalid next hop address");
+    for (const Route &route : m_static) {
+        if (route.network == network && route.nextHop == nextHop)
+            return Result::success();
+    }
+    Route route;
+    route.network = network;
+    route.nextHop = nextHop;
+    m_static.push_back(route);
+    topology().notifyChanged();
+    return Result::success();
+}
+
+bool Router::removeStaticRoute(Ipv4Network network, Ipv4Address nextHop)
+{
+    const auto it = std::find_if(m_static.begin(), m_static.end(), [&](const Route &r) {
+        return r.network == network && r.nextHop == nextHop;
+    });
+    if (it == m_static.end())
+        return false;
+    m_static.erase(it);
+    topology().notifyChanged();
+    return true;
+}
+
+std::vector<Route> Router::routingTable() const
+{
+    std::vector<Route> table;
+    for (const auto &iface : interfaces()) {
+        if (iface->hasAddress && iface->isUp()) {
+            Route route;
+            route.network = iface->network();
+            route.iface = iface.get();
+            route.connected = true;
+            table.push_back(route);
+        }
+    }
+    const size_t connectedCount = table.size();
+    for (Route route : m_static) {
+        for (size_t i = 0; i < connectedCount; ++i) {
+            // A next hop that is one of our own addresses would loop the packet back to us.
+            if (table[i].network.contains(route.nextHop) && !m_ip.isLocalAddress(route.nextHop)) {
+                route.iface = table[i].iface;
+                table.push_back(route);
+                break;
+            }
+        }
+    }
+    std::stable_sort(table.begin(), table.end(), [](const Route &a, const Route &b) {
+        if (a.network.address() != b.network.address())
+            return a.network.address() < b.network.address();
+        return a.network.prefix() < b.network.prefix();
+    });
+    return table;
+}
+
+std::optional<Route> Router::lookup(Ipv4Address destination) const
+{
+    std::optional<Route> best;
+    for (const Route &route : routingTable()) {
+        if (!route.network.contains(destination))
+            continue;
+        const bool better = !best || route.network.prefix() > best->network.prefix()
+            || (route.network.prefix() == best->network.prefix() && route.connected && !best->connected);
+        if (better)
+            best = route;
+    }
+    return best;
+}
+
+void Router::sendPacket(Ipv4Packet packet)
+{
+    if (m_ip.loopbackIfLocal(packet))
+        return;
+    const std::optional<Route> route = lookup(packet.dst);
+    if (!route) {
+        EthernetFrame frame;
+        frame.payload = packet;
+        traceEvent(nullptr, TraceAction::Dropped, frame, "no route to host");
+        return;
+    }
+    if (packet.src.isNull())
+        packet.src = route->iface->address;
+    m_ip.sendVia(*route->iface, route->connected ? packet.dst : route->nextHop, packet);
+}
+
+void Router::sendIcmpError(Interface &in, const Ipv4Packet &offending, IcmpMessage::Type type)
+{
+    if (offending.icmp.isError() || !in.hasAddress)
+        return; // never answer an error with an error
+    Ipv4Packet error;
+    error.src = in.address;
+    error.dst = offending.src;
+    error.ttl = kDefaultTtl;
+    error.id = m_ip.nextPacketId();
+    error.icmp.type = type;
+    error.icmp.origSrc = offending.src;
+    error.icmp.origDst = offending.dst;
+    error.icmp.origId = offending.icmp.id;
+    error.icmp.origSequence = offending.icmp.sequence;
+    sendPacket(error);
+}
+
+void Router::forward(Interface &in, const EthernetFrame &frame, Ipv4Packet packet)
+{
+    if (packet.ttl <= 1) {
+        traceEvent(&in, TraceAction::Dropped, frame, "TTL expired");
+        sendIcmpError(in, packet, IcmpMessage::TimeExceeded);
+        return;
+    }
+    const std::optional<Route> route = lookup(packet.dst);
+    if (!route) {
+        traceEvent(&in, TraceAction::Dropped, frame, "no route to host");
+        sendIcmpError(in, packet, IcmpMessage::DestinationUnreachable);
+        return;
+    }
+    traceEvent(&in, TraceAction::Received, frame);
+    packet.ttl -= 1;
+    m_ip.sendVia(*route->iface, route->connected ? packet.dst : route->nextHop, packet, TraceAction::Forwarded);
+}
+
+void Router::receive(Interface &in, const EthernetFrame &frame)
+{
+    if (!in.hasAddress) {
+        traceEvent(&in, TraceAction::Dropped, frame, "no IP address on interface");
+        return;
+    }
+    if (!m_ip.handleFrame(in, frame))
+        forward(in, frame, *frame.ip());
+}
+
+void Router::linkStateChanged(Interface &iface)
+{
+    if (!iface.isUp())
+        m_ip.interfaceDown(iface);
+}
+
+} // namespace sim
