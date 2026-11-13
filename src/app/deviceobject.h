@@ -13,7 +13,7 @@ class TopologyController;
 class DeviceObject : public QObject {
     Q_OBJECT
     Q_PROPERTY(int deviceId READ deviceId CONSTANT)
-    // Behavioural family: "pc" (any end device), "hub", "switch", "l3switch", "router".
+    // Behavioural family: "pc" (any end device), "hub", "switch", "l3switch", "router", "accesspoint".
     Q_PROPERTY(QString kind READ kind CONSTANT)
     // Which picture to draw: pc | laptop | server | hub | switch | l3switch | router.
     Q_PROPERTY(QString icon READ icon CONSTANT)
@@ -22,6 +22,15 @@ class DeviceObject : public QObject {
     Q_PROPERTY(bool hasMacTable READ hasMacTable CONSTANT) // switches and layer 3 switches
     Q_PROPERTY(bool hasTerminal READ hasTerminal CONSTANT)
     Q_PROPERTY(bool ipRouting READ ipRouting NOTIFY changed)
+    // Wireless. On an access point: the network it offers. On a computer with a wireless
+    // card: the network it wants to join. `wireless` is false for everything else.
+    Q_PROPERTY(bool wireless READ wireless NOTIFY changed)
+    Q_PROPERTY(QString ssid READ ssid NOTIFY changed)
+    Q_PROPERTY(QString wirelessKey READ wirelessKey NOTIFY changed)
+    Q_PROPERTY(qreal range READ range NOTIFY changed)            // access point only
+    Q_PROPERTY(bool radioEnabled READ radioEnabled NOTIFY changed)
+    // Access point: number of associated computers. Computer: 1 when associated.
+    Q_PROPERTY(int wirelessClients READ wirelessClients NOTIFY changed)
     // Module slots: [{slot, module, options: [{id, description}]}]
     Q_PROPERTY(QVariantList slots READ moduleSlots NOTIFY changed)
     Q_PROPERTY(QString hostname READ hostname NOTIFY changed)
@@ -43,9 +52,15 @@ public:
     QString icon() const { return m_icon; }
     QString model() const { return m_model; }
     bool canRoute() const { return m_kind == "router" || m_kind == "l3switch"; }
-    bool hasMacTable() const { return m_kind == "switch" || m_kind == "l3switch"; }
+    bool hasMacTable() const { return m_kind == "switch" || m_kind == "l3switch" || m_kind == "accesspoint"; }
     bool hasTerminal() const { return m_terminal != nullptr; }
     bool ipRouting() const;
+    bool wireless() const;
+    QString ssid() const;
+    QString wirelessKey() const;
+    qreal range() const;
+    bool radioEnabled() const;
+    int wirelessClients() const;
     QVariantList moduleSlots() const;
     QString hostname() const;
     qreal x() const;
@@ -70,6 +85,9 @@ public:
     // Layer 3 switch: switchport (bridged) or routed port, and the routing master switch.
     Q_INVOKABLE void setSwitchport(const QString &interfaceName, bool switchport);
     Q_INVOKABLE void setIpRouting(bool enabled);
+    Q_INVOKABLE QString setWireless(const QString &ssid, const QString &key);
+    Q_INVOKABLE void setRange(qreal range);
+    Q_INVOKABLE void setRadioEnabled(bool enabled);
     Q_INVOKABLE void refreshTables() { emit tablesChanged(); }
 
     // Called by the controller just before the core device is destroyed.

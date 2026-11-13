@@ -15,23 +15,24 @@ Item {
     readonly property real len: Math.max(1, Math.hypot(bx - ax, by - ay))
     readonly property real ux: (bx - ax) / len
     readonly property real uy: (by - ay) / len
-    readonly property bool selected: app.selectedLinkId === link.linkId
+    readonly property bool wireless: link.wireless === true
+    readonly property bool selected: !wireless && app.selectedLinkId === link.linkId
     // Distance of lights/labels from the device centre, shortened for very short cables.
     readonly property real lightAt: Math.min(46, len * 0.3)
 
     // The cable. Crossover is dashed; fibre and serial have their own colours.
-    readonly property color cableColor: selected ? Theme.accent
+    readonly property color cableColor: wireless ? Theme.accent : selected ? Theme.accent
                                        : link.cable === "fiber" || link.cable === "serial" ? Theme.cableColor(link.cable)
                                        : hit.containsMouse ? Theme.text : Theme.textMuted
     Shape {
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
             strokeColor: root.cableColor
-            strokeWidth: (root.selected ? 3.5 : 2) + (root.link.cable === "serial" ? 1 : 0)
+            strokeWidth: root.wireless ? 1.5 : (root.selected ? 3.5 : 2) + (root.link.cable === "serial" ? 1 : 0)
             fillColor: "transparent"
             capStyle: ShapePath.RoundCap
-            strokeStyle: root.link.cable === "cross" ? ShapePath.DashLine : ShapePath.SolidLine
-            dashPattern: [5, 4]
+            strokeStyle: root.link.cable === "cross" || root.wireless ? ShapePath.DashLine : ShapePath.SolidLine
+            dashPattern: root.wireless ? [1, 3] : [5, 4]
             startX: root.ax; startY: root.ay
             PathLine { x: root.bx; y: root.by }
         }
@@ -49,6 +50,7 @@ Item {
             anchors.centerIn: parent
             width: Math.max(0, parent.width - 80)
             height: 16
+            enabled: !root.wireless // an association is not a cable: nothing to select or edit
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: { root.forceActiveFocus(); root.app.linkClicked(root.link.linkId) }
@@ -95,12 +97,14 @@ Item {
         color: Qt.alpha(Theme.surface, 0.92)
         border.width: 1
         border.color: Theme.border
-        visible: root.len > 120 || root.selected || hit.containsMouse
+        // A wireless association only shows the computer's address, not port names.
+        visible: (root.len > 120 || root.selected || hit.containsMouse) && (!root.wireless || address !== "")
         Text {
             id: tagText
             anchors.centerIn: parent
             textFormat: Text.StyledText
-            text: tag.address !== ""
+            text: root.wireless ? tag.address
+                  : tag.address !== ""
                   ? "<font color='" + Theme.textMuted + "'>" + tag.label + "</font> " + tag.address
                   : "<font color='" + Theme.textMuted + "'>" + tag.label + "</font>"
             color: Theme.text
@@ -109,8 +113,8 @@ Item {
         }
     }
 
-    EndMarker { px: root.ax + root.ux * root.lightAt; py: root.ay + root.uy * root.lightAt; up: root.link.aUp }
-    EndMarker { px: root.bx - root.ux * root.lightAt; py: root.by - root.uy * root.lightAt; up: root.link.bUp }
+    EndMarker { visible: !root.wireless; px: root.ax + root.ux * root.lightAt; py: root.ay + root.uy * root.lightAt; up: root.link.aUp }
+    EndMarker { visible: !root.wireless; px: root.bx - root.ux * root.lightAt; py: root.by - root.uy * root.lightAt; up: root.link.bUp }
     EndLabel { direction: 1; label: root.link.aIf; address: root.link.aLabel }
     EndLabel { direction: -1; label: root.link.bIf; address: root.link.bLabel }
 }

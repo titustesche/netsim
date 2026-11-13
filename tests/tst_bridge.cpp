@@ -244,6 +244,51 @@ private slots:
         QCOMPARE(l.topo.load(QUrl::fromLocalFile(f.fileName())), QString());
         QCOMPARE(l.topo.annotations().size(), 1);
     }
+    void wireless()
+    {
+        TopologyController topo;
+        const int ap = topo.addDevice("AccessPoint-PT", 0, 0);
+        const int laptop = topo.addDevice("Laptop-PT", 100, 0);
+        DeviceObject *a = dev(topo, ap), *l = dev(topo, laptop);
+        QCOMPARE(a->kind(), QString("accesspoint"));
+        QVERIFY(!a->hasTerminal());
+        QVERIFY(a->wireless());
+        QCOMPARE(a->ssid(), QString("Default"));
+        QCOMPARE(a->range(), 250.0);
+        QVERIFY(!l->wireless()); // wired card by default
+        QVERIFY(l->moduleSlots()[0].toMap()["required"].toBool());
+        QVERIFY(!l->setModule(0, "").isEmpty());
+        QCOMPARE(l->setModule(0, "NIC-WLAN"), QString());
+        QVERIFY(l->wireless());
+        QCOMPARE(l->wirelessClients(), 0);
+
+        QVERIFY(!l->setWireless("Default", "short").isEmpty());
+        QVERIFY(!a->setWireless("", "").isEmpty());
+        QVERIFY(!l->setWireless(QString(40, 'x'), "").isEmpty());
+        QCOMPARE(l->setWireless("Default", ""), QString());
+        QCOMPARE(l->wirelessClients(), 1);
+        QCOMPARE(a->wirelessClients(), 1);
+        QCOMPARE(topo.links().size(), 1);
+        QVERIFY(topo.links()[0].toMap()["wireless"].toBool());
+        QVERIFY(topo.setLinkCable(topo.links()[0].toMap()["linkId"].toInt(), "cross") != QString());
+
+        // Dragging out of range drops the association and tells the view.
+        QSignalSpy changed(&topo, &TopologyController::changed);
+        l->setPosition(120, 0);
+        QCOMPARE(changed.count(), 0); // still in range: no rebuild while dragging
+        l->setPosition(900, 0);
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(topo.links().size(), 0);
+        QCOMPARE(topo.diagnostics().size(), 1);
+        a->setRange(1000);
+        QCOMPARE(topo.links().size(), 1);
+        a->setRadioEnabled(false);
+        QCOMPARE(topo.links().size(), 0);
+        // A cable cannot be drawn to a wireless card.
+        QVERIFY(!topo.connectDevices(ap, laptop).isEmpty());
+        topo.removeDevice(ap);
+        QCOMPARE(topo.devices().size(), 1);
+    }
     void simulationModeSteps()
     {
         Lab l;

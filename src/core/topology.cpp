@@ -8,6 +8,7 @@
 #include <QHash>
 #include <QSet>
 #include <algorithm>
+#include <cmath>
 
 namespace sim {
 
@@ -21,8 +22,65 @@ MacAddress Topology::allocateMac()
 
 void Topology::notifyChanged()
 {
+    if (m_notifying)
+        return; // a change made while re-associating wireless clients
+    m_notifying = true;
+    updateWireless();
+    m_notifying = false;
     if (onChanged)
         onChanged();
+}
+
+void Topology::positionsChanged()
+{
+    if (m_notifying)
+        return;
+    m_notifying = true;
+    const bool changed = updateWireless();
+    m_notifying = false;
+    if (changed && onChanged)
+        onChanged();
+}
+
+bool Topology::updateWireless()
+{
+    bool changed = false;
+    std::vector<AccessPoint *> accessPoints;
+    for (const auto &dev : m_devices) {
+        if (dev->kind() == DeviceKind::AccessPoint)
+            accessPoints.push_back(static_cast<AccessPoint *>(dev.get()));
+    }
+    for (const auto &dev : m_devices) {
+        if (dev->kind() == DeviceKind::AccessPoint)
+            continue;
+        for (const auto &iface : dev->interfaces()) {
+            if (iface->media != PortMedia::Wireless)
+                continue;
+            AccessPoint *best = nullptr;
+            double bestDistance = 0;
+            if (iface->adminUp && !iface->ssid.isEmpty()) {
+                for (AccessPoint *ap : accessPoints) {
+                    const double distance = std::hypot(ap->x - dev->x, ap->y - dev->y);
+                    const bool joinable = ap->radioEnabled && ap->ssid == iface->ssid && ap->wirelessKey == iface->wirelessKey
+                        && distance <= ap->range
+                        && (ap->freeRadioPort() || (iface->link && iface->peer()->device == ap));
+                    if (joinable && (!best || distance < bestDistance)) {
+                        best = ap;
+                        bestDistance = distance;
+                    }
+                }
+            }
+            Device *current = iface->link ? iface->peer()->device : nullptr;
+            if (current == best)
+                continue;
+            if (iface->link)
+                removeLink(iface->link->id);
+            if (best)
+                connectPorts(*iface, *best->freeRadioPort(), CableType::Wireless);
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 static std::unique_ptr<Device> makeDevice(Topology &topology, const DeviceModel &model, int id)
@@ -33,6 +91,7 @@ static std::unique_ptr<Device> makeDevice(Topology &topology, const DeviceModel 
     case DeviceKind::Hub: return std::make_unique<Hub>(topology, id, model);
     case DeviceKind::Router: return std::make_unique<Router>(topology, id, model);
     case DeviceKind::MultilayerSwitch: return std::make_unique<MultilayerSwitch>(topology, id, model);
+    case DeviceKind::AccessPoint: return std::make_unique<AccessPoint>(topology, id, model);
     }
     return nullptr;
 }
@@ -88,11 +147,16 @@ void Topology::removeDevice(int id)
         if (iface->link)
             linkIds.push_back(iface->link->id);
     }
+    // Hold back notifications until the device is gone: otherwise unplugging its
+    // wireless links would immediately re-associate them with the device being removed.
+    const bool outer = m_notifying;
+    m_notifying = true;
     for (int linkId : linkIds)
         removeLink(linkId);
     m_sim.cancelOwner(dev->owner());
     m_devices.erase(std::find_if(m_devices.begin(), m_devices.end(),
                                  [&](const auto &d) { return d.get() == dev; }));
+    m_notifying = outer;
     notifyChanged();
 }
 
@@ -102,6 +166,8 @@ Result Topology::connect(Interface &a, Interface &b, std::optional<CableType> ty
         return Result::fail("Cannot connect a device to itself");
     if (a.link || b.link)
         return Result::fail("Interface already connected");
+    if (a.media == PortMedia::Wireless || b.media == PortMedia::Wireless)
+        return Result::fail("Wireless ports connect by themselves: set the same SSID on the computer and the access point");
     if (!type) {
         type = autoCable(a, b);
         if (!type) {
@@ -115,11 +181,16 @@ Result Topology::connect(Interface &a, Interface &b, std::optional<CableType> ty
                                     .arg(cableTypeDisplayName(*type), end->name, portMediaName(end->media)));
         }
     }
+    return connectPorts(a, b, *type);
+}
+
+Result Topology::connectPorts(Interface &a, Interface &b, CableType type)
+{
     auto link = std::make_unique<Link>();
     link->id = ++m_lastLinkId;
     link->a = &a;
     link->b = &b;
-    link->type = *type;
+    link->type = type;
     link->owner = m_sim.newOwner();
     a.link = link.get();
     b.link = link.get();
@@ -137,7 +208,7 @@ Result Topology::setLinkCable(int id, std::optional<CableType> type)
         return Result::fail("Unknown cable");
     if (!type)
         type = autoCable(*l->a, *l->b);
-    if (!type || cableMedia(*type) != l->a->media || cableMedia(*type) != l->b->media)
+    if (l->type == CableType::Wireless || !type || cableMedia(*type) != l->a->media || cableMedia(*type) != l->b->media)
         return Result::fail("That cable does not fit these ports");
     if (l->type == *type)
         return Result::success();
@@ -157,11 +228,11 @@ std::optional<std::pair<Interface *, Interface *>> Topology::freePortPair(const 
 {
     bool aHasFree = false, bHasFree = false;
     for (const auto &pa : a.interfaces()) {
-        if (pa->link || (type && pa->media != cableMedia(*type)))
+        if (pa->link || pa->media == PortMedia::Wireless || (type && pa->media != cableMedia(*type)))
             continue;
         aHasFree = true;
         for (const auto &pb : b.interfaces()) {
-            if (pb->link || (type && pb->media != cableMedia(*type)))
+            if (pb->link || pb->media == PortMedia::Wireless || (type && pb->media != cableMedia(*type)))
                 continue;
             bHasFree = true;
             if (pa->media == pb->media)
@@ -196,12 +267,14 @@ Result Topology::setModule(Device &device, int slot, const QString &moduleId)
         if (iface->slot == slot && iface->link)
             linkIds.push_back(iface->link->id);
     }
-    const auto notify = std::move(onChanged);
-    onChanged = nullptr; // one notification, after the ports exist again
+    // One notification, after the ports exist again. Until then nothing may re-associate
+    // a wireless card that is about to be pulled out.
+    const bool outer = m_notifying;
+    m_notifying = true;
     for (int linkId : linkIds)
         removeLink(linkId);
     const Result result = device.setModuleUncabled(slot, moduleId);
-    onChanged = notify;
+    m_notifying = outer;
     notifyChanged();
     return result;
 }
@@ -281,6 +354,11 @@ std::vector<Diagnostic> Topology::diagnostics() const
 
     for (const auto &dev : m_devices) {
         for (const auto &iface : dev->interfaces()) {
+            if (iface->media == PortMedia::Wireless && dev->kind() != DeviceKind::AccessPoint && iface->adminUp && !iface->link) {
+                out.push_back({dev->id(), iface->ssid.isEmpty()
+                                              ? QString("The wireless card has no SSID: enter the network name of an access point")
+                                              : QString("No access point offering \"%1\" is in range (or the key differs)").arg(iface->ssid)});
+            }
             if (iface->link && !iface->adminUp)
                 out.push_back({dev->id(), QString("%1 is cabled but administratively down").arg(iface->name)});
             if (!iface->hasAddress)

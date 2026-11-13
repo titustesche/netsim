@@ -272,6 +272,27 @@ Item {
             }
         }
 
+        // Radio range of access points: shown for a selected access point, and for all of
+        // them while a wireless computer is selected (so it is clear where to put it).
+        Repeater {
+            model: topology.devices
+            Rectangle {
+                required property var modelData
+                readonly property bool show: modelData.kind === "accesspoint" && modelData.radioEnabled
+                    && (root.app.selectedDevices.includes(modelData.deviceId)
+                        || (root.app.selectedDevice !== null && root.app.selectedDevice.kind === "pc" && root.app.selectedDevice.wireless))
+                visible: show
+                x: modelData.x - width / 2
+                y: modelData.y - height / 2
+                width: modelData.range * 2
+                height: width
+                radius: width / 2
+                color: Qt.alpha(Theme.accent, 0.05)
+                border.color: Qt.alpha(Theme.accent, 0.45)
+                border.width: 1
+            }
+        }
+
         Repeater {
             model: topology.links
             LinkItem {

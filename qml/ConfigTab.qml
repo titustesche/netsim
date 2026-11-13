@@ -193,7 +193,7 @@ Flickable {
         Card {
             visible: root.kind === "pc"
             RowLayout {
-                Text { text: "FastEthernet0"; color: Theme.text; font.pixelSize: Theme.fontSize; font.weight: Font.Medium }
+                Text { text: root.kind === "pc" ? root.device.interfaces[0].name : ""; color: Theme.text; font.pixelSize: Theme.fontSize; font.weight: Font.Medium }
                 Item { Layout.fillWidth: true }
                 StatusPill {
                     readonly property var i: root.kind === "pc" ? root.device.interfaces[0] : null
@@ -220,18 +220,23 @@ Flickable {
             ErrorText { text: gatewayField.error }
             Text {
                 text: root.kind === "pc" ? "MAC " + root.device.interfaces[0].mac
-                      + (root.device.interfaces[0].peer !== "" ? "  ·  cabled to " + root.device.interfaces[0].peer : "  ·  not cabled") : ""
+                      + (root.device.wireless ? ""
+                         : root.device.interfaces[0].peer !== "" ? "  ·  cabled to " + root.device.interfaces[0].peer : "  ·  not cabled") : ""
                 color: Theme.textMuted; font.pixelSize: Theme.smallFont
             }
         }
 
         // ---------- Router interfaces ----------
         // ---------- Module slots ----------
-        SectionTitle { text: "Modules"; visible: root.device !== null && root.device.slots.length > 0 }
+        SectionTitle {
+            text: root.kind === "pc" ? "Network card" : "Modules"
+            visible: root.device !== null && root.device.slots.length > 0
+        }
         Card {
             visible: root.device !== null && root.device.slots.length > 0
             Text {
                 Layout.fillWidth: true
+                visible: root.kind !== "pc"
                 text: "Slot-in cards add ports, such as serial or fibre. Changing a card unplugs the cables on it."
                 color: Theme.textMuted; font.pixelSize: Theme.smallFont; wrapMode: Text.WordWrap
             }
@@ -244,6 +249,7 @@ Flickable {
                     Layout.fillWidth: true
                     spacing: 8
                     Text {
+                        visible: root.kind !== "pc"
                         text: slotRow.info ? "Slot " + slotRow.info.slot : ""
                         color: Theme.text; font.pixelSize: Theme.fontSize; Layout.preferredWidth: 48
                     }
@@ -252,8 +258,10 @@ Flickable {
                         Layout.fillWidth: true
                         implicitHeight: 30
                         font.pixelSize: 12
+                        // A computer's card slot cannot be empty.
                         readonly property var choices: slotRow.info
-                            ? [{ id: "", label: "Empty" }].concat(slotRow.info.options.map(o => ({ id: o.id, label: o.id + " — " + o.description })))
+                            ? (slotRow.info.required ? [] : [{ id: "", label: "Empty" }])
+                                  .concat(slotRow.info.options.map(o => ({ id: o.id, label: o.id + " — " + o.description })))
                             : []
                         model: choices
                         textRole: "label"
@@ -270,6 +278,75 @@ Flickable {
                         }
                     }
                 }
+            }
+        }
+
+        // ---------- Wireless ----------
+        SectionTitle { text: "Wireless"; visible: root.device !== null && root.device.wireless }
+        Card {
+            id: wifiCard
+            visible: root.device !== null && root.device.wireless
+            readonly property bool isAp: root.kind === "accesspoint"
+            property string error: ""
+            function apply() {
+                if (!root.device || !root.device.wireless)
+                    return
+                error = root.device.setWireless(ssidField.text, keyField.text)
+            }
+            RowLayout {
+                visible: wifiCard.isAp
+                Switch {
+                    implicitHeight: 22; scale: 0.8
+                    checked: root.device ? root.device.radioEnabled : false
+                    onToggled: root.device.setRadioEnabled(checked)
+                }
+                Text { text: "Radio on"; color: Theme.text; font.pixelSize: Theme.fontSize; font.weight: Font.Medium }
+            }
+            Text { text: wifiCard.isAp ? "Network name (SSID) offered" : "Network name (SSID) to join"; color: Theme.textMuted; font.pixelSize: Theme.smallFont }
+            Field {
+                id: ssidField
+                Layout.fillWidth: true
+                monospace: false
+                placeholderText: "e.g. Default"
+                invalid: wifiCard.error !== ""
+                readonly property string current: root.device ? root.device.ssid : ""
+                onCurrentChanged: if (!activeFocus) text = current
+                Component.onCompleted: text = current
+                onEditingFinished: wifiCard.apply()
+            }
+            Text { text: "Key (leave empty for an open network)"; color: Theme.textMuted; font.pixelSize: Theme.smallFont }
+            Field {
+                id: keyField
+                Layout.fillWidth: true
+                placeholderText: "8 to 63 characters"
+                invalid: wifiCard.error !== ""
+                readonly property string current: root.device ? root.device.wirelessKey : ""
+                onCurrentChanged: if (!activeFocus) text = current
+                Component.onCompleted: text = current
+                onEditingFinished: wifiCard.apply()
+            }
+            ErrorText { text: wifiCard.error }
+            RowLayout {
+                visible: wifiCard.isAp
+                spacing: 8
+                Text { text: "Range"; color: Theme.textMuted; font.pixelSize: Theme.smallFont }
+                Slider {
+                    Layout.fillWidth: true
+                    from: 50; to: 800; stepSize: 10
+                    value: root.device ? root.device.range : 250
+                    onMoved: root.device.setRange(value)
+                }
+                Text { text: root.device ? Math.round(root.device.range) : ""; color: Theme.text; font.pixelSize: Theme.smallFont; Layout.preferredWidth: 30 }
+            }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font.pixelSize: Theme.smallFont
+                color: root.device && root.device.wirelessClients > 0 ? Theme.ok : Theme.textMuted
+                text: !root.device ? ""
+                      : wifiCard.isAp ? root.device.wirelessClients + " computer(s) connected. The circle on the canvas shows the range."
+                      : root.device.wirelessClients > 0 ? "Connected to " + root.device.interfaces[0].peer.split(" ")[0]
+                      : "Not connected: needs an access point in range with this name and key."
             }
         }
 

@@ -52,6 +52,11 @@ public:
 
     void clear();
 
+    // Wireless: associates every wireless network card with the nearest access point in
+    // range that offers its SSID (and key), and drops associations that no longer hold.
+    // Runs on every change; call positionsChanged() after moving devices.
+    void positionsChanged();
+
     // L3 interfaces (PC and router ports) in the same broadcast domain as `start`,
     // i.e. reachable through cables and switches. Excludes `start` itself.
     std::vector<Interface *> broadcastDomain(const Interface &start) const;
@@ -64,6 +69,10 @@ public:
     MacAddress allocateMac();
 
 private:
+    Result connectPorts(Interface &a, Interface &b, CableType type);
+    bool updateWireless();
+    bool m_notifying = false;
+
     Simulator m_sim; // declared first: outlives devices and links
     std::vector<std::unique_ptr<Device>> m_devices;
     std::vector<std::unique_ptr<Link>> m_links;

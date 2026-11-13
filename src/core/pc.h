@@ -30,6 +30,11 @@ public:
     void receive(Interface &in, const EthernetFrame &frame) override;
     void linkStateChanged(Interface &iface) override;
 
+protected:
+    bool modulePortAdminUp() const override { return true; }
+    bool slotMayBeEmpty() const override { return false; }
+    void interfaceRemoved(Interface &iface) override { m_ip.interfaceDown(iface); }
+
 private:
     IpStack m_ip;
 };

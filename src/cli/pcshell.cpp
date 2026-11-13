@@ -192,7 +192,7 @@ void PcShell::interrupt()
 void PcShell::ipconfig()
 {
     const Interface &nic = m_pc.nic();
-    out(QString("\nFastEthernet0 Connection:\n\n"
+    out(QString("\n%5 Connection:\n\n"
                 "   Physical Address. . . . . . . . : %1\n"
                 "   IPv4 Address. . . . . . . . . . : %2\n"
                 "   Subnet Mask . . . . . . . . . . : %3\n"
@@ -200,7 +200,7 @@ void PcShell::ipconfig()
             .arg(nic.mac.toString(),
                  nic.hasAddress ? nic.address.toString() : QString(),
                  nic.hasAddress ? nic.network().mask().toString() : QString(),
-                 m_pc.hasGateway ? m_pc.gateway.toString() : QString()));
+                 m_pc.hasGateway ? m_pc.gateway.toString() : QString(), nic.name));
 }
 
 void PcShell::arp()

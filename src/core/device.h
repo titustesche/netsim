@@ -14,7 +14,9 @@ class Interface;
 
 class IpStack;
 
-enum class CableType { CopperStraight, CopperCross, Fiber, Serial };
+// Wireless is not a cable: such links are made and removed by the topology as
+// computers come into range of an access point.
+enum class CableType { CopperStraight, CopperCross, Fiber, Serial, Wireless };
 QString cableTypeName(CableType type);        // "straight", "cross", "fiber", "serial" (file format)
 QString cableTypeDisplayName(CableType type); // "straight-through", "crossover", "fibre", "serial"
 std::optional<CableType> cableTypeFromName(const QString &name);
@@ -58,6 +60,9 @@ public:
     // Module slot this port belongs to, or -1 for a built-in port.
     int slot = -1;
     quint32 clockRate = 0; // serial ports; informational
+    // Wireless ports: the network to join (client) or offered (access point).
+    QString ssid;
+    QString wirelessKey;
 
     Device *device = nullptr;
     Link *link = nullptr;
@@ -122,6 +127,8 @@ protected:
     void createModelPorts(bool adminUp, bool mdix, bool switchport = false);
     // Defaults for ports added later by a module.
     virtual bool modulePortAdminUp() const { return false; }
+    // Whether a module slot may be left empty (a computer always needs a network card).
+    virtual bool slotMayBeEmpty() const { return true; }
     // A port is about to be destroyed: drop every reference to it.
     virtual void interfaceRemoved(Interface &) {}
 

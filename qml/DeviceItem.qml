@@ -46,7 +46,8 @@ Item {
         readonly property string icon: root.device ? root.device.icon : "pc"
         readonly property bool flat: icon === "switch" || icon === "l3switch" || icon === "hub"
         width: icon === "router" ? 44 : icon === "server" ? 30 : 50
-        height: icon === "router" ? 44 : flat ? 24 : 40
+        height: icon === "router" ? 44 : flat ? 24 : icon === "accesspoint" ? 16 : 40
+        y: icon === "accesspoint" ? 6 : 0
         radius: icon === "router" ? 22 : 4
         color: Theme.canvas
     }

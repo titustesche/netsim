@@ -55,7 +55,7 @@ Rectangle {
         Layout.fillWidth: true
         Layout.leftMargin: 8
         Layout.rightMargin: 9
-        implicitHeight: 52
+        implicitHeight: 50
         radius: Theme.radius
         color: active ? Qt.alpha(Theme.accent, 0.18) : area.containsMouse ? Theme.surfaceAlt : "transparent"
         border.width: active ? 1 : 0
@@ -234,6 +234,7 @@ Rectangle {
                                                   id => { root.switchModel = id; root.app.startPlacing(id) })
             }
             DeviceEntry { model: "3560-24PS"; label: "L3 switch" }
+            DeviceEntry { model: "AccessPoint-PT"; label: "Access pt" }
             DeviceEntry {
                 id: routerEntry
                 model: root.routerModel; label: root.shortName(model)

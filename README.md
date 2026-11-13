@@ -7,9 +7,12 @@ configure it through forms or an IOS-style console, and check it with `ping` and
 
 ## What v0.1 does
 
-- **Devices:** PC, laptop and server; hub; switches (2960-24TT, 2950-24, Switch-PT);
+- **Devices:** PC, laptop and server; hub; access point; switches (2960-24TT, 2950-24, Switch-PT);
   Layer 3 switch (3560-24PS: switchports, routed ports, `ip routing`); routers (2911,
   1941, 2811, ISR 4331, generic 4-port).
+- **Wireless:** an access point bridges wireless computers into the wired network. Give
+  a PC, laptop or server a wireless network card (Config tab), enter the access point's
+  SSID (and key), and it connects by itself while it is within the range circle.
 - **Modules:** routers take slot-in cards (HWIC-2T serial, HWIC-1GE-SFP fibre, HWIC-1FE;
   NIM-2T and NIM-1GE-SFP for the 4331) from the Config tab.
 - **Cables:** copper straight-through and crossover, fibre and serial. The default
@@ -91,4 +94,5 @@ servers and services, switch management IP, undo/redo.
 
 Requested for a later version:
 
-- wireless devices, VLANs on the Layer 3 switch (SVIs), switching modules for routers.
+- wireless router (needs DHCP and NAT), VLANs on the Layer 3 switch (SVIs), switching
+  modules for routers, export to `.pkt`.

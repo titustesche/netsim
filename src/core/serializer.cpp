@@ -3,6 +3,7 @@
 #include "core/multilayerswitch.h"
 #include "core/pc.h"
 #include "core/router.h"
+#include "core/switch.h"
 
 #include <QJsonArray>
 
@@ -16,6 +17,7 @@ static QString kindName(DeviceKind kind)
     case DeviceKind::Router: return "router";
     case DeviceKind::Hub: return "hub";
     case DeviceKind::MultilayerSwitch: return "l3switch";
+    case DeviceKind::AccessPoint: return "accesspoint";
     }
     return {};
 }
@@ -27,6 +29,7 @@ static std::optional<DeviceKind> kindFromName(const QString &name)
     if (name == "router") return DeviceKind::Router;
     if (name == "hub") return DeviceKind::Hub;
     if (name == "l3switch") return DeviceKind::MultilayerSwitch;
+    if (name == "accesspoint") return DeviceKind::AccessPoint;
     return std::nullopt;
 }
 
@@ -46,6 +49,13 @@ QJsonObject toJson(const Topology &topology)
         }
         if (!modules.isEmpty())
             d["modules"] = modules;
+        if (dev->kind() == DeviceKind::AccessPoint) {
+            const auto *ap = static_cast<const AccessPoint *>(dev.get());
+            d["ssid"] = ap->ssid;
+            d["wirelessKey"] = ap->wirelessKey;
+            d["range"] = ap->range;
+            d["radioEnabled"] = ap->radioEnabled;
+        }
         const bool multilayer = dev->kind() == DeviceKind::MultilayerSwitch;
         if (multilayer)
             d["ipRouting"] = static_cast<const MultilayerSwitch *>(dev.get())->ipRouting;
@@ -54,6 +64,8 @@ QJsonObject toJson(const Topology &topology)
         d["y"] = dev->y;
         QJsonArray interfaces;
         for (const auto &iface : dev->interfaces()) {
+            if (dev->kind() == DeviceKind::AccessPoint && iface->media == PortMedia::Wireless)
+                continue; // radio ports carry no configuration of their own
             QJsonObject i;
             i["name"] = iface->name;
             i["adminUp"] = iface->adminUp;
@@ -63,6 +75,10 @@ QJsonObject toJson(const Topology &topology)
                 i["switchport"] = iface->switchport;
             if (iface->clockRate != 0)
                 i["clockRate"] = qint64(iface->clockRate);
+            if (iface->media == PortMedia::Wireless) {
+                i["ssid"] = iface->ssid;
+                i["wirelessKey"] = iface->wirelessKey;
+            }
             if (iface->hasAddress) {
                 i["address"] = iface->address.toString();
                 i["prefix"] = iface->prefix;
@@ -90,6 +106,8 @@ QJsonObject toJson(const Topology &topology)
 
     QJsonArray links;
     for (const auto &l : topology.links()) {
+        if (l->type == CableType::Wireless)
+            continue; // associations are re-established from SSIDs and positions
         const auto end = [](const Interface *iface) {
             QJsonObject e;
             e["device"] = iface->device->id();
@@ -140,6 +158,13 @@ static Result build(const QJsonObject &json, Topology &t)
         Router *router = dynamic_cast<Router *>(dev); // routers and multilayer switches
         if (auto *mls = dynamic_cast<MultilayerSwitch *>(dev))
             mls->ipRouting = d["ipRouting"].toBool(false);
+        if (dev->kind() == DeviceKind::AccessPoint) {
+            auto *ap = static_cast<AccessPoint *>(dev);
+            ap->ssid = d["ssid"].toString("Default");
+            ap->wirelessKey = d["wirelessKey"].toString();
+            ap->range = qBound(20.0, d["range"].toDouble(250), 5000.0);
+            ap->radioEnabled = d["radioEnabled"].toBool(true);
+        }
         dev->hostname = d["hostname"].toString();
         if (dev->hostname.isEmpty())
             dev->hostname = QString("Device%1").arg(id);
@@ -156,6 +181,8 @@ static Result build(const QJsonObject &json, Topology &t)
             iface->adminUp = i["adminUp"].toBool(iface->adminUp);
             iface->description = i["description"].toString();
             iface->clockRate = quint32(i["clockRate"].toInteger(0));
+            iface->ssid = i["ssid"].toString();
+            iface->wirelessKey = i["wirelessKey"].toString();
             if (dev->kind() == DeviceKind::MultilayerSwitch)
                 iface->switchport = i["switchport"].toBool(true);
             if (!i.contains("address"))
@@ -206,7 +233,7 @@ static Result build(const QJsonObject &json, Topology &t)
         std::optional<CableType> cable;
         if (l.contains("cable")) {
             cable = cableTypeFromName(l["cable"].toString());
-            if (!cable)
+            if (!cable || *cable == CableType::Wireless)
                 return Result::fail(QString("Unknown cable type %1").arg(l["cable"].toString()));
         }
         if (!t.connect(*ends[0], *ends[1], cable))

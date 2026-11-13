@@ -8,6 +8,7 @@ QString portMediaName(PortMedia media)
     case PortMedia::Copper: return "copper";
     case PortMedia::Fiber: return "fibre";
     case PortMedia::Serial: return "serial";
+    case PortMedia::Wireless: return "wireless";
     }
     return {};
 }
@@ -33,9 +34,10 @@ const std::vector<DeviceModel> &deviceModels()
         const auto add = [&m](DeviceModel model) { m.push_back(std::move(model)); };
 
         // ---- end devices ----
-        add({"PC-PT", "PC", "Desktop computer", DeviceKind::Pc, "pc", "PC", range("FastEthernet%1", 0, 0)});
-        add({"Laptop-PT", "Laptop", "Laptop computer", DeviceKind::Pc, "laptop", "Laptop", range("FastEthernet%1", 0, 0)});
-        add({"Server-PT", "Server", "Server (answers ping)", DeviceKind::Pc, "server", "Server", range("FastEthernet%1", 0, 0)});
+        // The network card of a computer is a module, so it can be swapped for a wireless one.
+        add({"PC-PT", "PC", "Desktop computer", DeviceKind::Pc, "pc", "PC", {}, 1, 0, "HOSTNIC", "NIC-FE"});
+        add({"Laptop-PT", "Laptop", "Laptop computer", DeviceKind::Pc, "laptop", "Laptop", {}, 1, 0, "HOSTNIC", "NIC-FE"});
+        add({"Server-PT", "Server", "Server (answers ping)", DeviceKind::Pc, "server", "Server", {}, 1, 0, "HOSTNIC", "NIC-FE"});
 
         // ---- hubs and switches ----
         add({"Hub-PT", "Hub", "Repeater: every frame goes out of every port", DeviceKind::Hub, "hub", "Hub",
@@ -48,6 +50,9 @@ const std::vector<DeviceModel> &deviceModels()
              range("FastEthernet%1/1", 0, 3) + range("FastEthernet%1/1", 4, 5, PortMedia::Fiber)});
         add({"3560-24PS", "3560-24PS", "Layer 3 switch: 24 Fast Ethernet + 2 Gigabit ports", DeviceKind::MultilayerSwitch,
              "l3switch", "MLSwitch", range("FastEthernet0/%1", 1, 24) + range("GigabitEthernet0/%1", 1, 2)});
+
+        add({"AccessPoint-PT", "Access point", "Joins wireless computers to the wired network", DeviceKind::AccessPoint,
+             "accesspoint", "AP", range("FastEthernet%1", 0, 0) + range("Wireless0/%1", 1, 16, PortMedia::Wireless)});
 
         // ---- routers ----
         add({"2911", "2911", "3 Gigabit ports, 4 HWIC slots", DeviceKind::Router, "router", "Router",
@@ -84,6 +89,7 @@ const DeviceModel *defaultModel(DeviceKind kind)
     case DeviceKind::Router: return findModel("Router-Generic");
     case DeviceKind::Hub: return findModel("Hub-PT");
     case DeviceKind::MultilayerSwitch: return findModel("3560-24PS");
+    case DeviceKind::AccessPoint: return findModel("AccessPoint-PT");
     }
     return nullptr;
 }
@@ -98,6 +104,8 @@ const std::vector<ModuleSpec> &moduleSpecs()
         {"NIM-2T", "2 serial ports", "NIM",
          {{"Serial0/%1/0", PortMedia::Serial}, {"Serial0/%1/1", PortMedia::Serial}}},
         {"NIM-1GE-SFP", "1 Gigabit fibre port", "NIM", {{"GigabitEthernet0/%1/0", PortMedia::Fiber}}},
+        {"NIC-FE", "Wired network card", "HOSTNIC", {{"FastEthernet%1", PortMedia::Copper}}},
+        {"NIC-WLAN", "Wireless network card", "HOSTNIC", {{"Wireless%1", PortMedia::Wireless}}},
     };
     return modules;
 }

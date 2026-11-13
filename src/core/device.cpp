@@ -20,7 +20,7 @@ bool Interface::isUp() const
 bool Interface::isBridging() const
 {
     const DeviceKind kind = device->kind();
-    return kind == DeviceKind::Switch || kind == DeviceKind::Hub || switchport;
+    return kind == DeviceKind::Switch || kind == DeviceKind::Hub || kind == DeviceKind::AccessPoint || switchport;
 }
 
 QString cableTypeName(CableType type)
@@ -30,6 +30,7 @@ QString cableTypeName(CableType type)
     case CableType::CopperCross: return "cross";
     case CableType::Fiber: return "fiber";
     case CableType::Serial: return "serial";
+    case CableType::Wireless: return "wireless";
     }
     return {};
 }
@@ -41,6 +42,7 @@ QString cableTypeDisplayName(CableType type)
     case CableType::CopperCross: return "crossover";
     case CableType::Fiber: return "fibre";
     case CableType::Serial: return "serial";
+    case CableType::Wireless: return "wireless";
     }
     return {};
 }
@@ -61,6 +63,7 @@ PortMedia cableMedia(CableType type)
     case CableType::CopperCross: return PortMedia::Copper;
     case CableType::Fiber: return PortMedia::Fiber;
     case CableType::Serial: return PortMedia::Serial;
+    case CableType::Wireless: return PortMedia::Wireless;
     }
     return PortMedia::Copper;
 }
@@ -72,6 +75,7 @@ std::optional<CableType> autoCable(const Interface &a, const Interface &b)
     switch (a.media) {
     case PortMedia::Fiber: return CableType::Fiber;
     case PortMedia::Serial: return CableType::Serial;
+    case PortMedia::Wireless: return CableType::Wireless;
     case PortMedia::Copper: break;
     }
     return a.mdix == b.mdix ? CableType::CopperCross : CableType::CopperStraight;
@@ -88,6 +92,7 @@ QString Interface::shortName() const
     n.replace("GigabitEthernet", "Gi");
     n.replace("FastEthernet", "Fa");
     n.replace("Serial", "Se");
+    n.replace("Wireless", "Wl");
     return n;
 }
 
@@ -120,6 +125,8 @@ Result Device::setModuleUncabled(int slot, const QString &moduleId)
     if (index < 0 || index >= int(m_modules.size()))
         return Result::fail(QString("%1 has no slot %2").arg(m_model.displayName).arg(slot));
     const ModuleSpec *module = nullptr;
+    if (moduleId.isEmpty() && !slotMayBeEmpty())
+        return Result::fail("This slot cannot be left empty");
     if (!moduleId.isEmpty()) {
         module = findModule(moduleId);
         if (!module || module->slotType != m_model.slotType)

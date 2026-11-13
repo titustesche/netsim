@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Shapes
 
 // Vector icon for a device, drawn on a 48x48 grid and scaled to the item size.
-// kind: pc | laptop | server | hub | switch | l3switch | router
+// kind: pc | laptop | server | hub | switch | l3switch | router | accesspoint
 Item {
     id: root
     property string kind: "pc"
@@ -17,6 +17,7 @@ Item {
         "hub": "M 6 16 H 42 A 3 3 0 0 1 45 19 V 29 A 3 3 0 0 1 42 32 H 6 A 3 3 0 0 1 3 29 V 19 A 3 3 0 0 1 6 16 Z",
         "pc": "M 8 8 H 40 A 2 2 0 0 1 42 10 V 30 A 2 2 0 0 1 40 32 H 8 A 2 2 0 0 1 6 30 V 10 A 2 2 0 0 1 8 8 Z",
         "laptop": "M 12 11 H 36 A 2 2 0 0 1 38 13 V 29 H 10 V 13 A 2 2 0 0 1 12 11 Z",
+        "accesspoint": "M 9 28 H 39 A 3 3 0 0 1 42 31 V 37 A 3 3 0 0 1 39 40 H 9 A 3 3 0 0 1 6 37 V 31 A 3 3 0 0 1 9 28 Z",
         "server": "M 15 5 H 33 A 2 2 0 0 1 35 7 V 41 A 2 2 0 0 1 33 43 H 15 A 2 2 0 0 1 13 41 V 7 A 2 2 0 0 1 15 5 Z"
     })
     readonly property var details: ({
@@ -28,6 +29,8 @@ Item {
         "hub": "M 9 24 H 20 M 20 24 L 37 20 M 20 24 H 38 M 20 24 L 37 28 M 34 18.5 L 37 20 L 34.5 22.5 M 35 22 L 38 24 L 35 26 M 34.5 25.5 L 37 28 L 34 29.5",
         "pc": "M 24 32 V 38 M 15 40 H 33",
         "laptop": "M 5 34 H 43 L 40 38 H 8 Z",
+        // Antenna with radio waves
+        "accesspoint": "M 24 28 V 17 M 17 13 A 9 9 0 0 1 31 13 M 12 8.5 A 16 16 0 0 1 36 8.5 M 12 34 L 12.01 34 M 18 34 L 18.01 34",
         "server": "M 18 12 H 30 M 18 18 H 30 M 18 24 H 30 M 24 35 L 24.01 35"
     })
 

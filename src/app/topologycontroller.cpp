@@ -106,6 +106,7 @@ QVariantList TopologyController::links() const
         m["bName"] = l->b->name;
         m["aUp"] = l->a->isUp();
         m["bUp"] = l->b->isUp();
+        m["wireless"] = l->type == CableType::Wireless;
         m["cable"] = cableTypeName(l->type);
         m["cableName"] = cableTypeDisplayName(l->type);
         m["cableOk"] = l->compatible();
@@ -143,7 +144,7 @@ QVariantList TopologyController::catalog() const
         return QVariantMap{{"family", name}, {"models", models}};
     };
     return {family("End devices", {"PC-PT", "Laptop-PT", "Server-PT"}),
-            family("Switches", {"2960-24TT", "2950-24", "Switch-PT", "3560-24PS", "Hub-PT"}),
+            family("Switches", {"2960-24TT", "2950-24", "Switch-PT", "3560-24PS", "Hub-PT", "AccessPoint-PT"}),
             family("Routers", {"2911", "1941", "2811", "ISR4331", "PT8200", "Router-Generic"})};
 }
 
@@ -211,7 +212,7 @@ QString TopologyController::connectDevices(int a, int b, const QString &cable)
     if (!ports) {
         // Point at the fix when a module would provide the missing port.
         for (const Device *dev : {da, db}) {
-            if (error.startsWith(dev->hostname) && dev->model().slotCount > 0)
+            if (error.startsWith(dev->hostname) && dev->model().slotCount > 0 && dev->kind() != DeviceKind::Pc)
                 error += " — add a module in its Config tab";
         }
         return error;

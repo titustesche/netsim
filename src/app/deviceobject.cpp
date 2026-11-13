@@ -28,6 +28,9 @@ DeviceObject::DeviceObject(Device *device, TopologyController *controller)
     case DeviceKind::Hub:
         m_kind = "hub"; // a repeater has nothing to configure
         break;
+    case DeviceKind::AccessPoint:
+        m_kind = "accesspoint"; // configured through its panel only
+        break;
     case DeviceKind::Switch:
         m_kind = "switch";
         session = std::make_unique<IosSession>(*device);
@@ -158,6 +161,8 @@ QVariantList DeviceObject::macTable() const
         entries = static_cast<const Switch *>(m_device)->macTable();
     else if (const auto *mls = dynamic_cast<const MultilayerSwitch *>(m_device))
         entries = mls->bridge().table();
+    else if (m_device->kind() == DeviceKind::AccessPoint)
+        entries = static_cast<const AccessPoint *>(m_device)->macTable();
     for (const auto &entry : entries) {
         QVariantMap m;
         m["mac"] = entry.mac.toString();
@@ -174,6 +179,7 @@ void DeviceObject::setPosition(qreal x, qreal y)
     m_device->x = x;
     m_device->y = y;
     emit positionChanged();
+    m_device->topology().positionsChanged(); // wireless computers may come into or go out of range
     m_controller->markDirty();
 }
 
@@ -292,7 +298,8 @@ QVariantList DeviceObject::moduleSlots() const
         options << QVariantMap{{"id", module->id}, {"description", module->description}};
     for (int n = 0; n < model.slotCount; ++n) {
         const int slot = model.firstSlot + n;
-        list << QVariantMap{{"slot", slot}, {"module", m_device->moduleInSlot(slot)}, {"options", options}};
+        list << QVariantMap{{"slot", slot}, {"module", m_device->moduleInSlot(slot)}, {"options", options},
+                            {"required", m_device->kind() == DeviceKind::Pc}};
     }
     return list;
 }
@@ -317,4 +324,88 @@ void DeviceObject::setIpRouting(bool enabled)
 {
     if (auto *mls = dynamic_cast<MultilayerSwitch *>(m_device))
         mls->setIpRouting(enabled);
+}
+
+// The wireless network card of a computer, if it has one.
+static Interface *wirelessCard(Device *device)
+{
+    if (!device || device->kind() != DeviceKind::Pc)
+        return nullptr;
+    Interface *nic = device->interfaces().front().get();
+    return nic->media == PortMedia::Wireless ? nic : nullptr;
+}
+static AccessPoint *accessPoint(Device *device)
+{
+    return device && device->kind() == DeviceKind::AccessPoint ? static_cast<AccessPoint *>(device) : nullptr;
+}
+
+bool DeviceObject::wireless() const
+{
+    return accessPoint(m_device) || wirelessCard(m_device);
+}
+
+QString DeviceObject::ssid() const
+{
+    if (const AccessPoint *ap = accessPoint(m_device))
+        return ap->ssid;
+    const Interface *card = wirelessCard(m_device);
+    return card ? card->ssid : QString();
+}
+
+QString DeviceObject::wirelessKey() const
+{
+    if (const AccessPoint *ap = accessPoint(m_device))
+        return ap->wirelessKey;
+    const Interface *card = wirelessCard(m_device);
+    return card ? card->wirelessKey : QString();
+}
+
+qreal DeviceObject::range() const
+{
+    const AccessPoint *ap = accessPoint(m_device);
+    return ap ? ap->range : 0;
+}
+
+bool DeviceObject::radioEnabled() const
+{
+    const AccessPoint *ap = accessPoint(m_device);
+    return ap && ap->radioEnabled;
+}
+
+int DeviceObject::wirelessClients() const
+{
+    if (const AccessPoint *ap = accessPoint(m_device))
+        return ap->clientCount();
+    const Interface *card = wirelessCard(m_device);
+    return card && card->link ? 1 : 0;
+}
+
+QString DeviceObject::setWireless(const QString &ssid, const QString &key)
+{
+    if (ssid.trimmed().size() > 32)
+        return "A network name has at most 32 characters";
+    if (!key.isEmpty() && (key.size() < 8 || key.size() > 63))
+        return "A key has 8 to 63 characters (leave it empty for an open network)";
+    if (AccessPoint *ap = accessPoint(m_device)) {
+        if (ssid.trimmed().isEmpty())
+            return "An access point needs a network name";
+        ap->setWireless(ssid, key);
+    } else if (Interface *card = wirelessCard(m_device)) {
+        card->ssid = ssid.trimmed();
+        card->wirelessKey = key;
+        m_device->topology().notifyChanged();
+    }
+    return {};
+}
+
+void DeviceObject::setRange(qreal range)
+{
+    if (AccessPoint *ap = accessPoint(m_device))
+        ap->setRange(range);
+}
+
+void DeviceObject::setRadioEnabled(bool enabled)
+{
+    if (AccessPoint *ap = accessPoint(m_device))
+        ap->setRadioEnabled(enabled);
 }

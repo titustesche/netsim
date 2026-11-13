@@ -7,6 +7,8 @@ namespace sim {
 Pc::Pc(Topology &topology, int id, const DeviceModel &model) : Device(topology, id, model), m_ip(*this, kDefaultTtl)
 {
     createModelPorts(true, false);
+    if (!model.defaultModule.isEmpty())
+        setModuleUncabled(model.firstSlot, model.defaultModule); // the network card
     m_ip.originate = [this](Ipv4Packet packet) { return sendPacket(std::move(packet)); };
 }
 

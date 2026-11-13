@@ -66,7 +66,7 @@ int main(int argc, char *argv[])
         QTimer::singleShot(parser.value(delayOption).toInt(), &app, [root, path] {
             if (auto *window = qobject_cast<QQuickWindow *>(root))
                 window->grabWindow().save(path);
-            QCoreApplication::quit();
+            QCoreApplication::exit(0); // not quit(): unsaved changes would veto the close
         });
     }
 

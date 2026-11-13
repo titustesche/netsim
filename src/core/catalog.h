@@ -5,10 +5,10 @@
 
 namespace sim {
 
-enum class DeviceKind { Pc, Switch, Router, Hub, MultilayerSwitch };
-enum class PortMedia { Copper, Fiber, Serial };
+enum class DeviceKind { Pc, Switch, Router, Hub, MultilayerSwitch, AccessPoint };
+enum class PortMedia { Copper, Fiber, Serial, Wireless };
 
-QString portMediaName(PortMedia media); // "copper", "fibre", "serial"
+QString portMediaName(PortMedia media); // "copper", "fibre", "serial", "wireless"
 
 struct PortSpec {
     QString name; // module ports contain %1, replaced by the slot number
@@ -19,7 +19,7 @@ struct PortSpec {
 struct ModuleSpec {
     QString id;
     QString description;
-    QString slotType; // which slots accept it: "HWIC", "NIM"
+    QString slotType; // which slots accept it: "HWIC", "NIM", "HOSTNIC"
     std::vector<PortSpec> ports;
 };
 
@@ -35,6 +35,8 @@ struct DeviceModel {
     int slotCount = 0;      // number of module slots
     int firstSlot = 0;      // number of the first slot as it appears in port names
     QString slotType;
+    // Module fitted when the device is created (a computer's network card).
+    QString defaultModule;
 };
 
 const std::vector<DeviceModel> &deviceModels();
