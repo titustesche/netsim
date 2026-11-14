@@ -5,7 +5,9 @@
 #include "core/router.h"
 #include "core/switch.h"
 
+#include <QHash>
 #include <QJsonArray>
+#include <QMap>
 #include <algorithm>
 
 namespace sim {
@@ -239,6 +241,307 @@ QJsonObject toJson(const Topology &topology)
     return root;
 }
 
+// ---- migration of version 1 and 2 files ----
+
+namespace {
+
+struct MigratedDevice {
+    const DeviceModel *model = nullptr; // null: left alone, build() reports what is wrong
+    QString name;                       // as the warnings call it
+    QHash<QString, QString> rename;     // old port name -> new port name
+    QHash<QString, PortMedia> ports;    // every port the migrated device has
+};
+
+QString defaultModelId(const QString &kind)
+{
+    if (kind == "pc") return "PC-PT";
+    if (kind == "switch") return "2960-24TT";
+    if (kind == "router") return "Router-Generic"; // the only router there was
+    if (kind == "hub") return "Hub-PT";
+    if (kind == "l3switch") return "3560-24PS";
+    if (kind == "accesspoint") return "AccessPoint-PT";
+    return {};
+}
+
+// The module that replaces one of NetSim's former modules; a null string means none does.
+QString replacementModule(const QString &module, bool laptop)
+{
+    if (module == "NIC-FE")
+        return laptop ? "PT-LAPTOP-NM-1CFE" : "PT-HOST-NM-1CFE";
+    if (module == "NIC-WLAN")
+        return laptop ? "PT-LAPTOP-NM-1W" : "PT-HOST-NM-1W";
+    if (module == "HWIC-1FE")
+        return "HWIC-1GE-SFP";
+    if (module == "NIM-1GE-SFP")
+        return QString();
+    return module;
+}
+
+bool isEthernetPort(const PortSpec &port)
+{
+    return port.media == PortMedia::Copper
+        && (port.name.startsWith("FastEthernet") || port.name.startsWith("GigabitEthernet")
+            || port.name.startsWith("Ethernet"));
+}
+
+// Whether a saved port holds anything worth a warning when its port is gone.
+bool hasSettings(const QJsonObject &i)
+{
+    for (const char *key : {"address", "helper", "parent", "mode", "accessVlan", "nativeVlan", "allowedVlans"}) {
+        if (i.contains(key))
+            return true;
+    }
+    return !i["description"].toString().isEmpty() || i["clockRate"].toInteger(0) != 0
+        || !i["ssid"].toString().isEmpty() || !i["wirelessKey"].toString().isEmpty();
+}
+
+QString baseName(const QString &name) { return name.section('.', 0, 0); }
+
+QString renamed(const MigratedDevice &dev, const QString &name)
+{
+    const QString base = baseName(name);
+    return dev.rename.value(base, base) + name.mid(base.size());
+}
+
+// A port a Router-Generic or Hub-PT file used that only exists once a module is fitted.
+struct Candidate {
+    QString port;
+    int slot = -1; // slot index that needs `module`, or -1 when the port is there anyway
+    QString module;
+};
+
+// Copper Ethernet ports of a model in layout order: the ones it has by default, then the ones
+// a module in an empty slot would add.
+std::vector<Candidate> copperEthernetPorts(const DeviceModel &model)
+{
+    std::vector<Candidate> found;
+    for (const PortSpec &port : model.ports) {
+        if (isEthernetPort(port))
+            found.push_back({port.name, -1, {}});
+    }
+    for (int slot = 0; slot < model.slotCount(); ++slot) {
+        const QString &fitted = model.defaultModules[size_t(slot)];
+        const ModuleSpec *module = fitted.isEmpty() ? nullptr : findModule(fitted);
+        for (size_t n = 0; module && n < module->ports.size(); ++n) {
+            if (isEthernetPort(module->ports[n]))
+                found.push_back({module->ports[n].name.arg(model.moduleSlots[size_t(slot)].label), -1, {}});
+        }
+    }
+    for (int slot = 0; slot < model.slotCount(); ++slot) {
+        if (!model.defaultModules[size_t(slot)].isEmpty())
+            continue;
+        for (const ModuleSpec *module : modulesFor(model, slot)) {
+            if (!module->ports.empty() && isEthernetPort(module->ports[0])) {
+                found.push_back({module->ports[0].name.arg(model.moduleSlots[size_t(slot)].label), slot, module->id});
+                break;
+            }
+        }
+    }
+    return found;
+}
+
+} // namespace
+
+QJsonObject migrateToV3(const QJsonObject &old, QStringList *warnings)
+{
+    const int version = old["version"].toInt(-1);
+    if ((version != 1 && version != 2) || !old["devices"].isArray() || !old["links"].isArray())
+        return old;
+    const auto warn = [warnings](const QString &text) {
+        if (warnings)
+            warnings->append(text);
+    };
+
+    const QJsonArray oldLinks = old["links"].toArray();
+    const auto isCabled = [&](int device, const QString &port) {
+        for (const QJsonValue &value : oldLinks) {
+            for (const char *key : {"a", "b"}) {
+                const QJsonObject end = value[key].toObject();
+                if (end["device"].toInt(-1) == device && end["interface"].toString() == port)
+                    return true;
+            }
+        }
+        return false;
+    };
+
+    QHash<int, MigratedDevice> migrated;
+    QJsonArray devices;
+    for (const QJsonValue &value : old["devices"].toArray()) {
+        QJsonObject d = value.toObject();
+        const int id = d["id"].toInt(-1);
+        const QString oldId = d.contains("model") ? d["model"].toString() : defaultModelId(d["kind"].toString());
+        const QString newId = oldId.compare("Router-Generic", Qt::CaseInsensitive) == 0 ? "Router-PT" : oldId;
+        MigratedDevice dev;
+        dev.model = findModel(newId);
+        dev.name = d["hostname"].toString().isEmpty() ? QString("Device%1").arg(id) : d["hostname"].toString();
+        if (!dev.model || id <= 0) {
+            devices.append(d);
+            continue;
+        }
+        const DeviceModel &model = *dev.model;
+        d["model"] = model.id;
+
+        const auto usedPort = [&](const QString &port) {
+            if (isCabled(id, port))
+                return true;
+            for (const QJsonValue &i : d["interfaces"].toArray()) {
+                if (i["name"].toString() == port && hasSettings(i.toObject()))
+                    return true;
+            }
+            return false;
+        };
+
+        // Modules: slot numbers become slot indexes, former modules their replacements.
+        // (ISR4331 numbered its two NIM slots 1 and 2; its indexes 0 and 1 are SFP slots.)
+        const int slotShift = oldId.compare("ISR4331", Qt::CaseInsensitive) == 0 ? 1 : 0;
+        const bool laptop = model.id == "Laptop-PT";
+        QMap<int, QString> fitted; // slot index -> module ("" = emptied)
+        for (const QJsonValue &moduleValue : d["modules"].toArray()) {
+            const QJsonObject m = moduleValue.toObject();
+            const int number = m["slot"].toInt(-1);
+            const int index = number + slotShift;
+            const QString module = m["module"].toString();
+            const QString replacement = replacementModule(module, laptop);
+            const ModuleSpec *spec = findModule(replacement);
+            if (module.isEmpty() || (!replacement.isNull() && !spec)) {
+                fitted[index] = module; // an empty slot, or an id build() will refuse
+                continue;
+            }
+            if (replacement.isNull()) {
+                warn(QString("%1: module %2 in slot %3 removed, Packet Tracer has no such module")
+                         .arg(dev.name, module).arg(number));
+                continue;
+            }
+            if (index < 0 || index >= model.slotCount() || !moduleFits(model, index, *spec)) {
+                warn(QString("%1: module %2 in slot %3 removed, it does not fit %4")
+                         .arg(dev.name, module).arg(number).arg(model.displayName));
+                continue;
+            }
+            if (module == "HWIC-1FE") { // copper FastEthernet0/n/0 is now fibre GigabitEthernet0/n/0
+                dev.rename[QString("FastEthernet0/%1/0").arg(number)] =
+                    spec->ports[0].name.arg(model.moduleSlots[size_t(index)].label);
+            }
+            fitted[index] = replacement;
+        }
+
+        // Ports of the former generic router: its Gigabit ports become Router-PT's copper
+        // Ethernet ports in order; one that needs a module gets it when it was used.
+        if (oldId.compare("Router-Generic", Qt::CaseInsensitive) == 0) {
+            const std::vector<Candidate> targets = copperEthernetPorts(model);
+            for (size_t n = 0; n < targets.size() && n < 4; ++n) {
+                const QString oldPort = QString("GigabitEthernet0/%1").arg(n);
+                if (targets[n].slot >= 0 && !usedPort(oldPort))
+                    continue;
+                dev.rename[oldPort] = targets[n].port;
+                if (targets[n].slot >= 0)
+                    fitted[targets[n].slot] = targets[n].module;
+            }
+        }
+        // Hub-PT has six ports now: FastEthernet6 and up need a repeater module.
+        if (model.kind == DeviceKind::Hub) {
+            for (int slot = 0; slot < model.slotCount(); ++slot) {
+                const QString port = QString("FastEthernet%1").arg(model.moduleSlots[size_t(slot)].label);
+                if (!model.defaultModules[size_t(slot)].isEmpty() || fitted.contains(slot) || !usedPort(port))
+                    continue;
+                for (const ModuleSpec *module : modulesFor(model, slot)) {
+                    if (!module->ports.empty() && module->ports[0].name.arg(model.moduleSlots[size_t(slot)].label) == port)
+                        fitted[slot] = module->id;
+                }
+            }
+        }
+
+        QJsonArray modules;
+        for (auto it = fitted.begin(); it != fitted.end(); ++it)
+            modules.append(QJsonObject{{"slot", it.key()}, {"module", it.value()}});
+        if (modules.isEmpty())
+            d.remove("modules");
+        else
+            d["modules"] = modules;
+
+        // The ports the migrated device has.
+        for (const PortSpec &port : model.ports)
+            dev.ports[port.name] = port.media;
+        for (int slot = 0; slot < model.slotCount(); ++slot) {
+            const QString module = fitted.contains(slot) ? fitted[slot] : model.defaultModules[size_t(slot)];
+            const ModuleSpec *spec = module.isEmpty() ? nullptr : findModule(module);
+            for (size_t n = 0; spec && n < spec->ports.size(); ++n)
+                dev.ports[spec->ports[n].name.arg(model.moduleSlots[size_t(slot)].label)] = spec->ports[n].media;
+        }
+
+        // Saved ports: renamed, or dropped when the port is gone.
+        QJsonArray interfaces;
+        for (const QJsonValue &ifaceValue : d["interfaces"].toArray()) {
+            QJsonObject i = ifaceValue.toObject();
+            const QString oldName = i["name"].toString();
+            if (!i.contains("svi")) { // virtual VLAN interfaces are made from their description
+                const QString name = renamed(dev, oldName);
+                if (!dev.ports.contains(baseName(name))) {
+                    if (hasSettings(i))
+                        warn(QString("%1 %2: settings removed, the port does not exist on %3")
+                                 .arg(dev.name, oldName, model.displayName));
+                    continue;
+                }
+                i["name"] = name;
+                if (i.contains("parent"))
+                    i["parent"] = renamed(dev, i["parent"].toString());
+            }
+            interfaces.append(i);
+        }
+        d["interfaces"] = interfaces;
+        migrated.insert(id, dev);
+        devices.append(d);
+    }
+
+    // Cables: renamed, or dropped when a port is gone or is no longer the medium of the cable.
+    QJsonArray links;
+    for (const QJsonValue &value : oldLinks) {
+        QJsonObject link = value.toObject();
+        std::optional<PortMedia> media[2];
+        bool keep = true;
+        const char *keys[2] = {"a", "b"};
+        for (int n = 0; n < 2 && keep; ++n) {
+            QJsonObject end = link[keys[n]].toObject();
+            const auto found = migrated.constFind(end["device"].toInt(-1));
+            if (found == migrated.constEnd())
+                continue; // unknown device (build() reports it) or one that is not migrated
+            const QString oldPort = end["interface"].toString();
+            const QString port = renamed(*found, oldPort);
+            const auto portMedia = found->ports.constFind(port);
+            if (portMedia == found->ports.constEnd()) {
+                warn(QString("%1 %2: cable removed, the port does not exist on %3")
+                         .arg(found->name, oldPort, found->model->displayName));
+                keep = false;
+                break;
+            }
+            media[n] = *portMedia;
+            end["interface"] = port;
+            link[keys[n]] = end;
+        }
+        if (keep) {
+            const auto cable = link.contains("cable") ? cableTypeFromName(link["cable"].toString()) : std::nullopt;
+            for (int n = 0; n < 2 && keep; ++n) {
+                if (!media[n])
+                    continue;
+                const bool wrong = cable ? *media[n] != cableMedia(*cable) : (media[1 - n] && media[n] != media[1 - n]);
+                if (wrong) {
+                    const QJsonObject end = value[keys[n]].toObject();
+                    warn(QString("%1 %2: cable removed, the port is now %3")
+                             .arg(migrated[end["device"].toInt()].name, end["interface"].toString(), portMediaName(*media[n])));
+                    keep = false;
+                }
+            }
+        }
+        if (keep)
+            links.append(link);
+    }
+
+    QJsonObject result = old;
+    result["version"] = 3;
+    result["devices"] = devices;
+    result["links"] = links;
+    return result;
+}
+
 static Result build(const QJsonObject &json, Topology &t)
 {
     if (!json.contains("version") || !json["devices"].isArray() || !json["links"].isArray())
@@ -394,22 +697,26 @@ static Result build(const QJsonObject &json, Topology &t)
     return Result::success();
 }
 
-Result fromJson(const QJsonObject &json, Topology &target)
+Result fromJson(const QJsonObject &json, Topology &target, QStringList *warnings)
 {
+    QStringList lost;
+    const QJsonObject file = migrateToV3(json, &lost); // unchanged unless version 1 or 2
     {
         // Dry run: devices keep a reference to their topology, so a validated scratch
         // copy cannot simply be swapped in.
         Topology scratch;
-        const Result check = build(json, scratch);
+        const Result check = build(file, scratch);
         if (!check)
             return check;
     }
     const auto notify = std::move(target.onChanged);
     target.onChanged = nullptr; // one notification for the whole load
     target.clear();
-    const Result result = build(json, target);
+    const Result result = build(file, target);
     target.onChanged = notify;
     target.notifyChanged();
+    if (warnings && result)
+        warnings->append(lost);
     return result;
 }
 

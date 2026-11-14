@@ -408,7 +408,7 @@ private slots:
         t.setModule(*hub, 5, ""); // a slot emptied of its default module stays empty
 
         const QJsonObject saved = toJson(t);
-        QCOMPARE(saved["version"].toInt(), 2);
+        QCOMPARE(saved["version"].toInt(), 3);
         Topology loaded;
         const Result r = fromJson(saved, loaded);
         QVERIFY2(r.ok, qPrintable(r.error));
@@ -445,7 +445,7 @@ private slots:
         Topology t;
         const Result r = fromJson(QJsonDocument::fromJson(v1).object(), t);
         QVERIFY2(r.ok, qPrintable(r.error));
-        QCOMPARE(t.device(3)->model().id, QString("2911"));
+        QCOMPARE(t.device(3)->model().id, QString("Router-PT")); // kind-only routers were generic routers
         for (const auto &l : t.links())
             QVERIFY(l->compatible()); // cables were chosen automatically
         QCOMPARE(t.links()[2]->type, CableType::CopperCross);

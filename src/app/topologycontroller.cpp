@@ -403,7 +403,8 @@ QString TopologyController::load(const QUrl &url)
     dropAllObjects();
     clearAnnotations();
     m_loading = true;
-    const Result result = fromJson(doc.object(), m_topology);
+    QStringList migrationWarnings; // what an older file contained that no longer exists
+    const Result result = fromJson(doc.object(), m_topology, &migrationWarnings);
     for (const QJsonValue &value : doc.object()["annotations"].toArray()) {
         const QJsonObject note = value.toObject();
         if (AnnotationObject::isValid(note)) // a damaged note is skipped, not fatal
@@ -413,7 +414,7 @@ QString TopologyController::load(const QUrl &url)
     emit annotationsChanged();
     refresh();
     m_imported = false;
-    m_importWarnings.clear();
+    m_importWarnings = migrationWarnings;
     setFile(QFileInfo(path).fileName(), false);
     return result.error;
 }

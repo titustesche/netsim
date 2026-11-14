@@ -605,6 +605,25 @@ private slots:
         QCOMPARE(l.topo.fileName(), QString("lab.netsim.json"));
         QVERIFY(!l.topo.save(QUrl::fromLocalFile("/nonexistent-dir/x.json")).isEmpty());
     }
+    void olderFileReportsWhatItLost()
+    {
+        QTemporaryDir dir;
+        QFile old(dir.filePath("old.netsim.json"));
+        QVERIFY(old.open(QIODevice::WriteOnly));
+        old.write(R"({"version":2,"devices":[
+            {"id":1,"kind":"router","model":"ISR4331","hostname":"Edge","x":0,"y":0,
+             "modules":[{"slot":1,"module":"NIM-1GE-SFP"}],"interfaces":[],"routes":[]},
+            {"id":2,"kind":"router","model":"ISR4331","hostname":"Far","x":0,"y":0,"interfaces":[],"routes":[]}],
+          "links":[{"a":{"device":1,"interface":"GigabitEthernet0/1/0"},"b":{"device":2,"interface":"GigabitEthernet0/0"},"cable":"fiber"}]})");
+        old.close();
+        Lab l;
+        QCOMPARE(l.topo.load(QUrl::fromLocalFile(old.fileName())), QString());
+        QCOMPARE(l.topo.devices().size(), 2);
+        QCOMPARE(l.topo.links().size(), 0);
+        QVERIFY(!l.topo.imported());
+        QCOMPARE(l.topo.importWarnings().size(), 2);
+        QVERIFY(l.topo.importWarnings().contains("Edge GigabitEthernet0/1/0: cable removed, the port does not exist on ISR 4331"));
+    }
     void opensPacketTracerFiles()
     {
         QTemporaryDir dir;

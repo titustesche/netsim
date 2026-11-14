@@ -336,7 +336,7 @@ ApplicationWindow {
         // An imported Packet Tracer file is never overwritten: Save asks for a new name.
         currentFile = topology.imported ? "" : url
         Qt.callLater(canvas.fitToContent)
-        if (topology.imported)
+        if (topology.imported || topology.importWarnings.length > 0)
             importDialog.open()
     }
 
@@ -372,7 +372,7 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: Math.min(620, app.width - 80)
         modal: true
-        title: "Packet Tracer file imported"
+        title: topology.imported ? "Packet Tracer file imported" : "Network file updated"
         standardButtons: Dialog.Ok
         background: Rectangle { radius: Theme.radius + 2; color: Theme.surface; border.color: Theme.border; border.width: 1 }
         contentItem: Column {
@@ -382,8 +382,11 @@ ApplicationWindow {
                 wrapMode: Text.WordWrap
                 color: Theme.text
                 font.pixelSize: Theme.fontSize
-                text: topology.devices.length + " devices and " + topology.links.length + " cables were imported. "
-                      + "The original file is not changed; Save stores this network as a new file."
+                text: topology.imported
+                      ? topology.devices.length + " devices and " + topology.links.length + " cables were imported. "
+                        + "The original file is not changed; Save stores this network as a new file."
+                      : "This file was saved by an older version of NetSim, whose models are now Packet Tracer's. "
+                        + "Save writes it in the new format."
             }
             Text {
                 visible: topology.importWarnings.length > 0

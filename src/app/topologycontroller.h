@@ -24,7 +24,8 @@ class TopologyController : public QObject {
     Q_PROPERTY(QList<QObject *> annotations READ annotations NOTIFY annotationsChanged)
     Q_PROPERTY(QString fileName READ fileName NOTIFY fileChanged)
     Q_PROPERTY(bool dirty READ dirty NOTIFY fileChanged)
-    // Set by load(): what an imported Packet Tracer file contained that we cannot represent.
+    // Set by load(): what an imported Packet Tracer file, or an older network file, contained
+    // that we cannot represent.
     Q_PROPERTY(QStringList importWarnings READ importWarnings NOTIFY fileChanged)
     // True when the open network came from a Packet Tracer file (saving needs a new name).
     Q_PROPERTY(bool imported READ imported NOTIFY fileChanged)
