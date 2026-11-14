@@ -51,10 +51,9 @@ public:
 
     void receive(Interface &in, const EthernetFrame &frame) override;
     void linkStateChanged(Interface &iface) override;
+    bool slotMayBeEmpty(int slotIndex) const override { return slotIndex != 0; } // the network card
 
 protected:
-    bool modulePortAdminUp() const override { return true; }
-    bool slotMayBeEmpty() const override { return false; }
     void interfaceRemoved(Interface &iface) override
     {
         m_ip.interfaceDown(iface);

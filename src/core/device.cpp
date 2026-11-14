@@ -113,64 +113,70 @@ QString Interface::shortName() const
 }
 
 Device::Device(Topology &topology, int id, const DeviceModel &model)
-    : m_topology(topology), m_id(id), m_model(model), m_modules(size_t(model.slotCount)),
+    : m_topology(topology), m_id(id), m_model(model), m_modules(size_t(model.slotCount())),
       m_owner(topology.sim().newOwner())
 {
 }
 
 void Device::createModelPorts(bool adminUp, bool mdix, bool switchport)
 {
+    m_portsUp = adminUp;
     m_mdix = mdix;
+    m_switchport = switchport;
     for (const PortSpec &port : m_model.ports) {
         Interface &iface = addInterface(port.name, adminUp);
         iface.media = port.media;
         iface.mdix = mdix;
         iface.switchport = switchport;
     }
+    for (int index = 0; index < m_model.slotCount(); ++index) {
+        if (!m_model.defaultModules[size_t(index)].isEmpty())
+            setModuleUncabled(index, m_model.defaultModules[size_t(index)]);
+    }
 }
 
-QString Device::moduleInSlot(int slot) const
+QString Device::moduleInSlot(int slotIndex) const
 {
-    const int index = slot - m_model.firstSlot;
-    return index >= 0 && index < int(m_modules.size()) ? m_modules[size_t(index)] : QString();
+    return slotIndex >= 0 && slotIndex < int(m_modules.size()) ? m_modules[size_t(slotIndex)] : QString();
 }
 
-Result Device::setModuleUncabled(int slot, const QString &moduleId)
+Result Device::setModuleUncabled(int slotIndex, const QString &moduleId)
 {
-    const int index = slot - m_model.firstSlot;
-    if (index < 0 || index >= int(m_modules.size()))
-        return Result::fail(QString("%1 has no slot %2").arg(m_model.displayName).arg(slot));
+    if (slotIndex < 0 || slotIndex >= int(m_modules.size()))
+        return Result::fail(QString("%1 has no slot %2").arg(m_model.displayName).arg(slotIndex));
     const ModuleSpec *module = nullptr;
-    if (moduleId.isEmpty() && !slotMayBeEmpty())
+    if (moduleId.isEmpty() && !slotMayBeEmpty(slotIndex))
         return Result::fail("This slot cannot be left empty");
     if (!moduleId.isEmpty()) {
         module = findModule(moduleId);
-        if (!module || module->slotType != m_model.slotType)
-            return Result::fail(QString("Module %1 does not fit a %2").arg(moduleId, m_model.displayName));
+        if (!module || !moduleFits(m_model, slotIndex, *module))
+            return Result::fail(QString("Module %1 does not fit slot %2 of a %3")
+                                    .arg(moduleId, m_model.moduleSlots[size_t(slotIndex)].label, m_model.displayName));
     }
     for (auto it = m_interfaces.begin(); it != m_interfaces.end();) {
-        if ((*it)->slot == slot) { // includes the subinterfaces of the module's ports
+        if ((*it)->slot == slotIndex) { // includes the subinterfaces of the module's ports
             interfaceRemoved(**it);
             it = m_interfaces.erase(it);
         } else {
             ++it;
         }
     }
-    m_modules[size_t(index)] = module ? module->id : QString();
+    m_modules[size_t(slotIndex)] = module ? module->id : QString();
     if (module) {
-        // Keep ports ordered: built-in first, then modules by slot.
+        // Keep ports ordered: built-in first, then modules by slot (internal ports stay last).
         auto position = m_interfaces.begin();
-        while (position != m_interfaces.end() && (*position)->slot < slot)
+        while (position != m_interfaces.end() && !(*position)->internal && (*position)->slot < slotIndex)
             ++position;
         for (const PortSpec &port : module->ports) {
             auto iface = std::make_unique<Interface>();
-            iface->name = port.name.arg(slot);
-            iface->adminUp = modulePortAdminUp();
+            iface->name = port.name.arg(m_model.moduleSlots[size_t(slotIndex)].label);
+            iface->adminUp = m_portsUp;
             iface->mac = m_topology.allocateMac();
             iface->device = this;
             iface->media = port.media;
             iface->mdix = m_mdix;
-            iface->slot = slot;
+            iface->switchport = m_switchport;
+            iface->slot = slotIndex;
             position = m_interfaces.insert(position, std::move(iface)) + 1;
         }
     }

@@ -53,7 +53,6 @@ public:
     void vlanInterfaceReceive(Interface &iface, const EthernetFrame &frame) override;
 
 protected:
-    bool modulePortAdminUp() const override { return true; }
     void interfaceRemoved(Interface &iface) override;
     void sendFromVlanInterface(Interface &iface, const EthernetFrame &frame, TraceAction action) override;
 

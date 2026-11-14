@@ -46,7 +46,7 @@ public:
                                                                     std::optional<CableType> type,
                                                                     QString *error = nullptr) const;
     // Puts a module into a device's slot ("" removes it), unplugging cables on the old module.
-    Result setModule(Device &device, int slot, const QString &moduleId);
+    Result setModule(Device &device, int slotIndex, const QString &moduleId);
     Link *link(int id) const;
     const std::vector<std::unique_ptr<Link>> &links() const { return m_links; }
 

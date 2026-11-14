@@ -362,7 +362,7 @@ Flickable {
                     spacing: 8
                     Text {
                         visible: root.kind !== "pc"
-                        text: slotRow.info ? "Slot " + slotRow.info.slot : ""
+                        text: slotRow.info ? "Slot " + slotRow.info.label : ""
                         color: Theme.text; font.pixelSize: Theme.fontSize; Layout.preferredWidth: 48
                     }
                     ComboBox {

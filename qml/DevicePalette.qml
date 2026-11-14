@@ -17,6 +17,7 @@ Rectangle {
 
     // Model currently offered by each multi-model entry.
     property string switchModel: "2960-24TT"
+    property string l3SwitchModel: "3560-24PS"
     property string routerModel: "2911"
 
     function modelInfo(id) {
@@ -28,13 +29,19 @@ Rectangle {
         return null
     }
     function iconOf(id) { const info = modelInfo(id); return info ? info.icon : "pc" }
-    function modelsOf(ids) { return ids.map(id => modelInfo(id)).filter(m => m !== null) }
+    function familyModels(name) {
+        const families = topology.catalog
+        for (let f = 0; f < families.length; ++f)
+            if (families[f].family === name)
+                return families[f].models
+        return []
+    }
     // Short label that fits under the icon: "2960-24TT" -> "2960".
     function shortName(id) {
         const info = modelInfo(id)
         if (!info)
             return ""
-        return info.name.replace(/-24.*$/, "").replace("Generic router", "Generic").replace("ISR ", "")
+        return info.name.replace(/-24.*$/, "").replace("ISR ", "")
     }
 
     readonly property var cableLabels: ({ "auto": "Auto cable", "straight": "Straight", "cross": "Crossover", "fiber": "Fibre", "serial": "Serial" })
@@ -230,16 +237,22 @@ Rectangle {
                 id: switchEntry
                 model: root.switchModel; label: root.shortName(model)
                 hasMenu: true
-                onMenuRequested: root.openChooser(switchEntry, root.modelsOf(["2960-24TT", "2950-24", "Switch-PT"]), root.switchModel,
+                onMenuRequested: root.openChooser(switchEntry, root.familyModels("Switches"), root.switchModel,
                                                   id => { root.switchModel = id; root.app.startPlacing(id) })
             }
-            DeviceEntry { model: "3560-24PS"; label: "L3 switch" }
+            DeviceEntry {
+                id: l3SwitchEntry
+                model: root.l3SwitchModel; label: "L3 " + root.shortName(model)
+                hasMenu: true
+                onMenuRequested: root.openChooser(l3SwitchEntry, root.familyModels("Multilayer switches"), root.l3SwitchModel,
+                                                  id => { root.l3SwitchModel = id; root.app.startPlacing(id) })
+            }
             DeviceEntry { model: "AccessPoint-PT"; label: "Access pt" }
             DeviceEntry {
                 id: routerEntry
                 model: root.routerModel; label: root.shortName(model)
                 hasMenu: true
-                onMenuRequested: root.openChooser(routerEntry, root.modelsOf(["2911", "1941", "2811", "ISR4331", "PT8200", "Router-Generic"]), root.routerModel,
+                onMenuRequested: root.openChooser(routerEntry, root.familyModels("Routers"), root.routerModel,
                                                   id => { root.routerModel = id; root.app.startPlacing(id) })
             }
 

@@ -328,13 +328,15 @@ QVariantList DeviceObject::moduleSlots() const
     if (!m_device)
         return list;
     const DeviceModel &model = m_device->model();
-    QVariantList options;
-    for (const ModuleSpec *module : modulesFor(model))
-        options << QVariantMap{{"id", module->id}, {"description", module->description}};
-    for (int n = 0; n < model.slotCount; ++n) {
-        const int slot = model.firstSlot + n;
-        list << QVariantMap{{"slot", slot}, {"module", m_device->moduleInSlot(slot)}, {"options", options},
-                            {"required", m_device->kind() == DeviceKind::Pc}};
+    for (int slot = 0; slot < model.slotCount(); ++slot) {
+        QVariantList options;
+        for (const ModuleSpec *module : modulesFor(model, slot))
+            options << QVariantMap{{"id", module->id}, {"description", module->description}};
+        if (options.isEmpty())
+            continue; // nothing to choose (SFP slots, the access point's wired port)
+        list << QVariantMap{{"slot", slot}, {"label", model.moduleSlots[size_t(slot)].label},
+                            {"module", m_device->moduleInSlot(slot)}, {"options", options},
+                            {"required", !m_device->slotMayBeEmpty(slot)}};
     }
     return list;
 }

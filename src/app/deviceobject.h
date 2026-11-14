@@ -34,7 +34,7 @@ class DeviceObject : public QObject {
     Q_PROPERTY(bool radioEnabled READ radioEnabled NOTIFY changed)
     // Access point: number of associated computers. Computer: 1 when associated.
     Q_PROPERTY(int wirelessClients READ wirelessClients NOTIFY changed)
-    // Module slots: [{slot, module, options: [{id, description}]}]
+    // Module slots that offer modules: [{slot (index), label, module, options: [{id, description}], required}]
     Q_PROPERTY(QVariantList slots READ moduleSlots NOTIFY changed)
     Q_PROPERTY(QString hostname READ hostname NOTIFY changed)
     Q_PROPERTY(qreal x READ x NOTIFY positionChanged)

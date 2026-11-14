@@ -22,8 +22,10 @@ configure it through forms or an IOS-style console, and check it with `ping` and
   with a default gateway, DNS server and excluded ranges; a router interface can relay
   requests to a server on another network (`ip helper-address`). A computer that gets no
   answer gives itself a 169.254.x.x address and a hint says why.
-- **Modules:** routers take slot-in cards (HWIC-2T serial, HWIC-1GE-SFP fibre, HWIC-1FE;
-  NIM-2T and NIM-1GE-SFP for the 4331) from the Config tab.
+- **Modules:** devices and modules are Packet Tracer's, with Packet Tracer's port names.
+  Routers take the slot-in cards Packet Tracer offers them (e.g. HWIC-2T serial and
+  HWIC-1GE-SFP fibre on the 2911, NIM-2T on the 4331) from the Config tab; computers swap
+  their wired card for a wireless one.
 - **Cables:** copper straight-through and crossover, fibre and serial. The default
   **Auto** cable picks the right one. A wrong copper cable can be plugged in, but the
   link stays down and the hints badge says which cable is needed.

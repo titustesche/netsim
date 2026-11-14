@@ -149,17 +149,20 @@ QVariantList TopologyController::diagnostics() const
 
 QVariantList TopologyController::catalog() const
 {
-    const auto family = [](const QString &name, const QStringList &ids) {
+    const auto family = [](const QString &name, DeviceKind kind) {
         QVariantList models;
-        for (const QString &id : ids) {
-            const DeviceModel *m = findModel(id);
-            models << QVariantMap{{"id", m->id}, {"name", m->displayName}, {"description", m->description}, {"icon", m->icon}};
+        for (const DeviceModel &m : deviceModels()) {
+            if (m.kind == kind)
+                models << QVariantMap{{"id", m.id}, {"name", m.displayName}, {"description", m.description}, {"icon", m.icon}};
         }
         return QVariantMap{{"family", name}, {"models", models}};
     };
-    return {family("End devices", {"PC-PT", "Laptop-PT", "Server-PT"}),
-            family("Switches", {"2960-24TT", "2950-24", "Switch-PT", "3560-24PS", "Hub-PT", "AccessPoint-PT"}),
-            family("Routers", {"2911", "1941", "2811", "ISR4331", "PT8200", "Router-Generic"})};
+    return {family("End devices", DeviceKind::Pc),
+            family("Hubs", DeviceKind::Hub),
+            family("Switches", DeviceKind::Switch),
+            family("Multilayer switches", DeviceKind::MultilayerSwitch),
+            family("Access points", DeviceKind::AccessPoint),
+            family("Routers", DeviceKind::Router)};
 }
 
 QVariantList TopologyController::cableTypes() const
@@ -226,7 +229,7 @@ QString TopologyController::connectDevices(int a, int b, const QString &cable)
     if (!ports) {
         // Point at the fix when a module would provide the missing port.
         for (const Device *dev : {da, db}) {
-            if (error.startsWith(dev->hostname) && dev->model().slotCount > 0 && dev->kind() != DeviceKind::Pc)
+            if (error.startsWith(dev->hostname) && !dev->model().offeredModules.empty() && dev->kind() != DeviceKind::Pc)
                 error += " — add a module in its Config tab";
         }
         return error;

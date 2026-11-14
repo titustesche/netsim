@@ -1,6 +1,7 @@
 #include "testutil.h"
 
 #include "core/multilayerswitch.h"
+#include "core/ptcatalog.h"
 #include "core/serializer.h"
 
 #include <QJsonArray>
@@ -40,9 +41,116 @@ static QStringList portNames(Device *d)
     return names;
 }
 
+static QStringList offered(const char *model, int slotIndex)
+{
+    QStringList ids;
+    for (const ModuleSpec *module : modulesFor(*findModel(model), slotIndex))
+        ids << module->id;
+    ids.sort();
+    return ids;
+}
+
 class TestCatalog : public QObject {
     Q_OBJECT
 private slots:
+    void oneToOneWithPacketTracer()
+    {
+        QVERIFY(!findModel("Router-Generic"));
+        QVERIFY(!findModule("NIC-FE"));
+        QCOMPARE(findModel("1841")->kind, DeviceKind::Router);
+        QCOMPARE(defaultModel(DeviceKind::Router)->id, QString("2911"));
+        QCOMPARE(findModel("Laptop-PT")->kind, DeviceKind::Pc);
+        QCOMPARE(findModel("Server-PT")->ptType, QString("Server"));
+
+        // Every model and module is Packet Tracer's; two modules no file has shown yet are vouched for.
+        for (const DeviceModel &m : deviceModels()) {
+            const PtModelLayout *layout = findPtModel(m.id);
+            QVERIFY2(layout, qPrintable(m.id));
+            QCOMPARE(m.ptType, layout->ptType);
+            QCOMPARE(m.slotCount(), int(layout->moduleSlots.size()));
+        }
+        for (const ModuleSpec &module : moduleSpecs())
+            QVERIFY2(findPtModule(module.id) || QStringList({"HWIC-1GE-SFP", "NIM-2T"}).contains(module.id),
+                     qPrintable(module.id));
+        // Every model of a family NetSim simulates is offered when Packet Tracer's names and
+        // types for its ports are known (IE-2000: four port types no file shows).
+        const QStringList families{"Router", "Switch", "MultiLayerSwitch", "Pc", "Laptop", "Server", "Hub", "AccessPoint"};
+        for (const PtModelLayout &layout : ptModelLayouts()) {
+            bool typesKnown = true;
+            for (const PtPortLayout &port : layout.builtIn)
+                typesKnown = typesKnown && !port.ptType.isEmpty();
+            const bool expected = families.contains(layout.ptType)
+                && ((layout.namesComplete && typesKnown) || layout.id == "AccessPoint-PT");
+            QVERIFY2(bool(findModel(layout.id)) == expected, qPrintable(layout.id));
+        }
+
+        Topology t;
+        Device *pc = add(t, "PC-PT");
+        QCOMPARE(portNames(pc), QStringList({"Fa0"}));
+        QCOMPARE(pc->moduleInSlot(0), QString("PT-HOST-NM-1CFE"));
+        QCOMPARE(add(t, "Laptop-PT")->moduleInSlot(0), QString("PT-LAPTOP-NM-1CFE"));
+        Device *server = add(t, "Server-PT");
+        QCOMPARE(server->moduleInSlot(1), QString()); // its second card slot starts empty
+        QCOMPARE(portNames(add(t, "Hub-PT")), QStringList({"Fa0", "Fa1", "Fa2", "Fa3", "Fa4", "Fa5"}));
+        QCOMPARE(portNames(add(t, "Router-PT")), QStringList({"Fa0/0", "Fa1/0", "Se2/0", "Se3/0", "Fa4/0", "Fa5/0"}));
+
+        Device *r = add(t, "1841");
+        QVERIFY(t.setModule(*r, 1, "WIC-2T").ok); // slot index 1 is labelled 0/1
+        QVERIFY(r->interface("Serial0/1/0"));
+        QVERIFY(r->interface("Serial0/1/1"));
+        QCOMPARE(named(r, "Serial0/1/0").media, PortMedia::Serial);
+    }
+    void moduleOffers()
+    {
+        QCOMPARE(offered("2911", 0), QStringList({"HWIC-1GE-SFP", "HWIC-2T"}));
+        QCOMPARE(offered("1941", 1), QStringList({"HWIC-1GE-SFP", "HWIC-2T"}));
+        QCOMPARE(offered("1841", 0), QStringList({"HWIC-2T", "HWIC-4ESW", "WIC-1ENET", "WIC-1T", "WIC-2T"}));
+        QCOMPARE(offered("2811", 0), QStringList({"WIC-2T"})); // HWIC-AP-AG-B: a radio NetSim does not simulate
+        QCOMPARE(offered("2811", 4), QStringList({"NM-2E2W", "NM-4A/S"}));
+        QCOMPARE(offered("ISR4331", 0), QStringList()); // SFP slots are not offered
+        QCOMPARE(offered("ISR4331", 2), QStringList({"NIM-2T"}));
+        QCOMPARE(offered("PC-PT", 0), QStringList({"PT-HOST-NM-1CFE", "PT-HOST-NM-1W"}));
+        QCOMPARE(offered("Server-PT", 1), QStringList({"PT-HOST-NM-1CFE", "PT-HOST-NM-1CGE", "PT-HOST-NM-1W"}));
+        QCOMPARE(offered("Laptop-PT", 0), QStringList({"PT-LAPTOP-NM-1CFE", "PT-LAPTOP-NM-1W"}));
+        QCOMPARE(offered("AccessPoint-PT", 0), QStringList());
+        QCOMPARE(offered("PT8200", 2), QStringList());
+
+        const ModuleSpec *wic = findModule("WIC-2T");
+        QCOMPARE(wic->ptType, QString("eInterfaceCard"));
+        QCOMPARE(wic->ports[0].ptType, QString("eSmartSerial"));
+        QCOMPARE(findModule("HWIC-1GE-SFP")->ports[0].ptType, QString("eFiberGigabitEthernet"));
+        QCOMPARE(findModule("PT-HOST-NM-1W")->ports[0].name, QString("Wireless%1"));
+
+        Topology t;
+        Device *r = add(t, "2911");
+        QVERIFY(!t.setModule(*r, 0, "WIC-2T").ok); // fits the slot, but not seen in a 2911
+        QVERIFY(!t.setModule(*r, 0, "HWIC-AP-AG-B").ok);
+        QCOMPARE(t.setModule(*r, 4, "HWIC-2T").error, QString("2911 has no slot 4"));
+        Device *pc = add(t, "PC-PT");
+        QVERIFY(t.setModule(*pc, 0, "PT-HOST-NM-1W").ok);
+        QCOMPARE(portNames(pc), QStringList({"Wl0"}));
+        QCOMPARE(pc->interfaces().front()->media, PortMedia::Wireless);
+        Device *server = add(t, "Server-PT");
+        QVERIFY(t.setModule(*server, 1, "PT-HOST-NM-1CGE").ok);
+        QVERIFY(t.setModule(*server, 1, "").ok);
+        QVERIFY(!t.setModule(*server, 0, "").ok);
+    }
+    void accessPointRadioIsInternal()
+    {
+        Topology t;
+        auto *ap = static_cast<AccessPoint *>(add(t, "AccessPoint-PT"));
+        QCOMPARE(ap->moduleInSlot(0), QString("PT-REPEATER-NM-1CFE"));
+        QCOMPARE(ap->wiredPort().name, QString("FastEthernet0"));
+        QVERIFY(!ap->wiredPort().internal);
+        int radio = 0;
+        for (const auto &iface : ap->interfaces()) {
+            if (iface->media == PortMedia::Wireless) {
+                QVERIFY(iface->internal);
+                QCOMPARE(iface->name, QString("Wireless0/%1").arg(++radio));
+            }
+        }
+        QCOMPARE(radio, 16);
+    }
     void models()
     {
         Topology t;
@@ -61,13 +169,13 @@ private slots:
         Device *spt = add(t, "Switch-PT");
         QCOMPARE(named(spt, "FastEthernet3/1").media, PortMedia::Copper);
         QCOMPARE(named(spt, "FastEthernet4/1").media, PortMedia::Fiber);
-        QCOMPARE(add(t, "Hub-PT")->interfaces().size(), size_t(8));
+        QCOMPARE(add(t, "Hub-PT")->interfaces().size(), size_t(6));
         QVERIFY(!findModel("nope"));
         QCOMPARE(findModel("pc-pt")->id, QString("PC-PT"));
         for (const DeviceModel &m : deviceModels()) // every model can be instantiated
             QVERIFY2(t.addDevice(m) != nullptr, qPrintable(m.id));
-        // Legacy defaults stay stable: files without a model rely on them.
-        QCOMPARE(portNames(t.addDevice(DeviceKind::Router)).size(), 4);
+        // Files without a model get the default model of their kind.
+        QCOMPARE(t.addDevice(DeviceKind::Router)->model().id, QString("2911"));
     }
     void automaticCable_data()
     {
@@ -163,12 +271,13 @@ private slots:
         QVERIFY(!named(r1, "Serial0/1/0").adminUp);
         QCOMPARE(r1->moduleInSlot(1), QString("HWIC-2T"));
 
-        QCOMPARE(t.setModule(*r1, 4, "HWIC-2T").error, QString("Module HWIC-2T does not fit slot 4 of a 2911"));
-        QCOMPARE(t.setModule(*r2, 1, "HWIC-2T").error, QString("Module HWIC-2T does not fit slot 1 of a ISR 4331"));
+        QCOMPARE(t.setModule(*r1, 4, "HWIC-2T").error, QString("2911 has no slot 4"));
+        QCOMPARE(t.setModule(*r2, 2, "HWIC-2T").error, QString("Module HWIC-2T does not fit slot 0/1 of a ISR 4331"));
         QVERIFY(!t.setModule(*r1, 0, "NIM-2T").ok);
         QVERIFY(!t.setModule(*r1, 0, "bogus").ok);
         QVERIFY(!t.setModule(*add(t, "PC-PT"), 0, "HWIC-2T").ok);
-        QVERIFY(t.setModule(*r2, 1, "NIM-2T").ok); // 4331 slots are numbered from 1
+        QVERIFY(!t.setModule(*r2, 0, "NIM-2T").ok); // slot index 0 of a 4331 takes an SFP
+        QVERIFY(t.setModule(*r2, 2, "NIM-2T").ok);  // slot index 2 is labelled 0/1
         QCOMPARE(portNames(r2).last(), QString("Se0/1/1"));
 
         // Serial link between the two routers, addressed and pinged.
@@ -186,11 +295,11 @@ private slots:
         QVERIFY(a->ip().arpTable().empty());
 
         // Swapping the module unplugs its cable and forgets the addresses.
-        QVERIFY(t.setModule(*r1, 1, "HWIC-1FE").ok);
+        QVERIFY(t.setModule(*r1, 1, "HWIC-1GE-SFP").ok);
         QVERIFY(t.links().empty());
         QVERIFY(!sb.link);
         QVERIFY(!r1->interface("Serial0/1/0"));
-        QVERIFY(r1->interface("FastEthernet0/1/0"));
+        QVERIFY(r1->interface("GigabitEthernet0/1/0"));
         QCOMPARE(int(a->routingTable().size()), 0);
         QVERIFY(t.setModule(*r1, 1, "").ok); // empty the slot
         QCOMPARE(portNames(r1), QStringList({"Gi0/0", "Gi0/1", "Gi0/2", "Gi0/0/0"}));
@@ -291,6 +400,7 @@ private slots:
         mls->setSwitchport(port(mls, 5), false);
         mls->setInterfaceAddress(port(mls, 5), ip("172.16.0.1"), 24);
         mls->setIpRouting(true);
+        t.setModule(*hub, 5, ""); // a slot emptied of its default module stays empty
 
         const QJsonObject saved = toJson(t);
         QCOMPARE(saved["version"].toInt(), 2);
@@ -310,6 +420,9 @@ private slots:
         QVERIFY(port(lm, 4).switchport);
         QVERIFY(!port(lm, 0).link->compatible()); // the wrong cable is preserved
         QCOMPARE(loaded.device(laptop->id())->model().id, QString("Laptop-PT"));
+        QCOMPARE(loaded.device(laptop->id())->moduleInSlot(0), QString("PT-LAPTOP-NM-1CFE"));
+        QCOMPARE(loaded.device(hub->id())->interfaces().size(), size_t(5));
+        QVERIFY(!loaded.device(hub->id())->interface("FastEthernet5"));
     }
     void oldFilesStillLoad()
     {
@@ -319,15 +432,15 @@ private slots:
              "interfaces":[{"name":"FastEthernet0","adminUp":true,"address":"10.0.0.5","prefix":24}]},
             {"id":2,"kind":"switch","hostname":"S","x":0,"y":0,"interfaces":[]},
             {"id":3,"kind":"router","hostname":"R","x":0,"y":0,
-             "interfaces":[{"name":"GigabitEthernet0/3","adminUp":true,"address":"10.0.0.1","prefix":24}],"routes":[]},
+             "interfaces":[{"name":"GigabitEthernet0/2","adminUp":true,"address":"10.0.0.1","prefix":24}],"routes":[]},
             {"id":4,"kind":"switch","hostname":"S2","x":0,"y":0,"interfaces":[]}],
           "links":[{"a":{"device":1,"interface":"FastEthernet0"},"b":{"device":2,"interface":"FastEthernet0/1"}},
-                   {"a":{"device":2,"interface":"GigabitEthernet0/1"},"b":{"device":3,"interface":"GigabitEthernet0/3"}},
+                   {"a":{"device":2,"interface":"GigabitEthernet0/1"},"b":{"device":3,"interface":"GigabitEthernet0/2"}},
                    {"a":{"device":2,"interface":"FastEthernet0/2"},"b":{"device":4,"interface":"FastEthernet0/2"}}]})";
         Topology t;
         const Result r = fromJson(QJsonDocument::fromJson(v1).object(), t);
         QVERIFY2(r.ok, qPrintable(r.error));
-        QCOMPARE(t.device(3)->model().id, QString("Router-Generic"));
+        QCOMPARE(t.device(3)->model().id, QString("2911"));
         for (const auto &l : t.links())
             QVERIFY(l->compatible()); // cables were chosen automatically
         QCOMPARE(t.links()[2]->type, CableType::CopperCross);

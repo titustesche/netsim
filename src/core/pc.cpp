@@ -6,9 +6,7 @@ namespace sim {
 
 Pc::Pc(Topology &topology, int id, const DeviceModel &model) : Device(topology, id, model), m_ip(*this, kDefaultTtl)
 {
-    createModelPorts(true, false);
-    if (!model.defaultModule.isEmpty())
-        setModuleUncabled(model.firstSlot, model.defaultModule); // the network card
+    createModelPorts(true, false); // fits the network card
     m_dhcp = std::make_unique<DhcpClient>(*this);
     if (model.icon == "server") {
         m_dhcpServer = std::make_unique<DhcpServer>(*this, m_ip);

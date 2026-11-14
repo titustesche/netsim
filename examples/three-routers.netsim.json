@@ -168,10 +168,6 @@
         {
           "name": "GigabitEthernet0/2",
           "adminUp": false
-        },
-        {
-          "name": "GigabitEthernet0/3",
-          "adminUp": false
         }
       ],
       "routes": [
@@ -209,10 +205,6 @@
         {
           "name": "GigabitEthernet0/2",
           "adminUp": false
-        },
-        {
-          "name": "GigabitEthernet0/3",
-          "adminUp": false
         }
       ],
       "routes": [
@@ -249,10 +241,6 @@
         },
         {
           "name": "GigabitEthernet0/2",
-          "adminUp": false
-        },
-        {
-          "name": "GigabitEthernet0/3",
           "adminUp": false
         }
       ],

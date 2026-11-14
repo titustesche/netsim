@@ -110,8 +110,9 @@ private slots:
     void catalogAndCables()
     {
         TopologyController topo;
-        QCOMPARE(topo.catalog().size(), 3);
-        QCOMPARE(topo.catalog()[2].toMap()["models"].toList()[0].toMap()["id"].toString(), QString("2911"));
+        QCOMPARE(topo.catalog().size(), 6);
+        QCOMPARE(topo.catalog()[5].toMap()["family"].toString(), QString("Routers"));
+        QCOMPARE(topo.catalog()[5].toMap()["models"].toList()[0].toMap()["id"].toString(), QString("2911"));
         QCOMPARE(topo.cableTypes().size(), 5);
         QCOMPARE(topo.cableTypes()[0].toMap()["id"].toString(), QString("auto"));
 
@@ -148,7 +149,8 @@ private slots:
         QCOMPARE(topo.connectDevices(r1, r2, "serial"),
                  QString("Router1 has no free serial port — add a module in its Config tab"));
         QCOMPARE(dev(topo, r1)->moduleSlots().size(), 4);
-        QCOMPARE(dev(topo, r1)->moduleSlots()[0].toMap()["options"].toList().size(), 3);
+        QCOMPARE(dev(topo, r1)->moduleSlots()[0].toMap()["options"].toList().size(), 2);
+        QCOMPARE(dev(topo, r1)->moduleSlots()[1].toMap()["label"].toString(), QString("0/1"));
         QCOMPARE(dev(topo, r1)->setModule(0, "HWIC-2T"), QString());
         QCOMPARE(dev(topo, r2)->setModule(1, "HWIC-2T"), QString());
         QVERIFY(!dev(topo, r2)->setModule(1, "NIM-2T").isEmpty());
@@ -258,7 +260,7 @@ private slots:
         QVERIFY(!l->wireless()); // wired card by default
         QVERIFY(l->moduleSlots()[0].toMap()["required"].toBool());
         QVERIFY(!l->setModule(0, "").isEmpty());
-        QCOMPARE(l->setModule(0, "NIC-WLAN"), QString());
+        QCOMPARE(l->setModule(0, "PT-LAPTOP-NM-1W"), QString());
         QVERIFY(l->wireless());
         QCOMPARE(l->wirelessClients(), 0);
 

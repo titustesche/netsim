@@ -46,7 +46,7 @@ private slots:
     {
         Topology t;
         Router *r = addRouter(t);
-        QCOMPARE(r->interfaces().size(), size_t(4));
+        QCOMPARE(r->interfaces().size(), size_t(3));
         QCOMPARE(port(r, 0).name, QString("GigabitEthernet0/0"));
         QVERIFY(!port(r, 0).adminUp);
         QVERIFY(r->routingTable().empty());

@@ -59,13 +59,13 @@ struct Importer {
         if (Interface *iface = dev.interface(name))
             return iface;
         const DeviceModel &model = dev.model();
-        for (int n = 0; n < model.slotCount; ++n) {
-            const int slot = model.firstSlot + n;
+        for (int slot = 0; slot < model.slotCount(); ++slot) {
             if (!dev.moduleInSlot(slot).isEmpty())
                 continue;
-            for (const ModuleSpec *module : modulesFor(model)) {
+            const QString label = model.moduleSlots[size_t(slot)].label;
+            for (const ModuleSpec *module : modulesFor(model, slot)) {
                 for (const PortSpec &spec : module->ports) {
-                    if (spec.name.arg(slot).compare(name, Qt::CaseInsensitive) == 0 && t.setModule(dev, slot, module->id))
+                    if (spec.name.arg(label).compare(name, Qt::CaseInsensitive) == 0 && t.setModule(dev, slot, module->id))
                         return dev.interface(name);
                 }
             }

@@ -103,10 +103,10 @@ QJsonObject toJson(const Topology &topology)
         d["id"] = dev->id();
         d["kind"] = kindName(dev->kind());
         d["model"] = dev->model().id;
+        // Slot index -> module; a slot emptied of its default module is written as "".
         QJsonArray modules;
-        for (int n = 0; n < dev->model().slotCount; ++n) {
-            const int slot = dev->model().firstSlot + n;
-            if (!dev->moduleInSlot(slot).isEmpty())
+        for (int slot = 0; slot < dev->model().slotCount(); ++slot) {
+            if (!dev->moduleInSlot(slot).isEmpty() || !dev->model().defaultModules[size_t(slot)].isEmpty())
                 modules.append(QJsonObject{{"slot", slot}, {"module", dev->moduleInSlot(slot)}});
         }
         if (!modules.isEmpty())
@@ -136,8 +136,8 @@ QJsonObject toJson(const Topology &topology)
         d["y"] = dev->y;
         QJsonArray interfaces;
         for (const auto &iface : dev->interfaces()) {
-            if (dev->kind() == DeviceKind::AccessPoint && iface->media == PortMedia::Wireless)
-                continue; // radio ports carry no configuration of their own
+            if (iface->internal)
+                continue; // an access point's radio ports carry no configuration of their own
             QJsonObject i;
             i["name"] = iface->name;
             i["adminUp"] = iface->adminUp;

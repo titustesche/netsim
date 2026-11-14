@@ -28,7 +28,7 @@ static int pings(Topology &t, Device *from, const char *target)
 static Pc *wirelessLaptop(Topology &t, double x, double y, const char *address, const QString &ssid, const QString &key = {})
 {
     Pc *laptop = static_cast<Pc *>(t.addDevice(*findModel("Laptop-PT"), x, y));
-    Q_ASSERT(t.setModule(*laptop, 0, "NIC-WLAN").ok);
+    Q_ASSERT(t.setModule(*laptop, 0, "PT-LAPTOP-NM-1W").ok);
     laptop->setAddress(ip(address), 24);
     laptop->nic().ssid = ssid;
     laptop->nic().wirelessKey = key;
@@ -50,8 +50,8 @@ private slots:
         QCOMPARE(pc->interfaces().size(), size_t(1));
         QCOMPARE(pc->nic().name, QString("FastEthernet0"));
         QVERIFY(pc->nic().adminUp);
-        QCOMPARE(pc->moduleInSlot(0), QString("NIC-FE"));
-        QVERIFY(t.setModule(*pc, 0, "NIC-WLAN").ok);
+        QCOMPARE(pc->moduleInSlot(0), QString("PT-HOST-NM-1CFE"));
+        QVERIFY(t.setModule(*pc, 0, "PT-HOST-NM-1W").ok);
         QCOMPARE(pc->nic().name, QString("Wireless0"));
         QCOMPARE(pc->nic().media, PortMedia::Wireless);
         QVERIFY(pc->nic().adminUp);
@@ -59,7 +59,7 @@ private slots:
         QCOMPARE(t.setModule(*pc, 0, "").error, QString("This slot cannot be left empty"));
         QCOMPARE(pc->interfaces().size(), size_t(1));
         QVERIFY(!t.setModule(*pc, 0, "HWIC-2T").ok);
-        QVERIFY(t.setModule(*pc, 0, "NIC-FE").ok);
+        QVERIFY(t.setModule(*pc, 0, "PT-HOST-NM-1CFE").ok);
         QCOMPARE(pc->nic().media, PortMedia::Copper);
     }
     void associatesBySsidKeyAndRange()
@@ -170,14 +170,14 @@ private slots:
         QCOMPARE(ap->clientCount(), 1);
         int notifications = 0;
         t.onChanged = [&] { ++notifications; };
-        QVERIFY(t.setModule(*laptop, 0, "NIC-FE").ok);
+        QVERIFY(t.setModule(*laptop, 0, "PT-LAPTOP-NM-1CFE").ok);
         QCOMPARE(notifications, 1);
         QCOMPARE(ap->clientCount(), 0);
         QVERIFY(t.links().empty());
         QCOMPARE(laptop->nic().media, PortMedia::Copper);
         QVERIFY(t.sim().runUntilIdle());
         // Back to wireless: a fresh card has no SSID yet.
-        QVERIFY(t.setModule(*laptop, 0, "NIC-WLAN").ok);
+        QVERIFY(t.setModule(*laptop, 0, "PT-LAPTOP-NM-1W").ok);
         QCOMPARE(ap->clientCount(), 0);
         laptop->nic().ssid = "Default";
         t.notifyChanged();

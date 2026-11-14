@@ -77,8 +77,12 @@ public:
     bool dot1qNative = false;
     int svi = 0;
     bool isVirtual() const { return parent != nullptr || svi > 0; }
-    // Module slot this port belongs to, or -1 for a built-in port.
+    // Module slot this port belongs to (index into the model's moduleSlots), or -1 for a
+    // built-in port.
     int slot = -1;
+    // A port NetSim adds for its own simulation (an access point's association ports): not
+    // one of the model's ports, never written to a file.
+    bool internal = false;
     quint32 clockRate = 0; // serial ports; informational
     // DHCP relay ("ip helper-address"): broadcasts from clients on this interface are
     // passed on to this server.
@@ -130,12 +134,14 @@ public:
     // Operational state of a VLAN interface (decided by the switch that owns it).
     virtual bool vlanInterfaceUp(const Interface &) const { return false; }
 
-    // Slot-in modules: slot number -> module id. Changing a module removes the old
-    // module's ports (the topology unplugs their cables first).
+    // Slot-in modules: slot index (into the model's moduleSlots) -> module id. Changing a
+    // module removes the old module's ports (the topology unplugs their cables first).
     const std::vector<QString> &modules() const { return m_modules; }
-    QString moduleInSlot(int slot) const;
-    // Replaces the module in `slot` ("" empties it). Ports must already be uncabled.
-    Result setModuleUncabled(int slot, const QString &moduleId);
+    QString moduleInSlot(int slotIndex) const;
+    // Replaces the module in a slot ("" empties it). Ports must already be uncabled.
+    Result setModuleUncabled(int slotIndex, const QString &moduleId);
+    // Whether a module slot may be left empty (a computer always needs its network card).
+    virtual bool slotMayBeEmpty(int) const { return true; }
 
     // Puts a frame on the cable attached to `out`. Records a trace entry; a frame sent on
     // an interface that is not up is dropped with reason "interface down".
@@ -156,12 +162,9 @@ protected:
     void removeInterface(Interface &iface);
     // Sends a frame from a VLAN interface. Devices without VLAN interfaces never get here.
     virtual void sendFromVlanInterface(Interface &, const EthernetFrame &, TraceAction) {}
-    // Creates the model's built-in ports. Called by subclass constructors.
+    // Creates the model's built-in ports and fits its default modules. Called by subclass
+    // constructors; ports a module adds later get the same settings.
     void createModelPorts(bool adminUp, bool mdix, bool switchport = false);
-    // Defaults for ports added later by a module.
-    virtual bool modulePortAdminUp() const { return false; }
-    // Whether a module slot may be left empty (a computer always needs a network card).
-    virtual bool slotMayBeEmpty() const { return true; }
     // A port is about to be destroyed: drop every reference to it.
     virtual void interfaceRemoved(Interface &) {}
 
@@ -169,8 +172,10 @@ private:
     Topology &m_topology;
     int m_id;
     const DeviceModel &m_model;
-    std::vector<QString> m_modules; // index = slot - model.firstSlot
+    std::vector<QString> m_modules; // per slot index
+    bool m_portsUp = false;
     bool m_mdix = false;
+    bool m_switchport = false;
     Simulator::OwnerId m_owner;
     std::vector<std::unique_ptr<Interface>> m_interfaces;
 };

@@ -21,6 +21,12 @@ void Hub::receive(Interface &in, const EthernetFrame &frame)
 AccessPoint::AccessPoint(Topology &topology, int id, const DeviceModel &model) : Device(topology, id, model), m_bridge(*this)
 {
     createModelPorts(true, false); // the wired uplink is cabled like a computer
+    // The radio: one internal port per associated computer.
+    for (int n = 1; n <= kRadioPorts; ++n) {
+        Interface &radio = addInterface(QString("Wireless0/%1").arg(n), true);
+        radio.media = PortMedia::Wireless;
+        radio.internal = true;
+    }
 }
 
 void AccessPoint::setWireless(const QString &newSsid, const QString &key)

@@ -266,20 +266,24 @@ std::optional<std::pair<Interface *, Interface *>> Topology::freePortPair(const 
     return std::nullopt;
 }
 
-Result Topology::setModule(Device &device, int slot, const QString &moduleId)
+Result Topology::setModule(Device &device, int slotIndex, const QString &moduleId)
 {
-    if (device.moduleInSlot(slot) == moduleId && !moduleId.isEmpty())
+    const DeviceModel &model = device.model();
+    if (slotIndex < 0 || slotIndex >= model.slotCount())
+        return Result::fail(QString("%1 has no slot %2").arg(model.displayName).arg(slotIndex));
+    if (device.moduleInSlot(slotIndex) == moduleId)
         return Result::success();
+    if (moduleId.isEmpty() && !device.slotMayBeEmpty(slotIndex))
+        return Result::fail("This slot cannot be left empty");
     if (!moduleId.isEmpty()) {
         const ModuleSpec *module = findModule(moduleId);
-        if (!module || module->slotType != device.model().slotType || device.model().slotCount == 0
-            || slot < device.model().firstSlot || slot >= device.model().firstSlot + device.model().slotCount)
+        if (!module || !moduleFits(model, slotIndex, *module))
             return Result::fail(QString("Module %1 does not fit slot %2 of a %3")
-                                    .arg(moduleId).arg(slot).arg(device.model().displayName));
+                                    .arg(moduleId, model.moduleSlots[size_t(slotIndex)].label, model.displayName));
     }
     std::vector<int> linkIds;
     for (const auto &iface : device.interfaces()) {
-        if (iface->slot == slot && iface->link)
+        if (iface->slot == slotIndex && iface->link)
             linkIds.push_back(iface->link->id);
     }
     // One notification, after the ports exist again. Until then nothing may re-associate
@@ -288,7 +292,7 @@ Result Topology::setModule(Device &device, int slot, const QString &moduleId)
     m_notifying = true;
     for (int linkId : linkIds)
         removeLink(linkId);
-    const Result result = device.setModuleUncabled(slot, moduleId);
+    const Result result = device.setModuleUncabled(slotIndex, moduleId);
     m_notifying = outer;
     notifyChanged();
     return result;

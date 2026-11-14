@@ -39,12 +39,16 @@ public:
     void setWireless(const QString &ssid, const QString &key);
     void setRange(double range);
     void setRadioEnabled(bool enabled);
+    static constexpr int kRadioPorts = 16;
+
+    // Its slot is never empty and module ports go before the internal radio ports.
     Interface &wiredPort() const { return *interfaces().front(); }
     Interface *freeRadioPort() const;
     int clientCount() const;
 
     std::vector<Bridge::Entry> macTable() const { return m_bridge.table(); }
     void receive(Interface &in, const EthernetFrame &frame) override { m_bridge.receive(in, frame); }
+    bool slotMayBeEmpty(int) const override { return false; } // its wired port
     void linkStateChanged(Interface &iface) override;
 
 private:
