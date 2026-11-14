@@ -56,7 +56,7 @@ static QByteArray documentXml(const QStringList &devices, const QStringList &lin
 static Device *named(Topology &t, const QString &hostname)
 {
     for (const auto &d : t.devices()) {
-        if (d->hostname == hostname)
+        if (d->name == hostname)
             return d.get();
     }
     return nullptr;
@@ -217,6 +217,26 @@ private slots:
         // The imported network works: ping across both routers.
         QCOMPARE(pings(t, pc0, "192.168.0.100"), 4);
     }
+    void displayNamesAreKeptVerbatim()
+    {
+        const QStringList config = {"hostname Router", "interface GigabitEthernet0/0", " ip address 10.0.0.1 255.255.255.0", "end"};
+        const QByteArray xml = documentXml(
+            {deviceXml("Router", "2911", "ISP ROUTER", "r1", 0, 0, configXml(config)),
+             deviceXml("Router", "2911", "B\u00fcro &amp; Lager", "r2", 0, 0, configXml(config)),
+             hostXml("Pc", "PC-PT", "PC", "p1", "", "", ""),
+             hostXml("Pc", "PC-PT", "PC", "p2", "", "", "")},
+            {}, "");
+        Topology t;
+        const PktImport result = importPacketTracerXml(xml, t);
+        QVERIFY2(result.result.ok, qPrintable(result.result.error));
+        QStringList names, hostnames;
+        for (const auto &d : t.devices()) {
+            names << d->name;
+            hostnames << d->hostname;
+        }
+        QCOMPARE(names, (QStringList{"ISP ROUTER", QString::fromUtf8("B\u00fcro & Lager"), "PC", "PC"}));
+        QCOMPARE(hostnames, (QStringList{"Router", "Router", "PC", "PC"}));
+    }
     void unsupportedContentIsReported()
     {
         const QStringList routerConfig = {
@@ -252,15 +272,19 @@ private slots:
         QVERIFY2(result.result.ok, qPrintable(result.result.error));
         const QString all = result.warnings.join("\n");
 
-        // Names are made into valid, unique hostnames.
-        QVERIFY(named(t, "Edge-Router"));
-        QVERIFY(named(t, "Switch9th-floor"));
-        QVERIFY(named(t, "Switch9th-floor-2"));
+        // Names are kept as they are, duplicates included; the hostname comes from the config.
+        QVERIFY(named(t, "Edge Router"));
+        QCOMPARE(named(t, "Edge Router")->hostname, QString("R"));
+        QVERIFY(named(t, "9th floor"));
+        int ninth = 0;
+        for (const auto &d : t.devices())
+            ninth += d->name == "9th floor";
+        QCOMPARE(ninth, 2);
         QVERIFY(!named(t, "Internet"));
         QVERIFY2(all.contains("Internet was skipped: device type \"Cloud\" is not supported yet"), qPrintable(all));
         QVERIFY(all.contains("Mystery is a ISR9999, which is not in the catalog; imported as"));
 
-        Router *r = static_cast<Router *>(named(t, "Edge-Router"));
+        Router *r = static_cast<Router *>(named(t, "Edge Router"));
         QCOMPARE(r->interface("GigabitEthernet0/0")->address, ip("10.0.0.1"));
         // The serial module was fitted because the configuration uses its port.
         QCOMPARE(r->moduleInSlot(1), QString("HWIC-2T"));
@@ -269,16 +293,16 @@ private slots:
         QCOMPARE(int(r->staticRoutes().size()), 1); // the next-hop route; the interface route is reported
         QCOMPARE(r->staticRoutes()[0].network.toString(), QString("172.16.0.0/16"));
 
-        for (const char *expected : {"Edge-Router uses NAT, which is not supported yet and was ignored",
-                                     "Edge-Router uses dynamic routing",
-                                     "Edge-Router uses access lists",
-                                     "Edge-Router GigabitEthernet0/1 gets its address by DHCP",
-                                     "Edge-Router: interface TenGigabitEthernet9/9 does not exist on a 2911",
+        for (const char *expected : {"Edge Router uses NAT, which is not supported yet and was ignored",
+                                     "Edge Router uses dynamic routing",
+                                     "Edge Router uses access lists",
+                                     "Edge Router GigabitEthernet0/1 gets its address by DHCP",
+                                     "Edge Router: interface TenGigabitEthernet9/9 does not exist on a 2911",
                                      "route \"ip route 0.0.0.0 0.0.0.0 Serial0/1/0\" could not be imported",
-                                     "Edge-Router: DHCP pool BROKEN: \"network 10.0.0.0 255.255.255.128\" could not be applied",
+                                     "Edge Router: DHCP pool BROKEN: \"network 10.0.0.0 255.255.255.128\" could not be applied",
                                      "Lap: address 10.0.0.300 255.255.255.0 could not be applied",
                                      "Lap: gateway nonsense could not be applied",
-                                     "The console cable between PC0 RS 232 and Edge-Router Console was not imported",
+                                     "The console cable between PC0 RS 232 and Edge Router Console was not imported",
                                      "FastEthernet0/99",
                                      "3 drawing(s) on the workspace were not imported"})
             QVERIFY2(all.contains(expected), qPrintable(QString("missing: %1\n---\n%2").arg(expected, all)));
@@ -300,7 +324,7 @@ private slots:
         QVERIFY(sub);
         QCOMPARE(sub->dot1q, 10);
         QCOMPARE(sub->address, ip("10.0.10.1"));
-        auto *floor = static_cast<Switch *>(named(t, "Switch9th-floor"));
+        auto *floor = static_cast<Switch *>(named(t, "9th floor"));
         QCOMPARE(floor->interface("FastEthernet0/1")->accessVlan, 10);
         QCOMPARE(floor->interface("FastEthernet0/2")->accessVlan, 1);
         QCOMPARE(floor->vlanInterfaceFor(1)->address, ip("10.0.0.2"));
@@ -403,7 +427,7 @@ private slots:
                     ports << QString("%1 %2%3%4").arg(i->shortName(), i->hasAddress ? i->address.toString() + "/" + QString::number(i->prefix) : "-",
                                                       i->link ? " " + cableTypeName(i->link->type) : "", i->isUp() ? " up" : " DOWN");
             }
-            qInfo().noquote() << " " << d->hostname << d->model().id << QString("(%1,%2)").arg(d->x).arg(d->y) << ports.join(" | ");
+            qInfo().noquote() << " " << d->name << d->model().id << QString("(%1,%2)").arg(d->x).arg(d->y) << ports.join(" | ");
         }
         for (const QString &w : result.warnings)
             qInfo().noquote() << "  warning:" << w;

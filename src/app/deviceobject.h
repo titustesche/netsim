@@ -36,7 +36,7 @@ class DeviceObject : public QObject {
     Q_PROPERTY(int wirelessClients READ wirelessClients NOTIFY changed)
     // Module slots that offer modules: [{slot (index), label, module, options: [{id, description}], required}]
     Q_PROPERTY(QVariantList slots READ moduleSlots NOTIFY changed)
-    Q_PROPERTY(QString hostname READ hostname NOTIFY changed)
+    Q_PROPERTY(QString name READ name NOTIFY changed)
     Q_PROPERTY(qreal x READ x NOTIFY positionChanged)
     Q_PROPERTY(qreal y READ y NOTIFY positionChanged)
     Q_PROPERTY(QVariantList interfaces READ interfaces NOTIFY changed)
@@ -77,7 +77,7 @@ public:
     bool radioEnabled() const;
     int wirelessClients() const;
     QVariantList moduleSlots() const;
-    QString hostname() const;
+    QString name() const;
     qreal x() const;
     qreal y() const;
     QVariantList interfaces() const;
@@ -95,7 +95,8 @@ public:
     QObject *terminal() const;
 
     Q_INVOKABLE void setPosition(qreal x, qreal y);
-    Q_INVOKABLE QString setHostname(const QString &name);
+    // Rejects only empty or over-long text; the IOS hostname is set from the console.
+    Q_INVOKABLE QString setName(const QString &name);
     // Empty `ip` clears the address. `mask` accepts "/24", "24" or "255.255.255.0".
     Q_INVOKABLE QString setAddress(const QString &interfaceName, const QString &ip, const QString &mask);
     Q_INVOKABLE void setAdminUp(const QString &interfaceName, bool up);

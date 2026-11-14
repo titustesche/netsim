@@ -122,8 +122,9 @@ Device *Topology::addDevice(const DeviceModel &model, double x, double y)
     for (int n = 1;; ++n) {
         const QString candidate = model.hostnamePrefix + QString::number(n);
         const bool taken = std::any_of(m_devices.begin(), m_devices.end(),
-                                       [&](const auto &d) { return d->hostname == candidate; });
+                                       [&](const auto &d) { return d->hostname == candidate || d->name == candidate; });
         if (!taken) {
+            dev->name = candidate;
             dev->hostname = candidate;
             break;
         }
@@ -257,11 +258,11 @@ std::optional<std::pair<Interface *, Interface *>> Topology::freePortPair(const 
     if (error) {
         const QString what = type ? portMediaName(cableMedia(*type)) + " " : QString();
         if (!aHasFree)
-            *error = QString("%1 has no free %2port").arg(a.hostname, what);
+            *error = QString("%1 has no free %2port").arg(a.name, what);
         else if (!bHasFree)
-            *error = QString("%1 has no free %2port").arg(b.hostname, what);
+            *error = QString("%1 has no free %2port").arg(b.name, what);
         else
-            *error = QString("%1 and %2 have no free ports of the same kind").arg(a.hostname, b.hostname);
+            *error = QString("%1 and %2 have no free ports of the same kind").arg(a.name, b.name);
     }
     return std::nullopt;
 }
@@ -429,7 +430,7 @@ std::vector<Diagnostic> Topology::diagnostics() const
             for (Interface *other : broadcastDomain(*iface)) {
                 if (other->hasAddress && other->address == iface->address) {
                     out.push_back({dev->id(), QString("Duplicate IP address %1 (also on %2)")
-                                                  .arg(iface->address.toString(), other->device->hostname)});
+                                                  .arg(iface->address.toString(), other->device->name)});
                 }
             }
         }
@@ -454,7 +455,7 @@ std::vector<Diagnostic> Topology::diagnostics() const
             if (pc->dhcp().state() == DhcpClient::Failed && pc->nic().link) {
                 out.push_back({dev->id(), QString("%1 got no answer from a DHCP server and gave itself %2. Its network needs "
                                                   "a DHCP pool, or a relay (helper address) on its router")
-                                              .arg(dev->hostname, pc->nic().address.toString())});
+                                              .arg(dev->name, pc->nic().address.toString())});
             }
             continue; // gateway hints are about static settings
         }
@@ -468,7 +469,7 @@ std::vector<Diagnostic> Topology::diagnostics() const
                     routerPresent = routerPresent || other->device->kind() != DeviceKind::Pc;
                 if (routerPresent) {
                     out.push_back({dev->id(), QString("No default gateway: %1 can only reach its own subnet %2")
-                                                  .arg(dev->hostname, nic.network().toString())});
+                                                  .arg(dev->name, nic.network().toString())});
                 }
             }
             if (nic.hasAddress && pc->hasGateway) {
@@ -510,14 +511,14 @@ std::vector<Diagnostic> Topology::diagnostics() const
             const auto needed = autoCable(*a, *b);
             out.push_back({a->device->id(),
                            QString("Wrong cable between %1 and %2 %3: this needs a %4 cable, not %5")
-                               .arg(a->name, b->device->hostname, b->name,
+                               .arg(a->name, b->device->name, b->name,
                                     needed ? cableTypeDisplayName(*needed) : QString("different"),
                                     cableTypeDisplayName(l->type))});
         }
         if (a->hasAddress && b->hasAddress && a->network() != b->network()) {
             out.push_back({a->device->id(),
                            QString("%1 (%2) and %3 %4 (%5) are in different subnets")
-                               .arg(a->name, a->network().toString(), b->device->hostname, b->name,
+                               .arg(a->name, a->network().toString(), b->device->name, b->name,
                                     b->network().toString())});
         }
     }
@@ -533,13 +534,13 @@ std::vector<Diagnostic> Topology::diagnostics() const
                 const Interface *t = trunk(a) ? a : b;
                 const Interface *o = trunk(a) ? b : a;
                 out.push_back({t->device->id(), QString("%1 is a trunk but %2 %3 at the other end is an access port")
-                                                     .arg(t->name, o->device->hostname, o->name)});
+                                                     .arg(t->name, o->device->name, o->name)});
             } else if (trunk(a) && a->nativeVlan != b->nativeVlan) {
                 out.push_back({a->device->id(), QString("Native VLAN mismatch: %1 uses %2, %3 %4 uses %5")
-                                                     .arg(a->name).arg(a->nativeVlan).arg(b->device->hostname, b->name).arg(b->nativeVlan)});
+                                                     .arg(a->name).arg(a->nativeVlan).arg(b->device->name, b->name).arg(b->nativeVlan)});
             } else if (!trunk(a) && a->accessVlan != b->accessVlan) {
                 out.push_back({a->device->id(), QString("%1 is in VLAN %2 but %3 %4 is in VLAN %5: the cable joins the two VLANs")
-                                                     .arg(a->name).arg(a->accessVlan).arg(b->device->hostname, b->name).arg(b->accessVlan)});
+                                                     .arg(a->name).arg(a->accessVlan).arg(b->device->name, b->name).arg(b->accessVlan)});
             }
         }
         // Router-on-a-stick needs a trunk on the switch side.
@@ -552,7 +553,7 @@ std::vector<Diagnostic> Topology::diagnostics() const
             if (hasSubinterfaces && !trunk(switchPort)) {
                 out.push_back({switchPort->device->id(),
                                QString("%1 must be a trunk: %2 %3 uses VLAN subinterfaces")
-                                   .arg(switchPort->name, routerPort->device->hostname, routerPort->name)});
+                                   .arg(switchPort->name, routerPort->device->name, routerPort->name)});
             }
         }
     }
@@ -589,7 +590,7 @@ std::vector<Diagnostic> Topology::diagnostics() const
         if (ra == rb) {
             out.push_back({qMin(a->id(), b->id()),
                            QString("Switching loop: %1 and %2 are connected in a ring")
-                               .arg(a->hostname, b->hostname)});
+                               .arg(a->name, b->name)});
             break;
         }
         parent[ra] = rb;

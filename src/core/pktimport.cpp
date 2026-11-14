@@ -35,24 +35,6 @@ struct Importer {
         }
     }
 
-    // Hostnames here are one word starting with a letter; Packet Tracer allows anything.
-    QString uniqueHostname(QString name, const QString &fallback, const Device *self)
-    {
-        name.replace(QRegularExpression("[^A-Za-z0-9_-]"), "-");
-        if (name.isEmpty() || !name.at(0).isLetter())
-            name.prepend(fallback);
-        name.truncate(63);
-        QString candidate = name;
-        for (int n = 2;; ++n) {
-            bool taken = false;
-            for (const auto &dev : t.devices()) // `self` still carries its automatic name
-                taken = taken || (dev.get() != self && dev->hostname.compare(candidate, Qt::CaseInsensitive) == 0);
-            if (!taken)
-                return candidate;
-            candidate = QString("%1-%2").arg(name).arg(n);
-        }
-    }
-
     // The port, fitting a module if that is what provides it.
     Interface *port(Device &dev, const QString &name)
     {
@@ -158,7 +140,8 @@ struct Importer {
             }
         }
         Device *dev = t.addDevice(*model, x, y);
-        dev->hostname = uniqueHostname(name, model->hostnamePrefix, dev);
+        dev->name = name.isEmpty() ? model->hostnamePrefix : name.left(64);
+        dev->hostname = dev->name;
         if (!reference.isEmpty())
             byReference.insert(reference, dev);
 
@@ -184,7 +167,7 @@ struct Importer {
             const auto mask = Ipv4Address::parse(portNode->textOf(u"SUBNET"));
             const auto prefix = mask ? Ipv4Network::prefixFromMask(*mask) : std::nullopt;
             if (!address || !prefix || !pc.setAddress(*address, *prefix))
-                warn(QString("%1: address %2 %3 could not be applied").arg(pc.hostname, ipText, portNode->textOf(u"SUBNET")));
+                warn(QString("%1: address %2 %3 could not be applied").arg(pc.name, ipText, portNode->textOf(u"SUBNET")));
         }
         QString gateway = engine.textOf(u"GATEWAY");
         if (gateway.isEmpty())
@@ -192,7 +175,7 @@ struct Importer {
         if (!gateway.isEmpty() && gateway != "0.0.0.0") {
             const auto address = Ipv4Address::parse(gateway);
             if (!address || !pc.setGateway(*address))
-                warn(QString("%1: gateway %2 could not be applied").arg(pc.hostname, gateway));
+                warn(QString("%1: gateway %2 could not be applied").arg(pc.name, gateway));
         }
     }
 
@@ -216,7 +199,7 @@ struct Importer {
         const QString lower = line.toLower();
         for (const auto &[prefix, feature] : features) {
             if (lower.startsWith(prefix)) {
-                warn(QString("%1 uses %2, which is not supported yet and was ignored").arg(dev.hostname, feature));
+                warn(QString("%1 uses %2, which is not supported yet and was ignored").arg(dev.name, feature));
                 return;
             }
         }
@@ -269,6 +252,9 @@ struct Importer {
                 blocks.push_back({line.mid(10).trimmed(), {}});
                 current = &blocks.back();
                 vlanBlock = 0;
+            } else if (line.startsWith("hostname ") && !line.mid(9).trimmed().isEmpty()) {
+                current = nullptr;
+                dev.hostname = line.mid(9).trimmed();
             } else if (current && line.startsWith(' ')) {
                 current->lines << line;
             } else if (sw && line.startsWith("vlan ") && line.mid(5).trimmed().toInt() > 0) {
@@ -307,7 +293,7 @@ struct Importer {
             }
             if (!iface) {
                 warn(QString("%1: interface %2 does not exist on a %3 and was ignored")
-                         .arg(dev.hostname, block.name, dev.model().displayName));
+                         .arg(dev.name, block.name, dev.model().displayName));
                 continue;
             }
 
@@ -360,7 +346,7 @@ struct Importer {
                 if (router && server && !iface->switchport)
                     router->setHelperAddress(*iface, *server);
                 else
-                    warn(QString("%1: DHCP relay \"%2\" on %3 could not be applied").arg(dev.hostname, helper, block.name));
+                    warn(QString("%1: DHCP relay \"%2\" on %3 could not be applied").arg(dev.name, helper, block.name));
             }
             if (sw && !iface->isVirtual()) {
                 if (routed)
@@ -375,7 +361,7 @@ struct Importer {
                 }
             }
             if (iface->parent && dot1q > 0 && router && !router->setEncapsulation(*iface, dot1q, dot1qNative))
-                warn(QString("%1: VLAN %2 on %3 could not be applied").arg(dev.hostname).arg(dot1q).arg(block.name));
+                warn(QString("%1: VLAN %2 on %3 could not be applied").arg(dev.name).arg(dot1q).arg(block.name));
             if (!addressLine.isEmpty()) {
                 const QStringList parts = addressLine.split(' ', Qt::SkipEmptyParts);
                 const auto address = parts.size() >= 2 ? Ipv4Address::parse(parts[0]) : std::nullopt;
@@ -385,9 +371,9 @@ struct Importer {
                                                                : Result::fail("not applicable");
                 if (!set) {
                     if (addressLine == "dhcp")
-                        warn(QString("%1 %2 gets its address by DHCP, which only computers can do so far").arg(dev.hostname, block.name));
+                        warn(QString("%1 %2 gets its address by DHCP, which only computers can do so far").arg(dev.name, block.name));
                     else
-                        warn(QString("%1: address \"%2\" on %3 could not be applied").arg(dev.hostname, addressLine, block.name));
+                        warn(QString("%1: address \"%2\" on %3 could not be applied").arg(dev.name, addressLine, block.name));
                 }
             }
         }
@@ -412,13 +398,13 @@ struct Importer {
                     applied = first && router->dhcpServer().setPoolDns(pool, *first);
                 // Anything else in a pool (lease time, domain name, ...) has no effect here.
                 if (!applied)
-                    warn(QString("%1: DHCP pool %2: \"%3\" could not be applied").arg(dev.hostname, pool, line.trimmed()));
+                    warn(QString("%1: DHCP pool %2: \"%3\" could not be applied").arg(dev.name, pool, line.trimmed()));
             } else if (router && line.startsWith("ip dhcp excluded-address ")) {
                 const QStringList parts = line.mid(25).split(' ', Qt::SkipEmptyParts);
                 const auto low = Ipv4Address::parse(parts.value(0));
                 const auto high = parts.size() > 1 ? Ipv4Address::parse(parts[1]) : low;
                 if (!low || !high || !router->dhcpServer().addExcluded(*low, *high))
-                    warn(QString("%1: \"%2\" could not be applied").arg(dev.hostname, line.trimmed()));
+                    warn(QString("%1: \"%2\" could not be applied").arg(dev.name, line.trimmed()));
             } else if (line.startsWith("ip route ") && layer3) {
                 const QStringList parts = line.mid(9).split(' ', Qt::SkipEmptyParts);
                 const auto network = parts.size() >= 3 ? Ipv4Address::parse(parts[0]) : std::nullopt;
@@ -428,12 +414,12 @@ struct Importer {
                 if (!router || !network || !prefix || !nextHop
                     || !router->addStaticRoute(Ipv4Network(*network, *prefix), *nextHop))
                     warn(QString("%1: route \"%2\" could not be imported (only routes via a next-hop address are supported)")
-                             .arg(dev.hostname, line.trimmed()));
+                             .arg(dev.name, line.trimmed()));
             } else if (line.startsWith("ip default-gateway ") && router && !layer3) {
                 // A layer 2 switch's way out: a default route for its own traffic.
                 const auto gateway = Ipv4Address::parse(line.mid(19).trimmed());
                 if (!gateway || !router->addStaticRoute(Ipv4Network(Ipv4Address(), 0), *gateway))
-                    warn(QString("%1: default gateway \"%2\" could not be applied").arg(dev.hostname, line.mid(19).trimmed()));
+                    warn(QString("%1: default gateway \"%2\" could not be applied").arg(dev.name, line.mid(19).trimmed()));
             } else {
                 noteUnsupported(dev, line);
             }
@@ -452,7 +438,7 @@ struct Importer {
             return; // an end is a device we skipped (already reported)
         const QString medium = link.textOf(u"TYPE");
         const QString kind = cable->textOf(u"TYPE");
-        const QString where = QString("%1 %2 and %3 %4").arg(from->hostname, ports[0]->text.trimmed(), to->hostname, ports[1]->text.trimmed());
+        const QString where = QString("%1 %2 and %3 %4").arg(from->name, ports[0]->text.trimmed(), to->name, ports[1]->text.trimmed());
 
         std::optional<CableType> type;
         if (medium == "eCopper")

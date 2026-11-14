@@ -37,7 +37,7 @@ private slots:
         Lab l;
         QCOMPARE(l.topo.devices().size(), 3);
         QCOMPARE(l.topo.links().size(), 2);
-        QCOMPARE(dev(l.topo, l.pc1)->hostname(), QString("PC1"));
+        QCOMPARE(dev(l.topo, l.pc1)->name(), QString("PC1"));
         QCOMPARE(dev(l.topo, l.sw)->kind(), QString("switch"));
         QCOMPARE(dev(l.topo, l.pc1)->x(), 10.0);
         const QVariantMap nic = dev(l.topo, l.pc2)->interfaces()[0].toMap();
@@ -70,9 +70,12 @@ private slots:
         QCOMPARE(pc->gateway(), QString("10.0.0.254"));
         QCOMPARE(pc->setGateway(""), QString());
         QCOMPARE(pc->gateway(), QString());
-        QVERIFY(!pc->setHostname("has space").isEmpty());
-        QCOMPARE(pc->setHostname("Alice"), QString());
-        QCOMPARE(pc->hostname(), QString("Alice"));
+        QVERIFY(!pc->setName("  ").isEmpty());
+        QVERIFY(!pc->setName(QString(65, 'x')).isEmpty());
+        QCOMPARE(pc->setName("ISP ROUTER"), QString());
+        QCOMPARE(pc->name(), QString("ISP ROUTER"));
+        QCOMPARE(pc->setName("Alice"), QString());
+        QCOMPARE(pc->name(), QString("Alice"));
         QVERIFY(!dev(l.topo, l.sw)->setAddress("FastEthernet0/1", "10.0.0.3", "/24").isEmpty());
 
         const int r = l.topo.addDevice("router", 0, 0);
@@ -473,6 +476,22 @@ private slots:
         QCOMPARE(s->removeVlan(1), QString("The default VLAN 1 cannot be removed"));
         QCOMPARE(s->removeVlan(20), QString());
     }
+    void eventsAndHintsUseTheDisplayName()
+    {
+        Lab l;
+        QCOMPARE(dev(l.topo, l.pc1)->setName("ISP ROUTER"), QString());
+        l.simulation.setMode("simulation");
+        term(l.topo, l.pc1)->submit("ping 10.0.0.2");
+        l.simulation.step();
+        const QAbstractItemModel *events = l.simulation.events();
+        QCOMPARE(events->data(events->index(0, 0), EventListModel::DeviceRole).toString(), QString("ISP ROUTER"));
+        // A cable between two computers that share a subnet is fine; give one a clashing address.
+        dev(l.topo, l.pc2)->setAddress("FastEthernet0", "10.0.0.1", "/24");
+        QStringList hints;
+        for (const QVariant &d : l.topo.diagnostics())
+            hints << d.toMap()["message"].toString();
+        QVERIFY2(hints.join('\n').contains("ISP ROUTER"), qPrintable(hints.join('\n')));
+    }
     void simulationModeSteps()
     {
         Lab l;
@@ -655,7 +674,7 @@ private slots:
         QCOMPARE(l.topo.importWarnings().size(), 1);
         QVERIFY(l.topo.importWarnings()[0].contains("Net was skipped"));
         DeviceObject *alice = qobject_cast<DeviceObject *>(l.topo.devices()[0]);
-        QCOMPARE(alice->hostname(), QString("Alice"));
+        QCOMPARE(alice->name(), QString("Alice"));
         QCOMPARE(alice->x(), 150.0);
         TerminalObject *t = qobject_cast<TerminalObject *>(alice->terminal());
         t->submit("ping 10.0.0.2");
@@ -697,7 +716,7 @@ private slots:
         QVERIFY(t->text().contains("Router1(config)#ho?\n  hostname "));
         QCOMPARE(t->complete("host"), QString("hostname "));
         t->submit("hostname Core");
-        QCOMPARE(dev(l.topo, r)->hostname(), QString("Core"));
+        QCOMPARE(dev(l.topo, r)->name(), QString("Router1")); // the console changes the hostname only
         QCOMPARE(t->historyPrev(), QString("hostname Core"));
         QCOMPARE(t->historyPrev(), QString("conf t"));
         QCOMPARE(t->historyPrev(), QString("enable"));

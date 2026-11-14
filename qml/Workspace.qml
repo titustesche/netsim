@@ -453,7 +453,7 @@ Item {
             spacing: 8
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                text: root.selectedLink && topology.device(root.selectedLink.a) ? topology.device(root.selectedLink.a).hostname : ""
+                text: root.selectedLink && topology.device(root.selectedLink.a) ? topology.device(root.selectedLink.a).name : ""
                 color: Theme.text; font.pixelSize: 12; font.weight: Font.Medium
             }
             PortPicker { deviceId: root.selectedLink ? root.selectedLink.a : -1; current: root.selectedLink ? root.selectedLink.aName : "" }
@@ -461,7 +461,7 @@ Item {
             PortPicker { deviceId: root.selectedLink ? root.selectedLink.b : -1; current: root.selectedLink ? root.selectedLink.bName : "" }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                text: root.selectedLink && topology.device(root.selectedLink.b) ? topology.device(root.selectedLink.b).hostname : ""
+                text: root.selectedLink && topology.device(root.selectedLink.b) ? topology.device(root.selectedLink.b).name : ""
                 color: Theme.text; font.pixelSize: 12; font.weight: Font.Medium
             }
             ComboBox {

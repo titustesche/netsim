@@ -23,7 +23,7 @@ private slots:
     void roundTrip()
     {
         ThreeRouterLab l;
-        l.pc1->hostname = "Alice";
+        l.pc1->name = "Alice";
         l.pc1->x = 12.5;
         port(l.r1, 0).description = "LAN side";
         const QJsonObject saved = toJson(l.t);
@@ -36,7 +36,7 @@ private slots:
         QCOMPARE(QJsonDocument(toJson(loaded)).toJson(), QJsonDocument(saved).toJson());
         QCOMPARE(loaded.devices().size(), size_t(5));
         QCOMPARE(loaded.links().size(), size_t(4));
-        QCOMPARE(loaded.device(l.pc1->id())->hostname, QString("Alice"));
+        QCOMPARE(loaded.device(l.pc1->id())->name, QString("Alice"));
 
         PingProcess ping(ipHostOf(*loaded.device(l.pc1->id())), ip("10.0.4.10"), 4);
         int received = 0;
@@ -56,7 +56,7 @@ private slots:
     {
         Interface *iface = dev->interface(QString::fromLatin1(name));
         if (!iface)
-            qFatal("no port %s on %s", name, qPrintable(dev->hostname));
+            qFatal("no port %s on %s", name, qPrintable(dev->name));
         return *iface;
     }
 
@@ -98,6 +98,30 @@ private slots:
         }
         QVERIFY(cabled);
         QCOMPARE(cabled->media, PortMedia::Copper);
+    }
+    void nameAndHostnameRoundTrip()
+    {
+        Topology t;
+        Device *r = t.addDevice(DeviceKind::Router);
+        r->name = QString::fromUtf8("B\u00fcro & Lager");
+        r->hostname = "R1";
+        const QJsonObject saved = toJson(t);
+        QCOMPARE(saved["devices"].toArray()[0].toObject()["name"].toString(), r->name);
+        Topology loaded;
+        QVERIFY(fromJson(saved, loaded).ok);
+        QCOMPARE(loaded.devices()[0]->name, r->name);
+        QCOMPARE(loaded.devices()[0]->hostname, QString("R1"));
+    }
+    void oldFilesNameEqualsHostname()
+    {
+        const char *v2 = R"({"version":2,"devices":[
+            {"id":1,"kind":"router","model":"2911","hostname":"Edge","x":0,"y":0,"interfaces":[]},
+            {"id":2,"kind":"pc","model":"PC-PT","hostname":"PC9","x":0,"y":0,"interfaces":[]}],"links":[]})";
+        Topology t;
+        QVERIFY(fromJson(parse(v2), t).ok);
+        QCOMPARE(t.device(1)->name, QString("Edge"));
+        QCOMPARE(t.device(1)->hostname, QString("Edge"));
+        QCOMPARE(t.device(2)->name, QString("PC9"));
     }
     void kindOnlyRouterBecomesRouterPt()
     {

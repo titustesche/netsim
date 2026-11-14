@@ -159,14 +159,14 @@ private slots:
     void models()
     {
         Topology t;
-        QCOMPARE(add(t, "Laptop-PT")->hostname, QString("Laptop1"));
-        QCOMPARE(add(t, "Server-PT")->hostname, QString("Server1"));
-        QCOMPARE(add(t, "Hub-PT")->hostname, QString("Hub1"));
-        QCOMPARE(add(t, "3560-24PS")->hostname, QString("MLSwitch1"));
+        QCOMPARE(add(t, "Laptop-PT")->name, QString("Laptop1"));
+        QCOMPARE(add(t, "Server-PT")->name, QString("Server1"));
+        QCOMPARE(add(t, "Hub-PT")->name, QString("Hub1"));
+        QCOMPARE(add(t, "3560-24PS")->name, QString("MLSwitch1"));
         Device *r1 = add(t, "2911");
         Device *r2 = add(t, "1941");
-        QCOMPARE(r1->hostname, QString("Router1"));
-        QCOMPARE(r2->hostname, QString("Router2"));
+        QCOMPARE(r1->name, QString("Router1"));
+        QCOMPARE(r2->name, QString("Router2"));
         QCOMPARE(portNames(r1), QStringList({"Gi0/0", "Gi0/1", "Gi0/2"}));
         QCOMPARE(portNames(add(t, "ISR4331")), QStringList({"Gi0/0/0", "Gi0/0/1", "Gi0/0/2"}));
         QCOMPARE(portNames(add(t, "2811")), QStringList({"Fa0/0", "Fa0/1"}));

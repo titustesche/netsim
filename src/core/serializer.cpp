@@ -133,6 +133,7 @@ QJsonObject toJson(const Topology &topology)
             if (!vlans.isEmpty())
                 d["vlans"] = vlans;
         }
+        d["name"] = dev->name;
         d["hostname"] = dev->hostname;
         d["x"] = dev->x;
         d["y"] = dev->y;
@@ -369,6 +370,8 @@ QJsonObject migrateToV3(const QJsonObject &old, QStringList *warnings)
     for (const QJsonValue &value : old["devices"].toArray()) {
         QJsonObject d = value.toObject();
         const int id = d["id"].toInt(-1);
+        if (!d.contains("name"))
+            d["name"] = d["hostname"]; // one name served both purposes before version 3
         const QString oldId = d.contains("model") ? d["model"].toString() : defaultModelId(d["kind"].toString());
         const QString newId = oldId.compare("Router-Generic", Qt::CaseInsensitive) == 0 ? "Router-PT" : oldId;
         MigratedDevice dev;
@@ -576,7 +579,7 @@ static Result build(const QJsonObject &json, Topology &t)
             for (const QJsonValue &vlanValue : d["vlans"].toArray()) {
                 const QJsonObject v = vlanValue.toObject();
                 if (!mls->createVlan(v["id"].toInt(-1), v["name"].toString()))
-                    return Result::fail(QString("Invalid VLAN in device %1").arg(dev->hostname));
+                    return Result::fail(QString("Invalid VLAN in device %1").arg(dev->name));
             }
         }
         if (dev->kind() == DeviceKind::AccessPoint) {
@@ -589,9 +592,12 @@ static Result build(const QJsonObject &json, Topology &t)
         dev->hostname = d["hostname"].toString();
         if (dev->hostname.isEmpty())
             dev->hostname = QString("Device%1").arg(id);
+        dev->name = d["name"].toString();
+        if (dev->name.isEmpty())
+            dev->name = dev->hostname;
         dev->x = d["x"].toDouble();
         dev->y = d["y"].toDouble();
-        const Result badAddress = Result::fail(QString("Invalid address in device %1").arg(dev->hostname));
+        const Result badAddress = Result::fail(QString("Invalid address in device %1").arg(dev->name));
 
         for (const QJsonValue &ifaceValue : d["interfaces"].toArray()) {
             const QJsonObject i = ifaceValue.toObject();
@@ -608,7 +614,7 @@ static Result build(const QJsonObject &json, Topology &t)
             }
             if (!iface)
                 return Result::fail(QString("Unknown interface %1 in device %2")
-                                        .arg(i["name"].toString(), dev->hostname));
+                                        .arg(i["name"].toString(), dev->name));
             iface->adminUp = i["adminUp"].toBool(iface->adminUp);
             iface->description = i["description"].toString();
             iface->clockRate = quint32(i["clockRate"].toInteger(0));
@@ -624,7 +630,7 @@ static Result build(const QJsonObject &json, Topology &t)
                 for (const QJsonValue &allowed : i["allowedVlans"].toArray())
                     iface->allowedVlans.insert(allowed.toInt());
                 if (!MultilayerSwitch::validVlanId(iface->accessVlan) || !MultilayerSwitch::validVlanId(iface->nativeVlan))
-                    return Result::fail(QString("Invalid VLAN in device %1").arg(dev->hostname));
+                    return Result::fail(QString("Invalid VLAN in device %1").arg(dev->name));
             }
             if (i.contains("helper")) {
                 const auto helper = Ipv4Address::parse(i["helper"].toString());
@@ -658,7 +664,7 @@ static Result build(const QJsonObject &json, Topology &t)
             DhcpServer *server = router ? &router->dhcpServer()
                 : dev->kind() == DeviceKind::Pc ? static_cast<Pc *>(dev)->dhcpServer() : nullptr;
             if (!server || !dhcpFromJson(d["dhcp"].toObject(), *server))
-                return Result::fail(QString("Invalid DHCP configuration in device %1").arg(dev->hostname));
+                return Result::fail(QString("Invalid DHCP configuration in device %1").arg(dev->name));
         }
         if (router) {
             for (const QJsonValue &routeValue : d["routes"].toArray()) {

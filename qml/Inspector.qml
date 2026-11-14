@@ -17,7 +17,7 @@ Rectangle {
             tab = 0 // a hub has no command line
         nameField.error = ""
         if (device)
-            nameField.text = device.hostname
+            nameField.text = device.name
     }
 
     Rectangle { width: 1; height: parent.height; color: Theme.border }
@@ -42,9 +42,9 @@ Rectangle {
                     font.weight: Font.DemiBold
                     property string error: ""
                     invalid: error !== ""
-                    readonly property string current: root.device ? root.device.hostname : ""
+                    readonly property string current: root.device ? root.device.name : ""
                     onCurrentChanged: if (!activeFocus) text = current
-                    onEditingFinished: if (root.device && text !== current) error = root.device.setHostname(text)
+                    onEditingFinished: if (root.device && text !== current) error = root.device.setName(text)
                     Keys.onEscapePressed: { error = ""; text = current; root.forceActiveFocus() }
                 }
                 Text { visible: nameField.error !== ""; text: nameField.error; color: Theme.bad; font.pixelSize: Theme.smallFont }

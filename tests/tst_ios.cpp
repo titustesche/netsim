@@ -232,13 +232,27 @@ private slots:
         s.execute("hostname R1");
         QCOMPARE(s.prompt(), QString("R1(config)#"));
         QCOMPARE(r->hostname, QString("R1"));
+        QCOMPARE(r->name, QString("Router1")); // the canvas label is not the hostname
         QCOMPARE(changes, 1);
+        s.execute("end");
+        c.take();
+        s.execute("show running-config");
+        QVERIFY(c.take().contains("hostname R1\n"));
+        s.execute("conf t");
         s.execute("hostname 9lives");
         QVERIFY(c.take().contains("% Invalid hostname\n"));
         // Global command from interface mode drops back to global configuration.
         s.execute("int g0/0");
         s.execute("hostname Edge");
         QCOMPARE(s.prompt(), QString("Edge(config)#"));
+    }
+    void displayNameDoesNotChangeThePrompt()
+    {
+        Topology t;
+        Router *r = addRouter(t);
+        IosSession s(*r);
+        r->name = "ISP ROUTER";
+        QCOMPARE(s.prompt(), QString("Router1>"));
     }
     void pingAndTraceroute()
     {

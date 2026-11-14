@@ -59,7 +59,7 @@ void DeviceObject::detach()
 }
 
 QString DeviceObject::kind() const { return m_kind; }
-QString DeviceObject::hostname() const { return m_device ? m_device->hostname : QString(); }
+QString DeviceObject::name() const { return m_device ? m_device->name : QString(); }
 qreal DeviceObject::x() const { return m_device ? m_device->x : 0; }
 qreal DeviceObject::y() const { return m_device ? m_device->y : 0; }
 QObject *DeviceObject::terminal() const { return m_terminal; }
@@ -93,7 +93,7 @@ QVariantList DeviceObject::interfaces() const
         m["operUp"] = iface->isUp();
         m["connected"] = iface->link != nullptr;
         const Interface *peer = iface->peer();
-        m["peer"] = peer ? QString("%1 %2").arg(peer->device->hostname, peer->shortName()) : QString();
+        m["peer"] = peer ? QString("%1 %2").arg(peer->device->name, peer->shortName()) : QString();
         m["subnetInfo"] = iface->hasAddress ? subnetInfo(*iface) : QString();
         m["description"] = iface->description;
         m["media"] = portMediaName(iface->media);
@@ -205,15 +205,16 @@ void DeviceObject::setPosition(qreal x, qreal y)
     m_controller->markDirty();
 }
 
-QString DeviceObject::setHostname(const QString &name)
+QString DeviceObject::setName(const QString &name)
 {
     if (!m_device)
         return {};
-    static const QRegularExpression valid("^[A-Za-z][A-Za-z0-9_-]{0,62}$");
     const QString trimmed = name.trimmed();
-    if (!valid.match(trimmed).hasMatch())
-        return "Use letters, digits, - and _, starting with a letter";
-    m_device->hostname = trimmed;
+    if (trimmed.isEmpty())
+        return "The name cannot be empty";
+    if (trimmed.size() > 64)
+        return "The name can have at most 64 characters";
+    m_device->name = trimmed;
     m_device->topology().notifyChanged();
     return {};
 }

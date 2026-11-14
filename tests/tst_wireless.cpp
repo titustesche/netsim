@@ -66,7 +66,7 @@ private slots:
     {
         Topology t;
         AccessPoint *ap = accessPoint(t, 0, 0);
-        QCOMPARE(ap->hostname, QString("AP1"));
+        QCOMPARE(ap->name, QString("AP1"));
         QCOMPARE(ap->ssid, QString("Default"));
         Pc *laptop = wirelessLaptop(t, 100, 0, "10.0.0.2", "Default");
         QVERIFY(laptop->nic().link);

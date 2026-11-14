@@ -60,7 +60,7 @@ Item {
     Text {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 34
-        text: root.device ? root.device.hostname : ""
+        text: root.device ? root.device.name : ""
         color: Theme.text
         font.pixelSize: 12
         font.weight: Font.Medium

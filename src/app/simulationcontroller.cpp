@@ -200,7 +200,7 @@ void SimulationController::flush()
     rows.reserve(m_pending.size());
     for (const TraceEntry &entry : m_pending) {
         const Device *dev = m_topology->topology().device(entry.deviceId);
-        rows.push_back({entry, dev ? dev->hostname : QString()});
+        rows.push_back({entry, dev ? dev->name : QString()});
     }
     m_pending.clear();
     m_events.append(rows);

@@ -119,7 +119,8 @@ public:
     Simulator &sim() const;
     Simulator::OwnerId owner() const { return m_owner; }
 
-    QString hostname;
+    QString name;     // label on the canvas: any text, need not be unique
+    QString hostname; // IOS hostname (`hostname` line of the config)
     double x = 0;
     double y = 0;
 

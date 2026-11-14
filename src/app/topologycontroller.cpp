@@ -140,7 +140,7 @@ QVariantList TopologyController::diagnostics() const
         const Device *dev = m_topology.device(d.deviceId);
         QVariantMap m;
         m["deviceId"] = d.deviceId;
-        m["device"] = dev ? dev->hostname : QString();
+        m["device"] = dev ? dev->name : QString();
         m["message"] = d.message;
         list << m;
     }
@@ -229,7 +229,7 @@ QString TopologyController::connectDevices(int a, int b, const QString &cable)
     if (!ports) {
         // Point at the fix when a module would provide the missing port.
         for (const Device *dev : {da, db}) {
-            if (error.startsWith(dev->hostname) && !dev->model().offeredModules.empty() && dev->kind() != DeviceKind::Pc)
+            if (error.startsWith(dev->name) && !dev->model().offeredModules.empty() && dev->kind() != DeviceKind::Pc)
                 error += " — add a module in its Config tab";
         }
         return error;

@@ -135,11 +135,11 @@ private slots:
         Device *p1 = t.addDevice(DeviceKind::Pc);
         Device *p2 = t.addDevice(DeviceKind::Pc);
         Device *r1 = t.addDevice(DeviceKind::Router);
-        QCOMPARE(p1->hostname, QString("PC1"));
-        QCOMPARE(p2->hostname, QString("PC2"));
-        QCOMPARE(r1->hostname, QString("Router1"));
+        QCOMPARE(p1->name, QString("PC1"));
+        QCOMPARE(p2->name, QString("PC2"));
+        QCOMPARE(r1->name, QString("Router1"));
         t.removeDevice(p1->id());
-        QCOMPARE(t.addDevice(DeviceKind::Pc)->hostname, QString("PC1"));
+        QCOMPARE(t.addDevice(DeviceKind::Pc)->name, QString("PC1"));
         QCOMPARE(addSwitch(t)->interfaces().size(), size_t(26));
         QCOMPARE(addSwitch(t)->interfaces()[24]->name, QString("GigabitEthernet0/1"));
         QVERIFY(p2->interfaces()[0]->mac != r1->interfaces()[0]->mac);
