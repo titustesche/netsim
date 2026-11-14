@@ -1,0 +1,198 @@
+#include "core/ptcatalog.h"
+#include "core/ptxml.h"
+
+#include <QDir>
+#include <QHash>
+#include <QFile>
+#include <QRegularExpression>
+#include <QSet>
+#include <QtTest>
+#include <functional>
+
+using namespace sim;
+
+namespace {
+
+QStringList names(const std::vector<PtPortLayout> &ports)
+{
+    QStringList result;
+    for (const PtPortLayout &port : ports)
+        result << port.name;
+    return result;
+}
+
+// Interface names that are not a PORT of the module tree: subinterfaces, virtual interfaces,
+// console lines and the pins of IoT components. Same list as tools/pt/extract_catalog.py.
+bool isPortName(const QString &name)
+{
+    static const QRegularExpression notPort(
+        "\\.|^(Vlan|Loopback|Tunnel|Port-channel|PRP-channel|Dialer|Virtual-Template|Virtual-Access|"
+        "VirtualPortGroup|Null|BVI|NVI|Async|Console|Auxiliary|wlan-ap|Wlan-GigabitEthernet)|^[AD]\\d+$");
+    return !name.isEmpty() && !notPort.match(name).hasMatch();
+}
+
+// Names every PORT of a device's MODULE tree from the layouts. Built-in ports take the model's
+// built-in names in document order; a port of a module in a removable slot takes the module's
+// pattern with %1 = the slot's label. Replaced by Task 7's ptPortNames.
+QStringList portNames(const ptxml::Element &engine, const PtModelLayout &model)
+{
+    QStringList result;
+    int builtIn = 0;
+    int slot = 0;
+    const std::function<void(const ptxml::Element &, bool)> walk = [&](const ptxml::Element &module, bool fixed) {
+        for (const auto &child : module.children) {
+            if (child->name == "PORT") {
+                if (fixed && builtIn < int(model.builtIn.size()))
+                    result << model.builtIn[size_t(builtIn)].name;
+                ++builtIn;
+            } else if (child->name == "SLOT") {
+                const QString type = child->textOf(u"TYPE");
+                const ptxml::Element *inner = child->child(u"MODULE");
+                if (type == "eNonRemovableModule" || type == "eNonRemovableInterfaceCard") {
+                    if (inner)
+                        walk(*inner, fixed);
+                } else if (type != "eTrs35") {
+                    const PtModuleLayout *fitted = inner ? findPtModule(inner->textOf(u"MODEL")) : nullptr;
+                    if (fitted && slot < int(model.moduleSlots.size())) {
+                        for (const PtPortLayout &port : fitted->ports)
+                            result << QString(port.name).replace("%1", model.moduleSlots[size_t(slot)].label);
+                    }
+                    ++slot;
+                }
+            }
+        }
+    };
+    if (const ptxml::Element *root = engine.child(u"MODULE"))
+        walk(*root, true);
+    return result;
+}
+
+} // namespace
+
+class TestPtCatalog : public QObject {
+    Q_OBJECT
+private slots:
+    void knowsTheUsersModels()
+    {
+        const PtModelLayout *router = findPtModel("1841");
+        QVERIFY(router);
+        QCOMPARE(router->ptType, QString("Router"));
+        QVERIFY(router->namesComplete);
+        QCOMPARE(names(router->builtIn), QStringList({"FastEthernet0/0", "FastEthernet0/1"}));
+        for (const PtPortLayout &port : router->builtIn)
+            QCOMPARE(port.ptType, QString("eCopperFastEthernet"));
+        QCOMPARE(int(router->moduleSlots.size()), 2);
+        QCOMPARE(router->moduleSlots[0].ptType, QString("eInterfaceCard"));
+        QCOMPARE(router->moduleSlots[0].label, QString("0/0"));
+        QCOMPARE(router->moduleSlots[1].ptType, QString("eInterfaceCard"));
+        QCOMPARE(router->moduleSlots[1].label, QString("0/1"));
+        QCOMPARE(router->defaultModules, std::vector<QString>({"", ""}));
+
+        const PtModuleLayout *serial = findPtModule("WIC-2T");
+        QVERIFY(serial);
+        QCOMPARE(names(serial->ports), QStringList({"Serial%1/0", "Serial%1/1"}));
+
+        const PtModelLayout *sw = findPtModel("2950-24");
+        QVERIFY(sw);
+        QStringList expected;
+        for (int n = 1; n <= 24; ++n)
+            expected << QString("FastEthernet0/%1").arg(n);
+        QCOMPARE(names(sw->builtIn), expected);
+
+        const PtModuleLayout *card = findPtModule("PT-HOST-NM-1CFE");
+        QVERIFY(card);
+        QCOMPARE(names(card->ports), QStringList({"FastEthernet%1"}));
+        const PtModelLayout *pc = findPtModel("PC-PT");
+        QVERIFY(pc);
+        bool hostSlot = false;
+        for (size_t i = 0; i < pc->moduleSlots.size(); ++i) {
+            if (pc->moduleSlots[i].ptType == "ePtHostModule" && pc->moduleSlots[i].label == "0") {
+                hostSlot = true;
+                QCOMPARE(pc->defaultModules[i], QString("PT-HOST-NM-1CFE"));
+            }
+        }
+        QVERIFY(hostSlot);
+    }
+
+    void lookupIgnoresUnknownIds()
+    {
+        QVERIFY(!findPtModel("Router-Generic"));
+        QVERIFY(!findPtModule("NIC-FE"));
+        for (const PtModelLayout &model : ptModelLayouts())
+            QCOMPARE(model.defaultModules.size(), model.moduleSlots.size());
+    }
+
+    void namesMatchSamples()
+    {
+        const QString dir = qEnvironmentVariable("PKT_SAMPLES_DIR");
+        if (dir.isEmpty())
+            QSKIP("set PKT_SAMPLES_DIR to a directory of decoded Packet Tracer XML files");
+        const QStringList files = QDir(dir).entryList({"*.xml"}, QDir::Files, QDir::Name);
+        QVERIFY2(!files.isEmpty(), qPrintable("no *.xml in " + dir));
+        int checkedDevices = 0;
+        QStringList failures;
+        for (const QString &fileName : files) {
+            QFile file(QDir(dir).filePath(fileName));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QString error;
+            const auto root = ptxml::parse(file.readAll(), &error);
+            QVERIFY2(root, qPrintable(fileName + ": " + error));
+            if (root->textOf(u"VERSION").section('.', 0, 0).toInt() < 9)
+                continue;
+            const ptxml::Element *devices = root->find(u"DEVICES");
+            if (!devices)
+                continue;
+            const std::vector<ptxml::Element *> deviceList = devices->all(u"DEVICE");
+
+            // Names in use per device: its interface lines and the cable ends at it.
+            std::vector<QSet<QString>> used(deviceList.size());
+            QHash<QString, int> byRef;
+            for (size_t i = 0; i < deviceList.size(); ++i) {
+                const ptxml::Element *engine = deviceList[i]->child(u"ENGINE");
+                byRef.insert(QString::number(i), int(i)); // files of versions 5-7: list positions
+                if (const QString ref = engine->textOf(u"SAVE_REF_ID"); !ref.isEmpty())
+                    byRef.insert(ref, int(i));
+                if (const ptxml::Element *config = engine->child(u"RUNNINGCONFIG")) {
+                    for (const ptxml::Element *line : config->all(u"LINE")) {
+                        if (line->text.startsWith("interface "))
+                            used[i].insert(line->text.section(' ', 1, 1).trimmed());
+                    }
+                }
+            }
+            if (const ptxml::Element *links = root->find(u"LINKS")) {
+                for (const ptxml::Element *link : links->all(u"LINK")) {
+                    const ptxml::Element *cable = link->child(u"CABLE");
+                    if (!cable)
+                        continue;
+                    int end = -1;
+                    for (const auto &child : cable->children) {
+                        if (child->name == "FROM" || child->name == "TO")
+                            end = byRef.value(child->text.trimmed(), -1);
+                        else if (child->name == "PORT" && end >= 0)
+                            used[size_t(end)].insert(child->text.trimmed());
+                    }
+                }
+            }
+
+            for (size_t i = 0; i < deviceList.size(); ++i) {
+                const ptxml::Element *engine = deviceList[i]->child(u"ENGINE");
+                const ptxml::Element *type = engine->child(u"TYPE");
+                const PtModelLayout *model = type ? findPtModel(type->attribute(u"model")) : nullptr;
+                if (!model || !model->namesComplete)
+                    continue;
+                ++checkedDevices;
+                const QStringList produced = portNames(*engine, *model);
+                for (const QString &name : used[i]) {
+                    if (isPortName(name) && !produced.contains(name))
+                        failures << QString("%1: %2 (%3) %4 not in [%5]")
+                                        .arg(fileName, engine->textOf(u"NAME"), model->id, name, produced.join(", "));
+                }
+            }
+        }
+        QVERIFY(checkedDevices > 0);
+        QVERIFY2(failures.isEmpty(), qPrintable(failures.mid(0, 20).join('\n')));
+    }
+};
+
+QTEST_GUILESS_MAIN(TestPtCatalog)
+#include "tst_ptcatalog.moc"
