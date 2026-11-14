@@ -1,3 +1,4 @@
+#include "core/pktports.h"
 #include "core/ptcatalog.h"
 #include "core/ptxml.h"
 
@@ -30,46 +31,6 @@ bool isPortName(const QString &name)
         "\\.|^(Vlan|Loopback|Tunnel|Port-channel|PRP-channel|Dialer|Virtual-Template|Virtual-Access|"
         "VirtualPortGroup|Null|BVI|NVI|Async|Console|Auxiliary|wlan-ap|Wlan-GigabitEthernet)|^[AD]\\d+$");
     return !name.isEmpty() && !notPort.match(name).hasMatch();
-}
-
-// Names every PORT of a device's MODULE tree from the layouts. Built-in ports take the model's
-// built-in names in document order; a port of a module in a removable slot takes the module's
-// pattern with %1 = the slot's label, if the module's names are verified in that model.
-// Replaced by Task 7's ptPortNames.
-QStringList portNames(const ptxml::Element &engine, const PtModelLayout &model)
-{
-    QStringList result;
-    int builtIn = 0;
-    int slot = 0;
-    const std::function<void(const ptxml::Element &, bool)> walk = [&](const ptxml::Element &module, bool fixed) {
-        for (const auto &child : module.children) {
-            if (child->name == "PORT") {
-                if (fixed && builtIn < int(model.builtIn.size()))
-                    result << model.builtIn[size_t(builtIn)].name;
-                ++builtIn;
-            } else if (child->name == "SLOT") {
-                const QString type = child->textOf(u"TYPE");
-                const ptxml::Element *inner = child->child(u"MODULE");
-                if (type == "eNonRemovableModule" || type == "eNonRemovableInterfaceCard") {
-                    if (inner)
-                        walk(*inner, fixed);
-                } else if (type != "eTrs35") {
-                    const QString id = inner ? inner->textOf(u"MODEL") : QString();
-                    const PtModuleLayout *fitted = findPtModule(id);
-                    const bool verified = std::find(model.verifiedModules.begin(), model.verifiedModules.end(), id)
-                                          != model.verifiedModules.end();
-                    if (fitted && verified && slot < int(model.moduleSlots.size())) {
-                        for (const PtPortLayout &port : fitted->ports)
-                            result << QString(port.name).replace("%1", model.moduleSlots[size_t(slot)].label);
-                    }
-                    ++slot;
-                }
-            }
-        }
-    };
-    if (const ptxml::Element *root = engine.child(u"MODULE"))
-        walk(*root, true);
-    return result;
 }
 
 } // namespace
@@ -134,6 +95,70 @@ private slots:
             }
         }
         QVERIFY(hostSlot);
+    }
+
+    void namesAnEighteenFortyOne()
+    {
+        const auto port = [](const char *type) { return QByteArray("<PORT><TYPE>") + type + "</TYPE></PORT>"; };
+        const auto card = [&](const char *model, int ports) {
+            QByteArray xml = QByteArray("<SLOT><TYPE>eInterfaceCard</TYPE><MODULE><TYPE>eInterfaceCard</TYPE><MODEL>")
+                             + model + "</MODEL>";
+            for (int i = 0; i < ports; ++i)
+                xml += port("eSerial");
+            return xml + "</MODULE></SLOT>";
+        };
+        const QByteArray xml = "<ENGINE><TYPE model=\"1841\">Router</TYPE><MODULE>" + card("WIC-2T", 2)
+                               + card("WIC-1T", 1) + port("eCopperFastEthernet") + port("eCopperFastEthernet")
+                               + "</MODULE></ENGINE>";
+        QString error;
+        const auto engine = ptxml::parse(xml, &error);
+        QVERIFY2(engine, qPrintable(error));
+        QStringList produced;
+        QList<int> slotIndexes;
+        for (const PtPortRef &ref : ptPortNames(*engine)) {
+            produced << ref.name;
+            slotIndexes << ref.slotIndex;
+            QVERIFY(ref.port);
+        }
+        QCOMPARE(produced, QStringList({"Serial0/0/0", "Serial0/0/1", "Serial0/1/0", "FastEthernet0/0", "FastEthernet0/1"}));
+        QCOMPARE(slotIndexes, QList<int>({0, 0, 1, -1, -1}));
+        QCOMPARE(ptFittedModules(*engine), std::vector<QString>({"WIC-2T", "WIC-1T"}));
+    }
+
+    void leavesUnofferedAndUnmatchedPortsUnnamed()
+    {
+        // WIC-2T is not verified for a 2621XM, and a third built-in PORT has no name to take.
+        const QByteArray xml =
+            "<ENGINE><TYPE model=\"2621XM\">Router</TYPE><MODULE>"
+            "<PORT><TYPE>eCopperFastEthernet</TYPE></PORT><PORT><TYPE>eCopperFastEthernet</TYPE></PORT>"
+            "<PORT><TYPE>eCopperFastEthernet</TYPE></PORT>"
+            "<SLOT><TYPE>eInterfaceCard</TYPE><MODULE><TYPE>eInterfaceCard</TYPE><MODEL>WIC-2T</MODEL>"
+            "<PORT><TYPE>eSerial</TYPE></PORT></MODULE></SLOT></MODULE></ENGINE>";
+        QString error;
+        const auto engine = ptxml::parse(xml, &error);
+        QVERIFY2(engine, qPrintable(error));
+        const auto refs = ptPortNames(*engine);
+        QCOMPARE(refs.size(), size_t(4));
+        QVERIFY(!refs[0].name.isEmpty());
+        QVERIFY(refs[2].name.isEmpty());
+        QVERIFY(refs[3].name.isEmpty());
+        QCOMPARE(refs[3].slotIndex, 0);
+    }
+
+    void namesAPcHostModule()
+    {
+        const QByteArray xml =
+            "<ENGINE><TYPE model=\"PC-PT\">Pc</TYPE><MODULE>"
+            "<SLOT><TYPE>ePtHostModule</TYPE><MODULE><TYPE>ePtHostModule</TYPE><MODEL>PT-HOST-NM-1CFE</MODEL>"
+            "<PORT><TYPE>eCopperFastEthernet</TYPE></PORT></MODULE></SLOT></MODULE></ENGINE>";
+        QString error;
+        const auto engine = ptxml::parse(xml, &error);
+        QVERIFY2(engine, qPrintable(error));
+        const auto refs = ptPortNames(*engine);
+        QCOMPARE(refs.size(), size_t(1));
+        QCOMPARE(refs[0].name, QString("FastEthernet0"));
+        QCOMPARE(refs[0].ptType, QString("eCopperFastEthernet"));
+        QCOMPARE(refs[0].slotIndex, 0);
     }
 
     void lookupIgnoresUnknownIds()
@@ -203,7 +228,9 @@ private slots:
                 if (!model || !model->namesComplete)
                     continue;
                 ++checkedDevices;
-                const QStringList produced = portNames(*engine, *model);
+                QStringList produced;
+                for (const PtPortRef &port : ptPortNames(*const_cast<ptxml::Element *>(engine)))
+                    produced << port.name;
                 for (const QString &name : used[i]) {
                     if (isPortName(name) && !produced.contains(name))
                         failures << QString("%1: %2 (%3) %4 not in [%5]")
