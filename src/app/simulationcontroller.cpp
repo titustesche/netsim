@@ -248,6 +248,10 @@ QVariantMap SimulationController::describe(const EventListModel::Row &row) const
                      field("Destination MAC", e.frame.dst.isBroadcast() ? QString("FF:FF:FF:FF:FF:FF (broadcast)")
                                                                          : e.frame.dst.toString()),
                      field("EtherType", e.frame.isArp() ? "0x0806 (ARP)" : "0x0800 (IPv4)")});
+    if (e.frame.vlan) {
+        layers << layer("802.1Q VLAN tag",
+                        {field("VLAN ID", QString::number(*e.frame.vlan)), field("TPID", "0x8100")});
+    }
     if (const ArpPacket *arp = e.frame.arp()) {
         layers << layer("ARP",
                         {field("Operation", arp->op == ArpPacket::Request ? "Request (1)" : "Reply (2)"),

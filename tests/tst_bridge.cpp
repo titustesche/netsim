@@ -289,6 +289,96 @@ private slots:
         topo.removeDevice(ap);
         QCOMPARE(topo.devices().size(), 1);
     }
+    void vlans()
+    {
+        TopologyController topo;
+        SimulationController simulation(&topo);
+        simulation.pause();
+        const int sw = topo.addDevice("2960-24TT", 0, 0);
+        const int pcA = topo.addDevice("PC-PT", 0, 0), pcB = topo.addDevice("PC-PT", 0, 0);
+        const int r = topo.addDevice("2911", 0, 0);
+        topo.connectDevices(pcA, sw);
+        topo.connectDevices(pcB, sw);
+        topo.connectDevices(r, sw);
+        DeviceObject *s = dev(topo, sw), *router = dev(topo, r);
+        QVERIFY(s->hasVlans() && !router->hasVlans());
+        QCOMPARE(s->vlans().size(), 1);
+
+        QVERIFY(!s->createVlan("0", "x").isEmpty());
+        QVERIFY(!s->createVlan("10", "two words").isEmpty());
+        QCOMPARE(s->createVlan("10", "Sales"), QString());
+        QCOMPARE(s->setAccessVlan("FastEthernet0/1", "10"), QString());
+        QCOMPARE(s->setAccessVlan("FastEthernet0/2", "20"), QString()); // created on demand
+        QVERIFY(!s->setAccessVlan("FastEthernet0/2", "abc").isEmpty());
+        QCOMPARE(s->vlans().size(), 3);
+        QCOMPARE(s->vlans()[1].toMap()["name"].toString(), QString("Sales"));
+        QCOMPARE(s->vlans()[1].toMap()["ports"].toString(), QString("Fa0/1"));
+        s->setPortMode("FastEthernet0/3", "trunk");
+        QCOMPARE(s->setNativeVlan("FastEthernet0/3", "99"), QString());
+        QCOMPARE(s->setAllowedVlans("FastEthernet0/3", "10, 20,30-31"), QString());
+        QVERIFY(!s->setAllowedVlans("FastEthernet0/3", "9-3").isEmpty());
+        const QVariantMap trunk = s->interfaces()[2].toMap();
+        QVERIFY(trunk["trunk"].toBool());
+        QCOMPARE(trunk["nativeVlan"].toInt(), 99);
+        QCOMPARE(trunk["allowedVlans"].toString(), QString("10,20,30,31"));
+        QCOMPARE(s->setAllowedVlans("FastEthernet0/3", "all"), QString());
+        QCOMPARE(s->setNativeVlan("FastEthernet0/3", "1"), QString());
+        QCOMPARE(topo.links()[2].toMap()["bVlan"].toString(), QString("trunk"));
+        QCOMPARE(topo.links()[0].toMap()["bVlan"].toString(), QString("VLAN 10"));
+
+        // Router on a stick through the form.
+        router->setAdminUp("GigabitEthernet0/0", true);
+        QCOMPARE(router->addSubinterface("GigabitEthernet0/0", "10"), QString());
+        QCOMPARE(router->addSubinterface("GigabitEthernet0/0", "20"), QString());
+        QCOMPARE(router->addSubinterface("GigabitEthernet0/0", "10"), QString("Gi0/0.10 already exists"));
+        QVERIFY(!router->addSubinterface("GigabitEthernet0/0", "nope").isEmpty());
+        const QVariantMap sub = router->interfaces()[1].toMap();
+        QCOMPARE(sub["name"].toString(), QString("GigabitEthernet0/0.10"));
+        QVERIFY(sub["subinterface"].toBool() && sub["virtual"].toBool() && sub["routable"].toBool());
+        QCOMPARE(sub["vlan"].toInt(), 10);
+        QCOMPARE(router->setAddress("GigabitEthernet0/0.10", "10.0.10.254", "/24"), QString());
+        QCOMPARE(router->setAddress("GigabitEthernet0/0.20", "10.0.20.254", "/24"), QString());
+        dev(topo, pcA)->setAddress("FastEthernet0", "10.0.10.1", "/24");
+        dev(topo, pcA)->setGateway("10.0.10.254");
+        dev(topo, pcB)->setAddress("FastEthernet0", "10.0.20.1", "/24");
+        dev(topo, pcB)->setGateway("10.0.20.254");
+        QCOMPARE(topo.diagnostics().size(), 0);
+        QVERIFY(!topo.freePorts(r).contains("GigabitEthernet0/0.10")); // not something to cable
+        TerminalObject *t = term(topo, pcA);
+        t->submit("ping 10.0.20.1");
+        for (int i = 0; i < 400 && t->busy(); ++i)
+            simulation.tick(16);
+        QVERIFY2(t->text().contains("Received = 4"), qPrintable(t->text()));
+        // The tag is visible in the event list and the header inspector.
+        const QAbstractItemModel *events = simulation.events();
+        int tagged = -1;
+        for (int row = 0; row < events->rowCount() && tagged < 0; ++row) {
+            if (events->data(events->index(row, 0), EventListModel::SummaryRole).toString().contains("[VLAN 10]"))
+                tagged = events->data(events->index(row, 0), EventListModel::TraceIdRole).toInt();
+        }
+        QVERIFY(tagged > 0);
+        simulation.select(tagged);
+        QCOMPARE(simulation.selectedEvent()["layers"].toList()[1].toMap()["title"].toString(), QString("802.1Q VLAN tag"));
+
+        // Management address and gateway of the layer 2 switch.
+        QCOMPARE(s->addVlanInterface("10"), QString());
+        QCOMPARE(s->addVlanInterface("10"), QString("Vlan10 already exists"));
+        QCOMPARE(s->setAddress("Vlan10", "10.0.10.2", "/24"), QString());
+        QVERIFY(!s->setGateway("x").isEmpty());
+        QCOMPARE(s->setGateway("10.0.10.254"), QString());
+        QCOMPARE(s->gateway(), QString("10.0.10.254"));
+        t->submit("ping 10.0.10.2");
+        for (int i = 0; i < 400 && t->busy(); ++i)
+            simulation.tick(16);
+        QVERIFY(t->text().endsWith("Average = 2ms\n\n") || t->text().contains("Lost = 0"));
+        QCOMPARE(s->setGateway(""), QString());
+        QCOMPARE(s->gateway(), QString());
+        s->removeVirtualInterface("Vlan10");
+        router->removeVirtualInterface("GigabitEthernet0/0.20");
+        QVERIFY(!router->interfaces()[2].toMap()["subinterface"].toBool());
+        QCOMPARE(s->removeVlan(1), QString("The default VLAN 1 cannot be removed"));
+        QCOMPARE(s->removeVlan(20), QString());
+    }
     void simulationModeSteps()
     {
         Lab l;

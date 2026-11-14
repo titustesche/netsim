@@ -112,6 +112,16 @@ QVariantList TopologyController::links() const
         m["cableOk"] = l->compatible();
         const auto needed = autoCable(*l->a, *l->b);
         m["cableNeeded"] = needed ? cableTypeDisplayName(*needed) : QString();
+        // Short VLAN note for the end labels: "trunk", or "VLAN 10" for a non-default access port.
+        const auto vlanNote = [](const Interface *iface) {
+            if (!iface->switchport)
+                return QString();
+            if (iface->mode == SwitchportMode::Trunk)
+                return QString("trunk");
+            return iface->accessVlan != 1 ? QString("VLAN %1").arg(iface->accessVlan) : QString();
+        };
+        m["aVlan"] = vlanNote(l->a);
+        m["bVlan"] = vlanNote(l->b);
         m["aLabel"] = label(l->a);
         m["bLabel"] = label(l->b);
         list << m;
@@ -264,7 +274,7 @@ QStringList TopologyController::freePorts(int deviceId) const
     QStringList ports;
     if (const Device *dev = m_topology.device(deviceId)) {
         for (const auto &iface : dev->interfaces()) {
-            if (!iface->link)
+            if (!iface->link && !iface->isVirtual())
                 ports << iface->name;
         }
     }

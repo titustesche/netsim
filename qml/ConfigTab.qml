@@ -10,6 +10,8 @@ Flickable {
     readonly property string kind: device ? device.kind : ""
     readonly property bool canRoute: device ? device.canRoute : false
     readonly property bool hasMacTable: device ? device.hasMacTable : false
+    // Everything with an IP stack: computers, routers and switches (management address).
+    readonly property bool hasArp: kind === "pc" || canRoute || kind === "switch"
     // Devices whose ports are listed compactly: switches, hubs, layer 3 switches.
     readonly property bool portList: kind === "switch" || kind === "hub" || kind === "l3switch"
     signal failed(string message)
@@ -143,6 +145,55 @@ Flickable {
             font.pixelSize: Theme.smallFont
             wrapMode: Text.WordWrap
         }
+    }
+
+    // Small field for a VLAN number (or list): applies on Enter / focus loss, reverts when rejected.
+    component VlanField: Field {
+        id: vf
+        property string current: ""
+        property var apply: null // function(text) -> error string
+        implicitWidth: 56
+        implicitHeight: 26
+        font.pixelSize: 12
+        horizontalAlignment: TextInput.AlignHCenter
+        onCurrentChanged: if (!activeFocus) text = current
+        Component.onCompleted: text = current
+        onEditingFinished: {
+            if (text.trim() === current || !apply)
+                return
+            const error = apply(text)
+            if (error !== "") {
+                root.failed(error)
+                text = current
+            }
+        }
+        Keys.onEscapePressed: { text = current; root.forceActiveFocus() }
+    }
+    // "＋ add" row: a field and a button calling add(text) -> error string.
+    component AddRow: RowLayout {
+        id: addRow
+        property string placeholder: ""
+        property string buttonText: "Add"
+        property var add: null
+        property string error: ""
+        property alias extraField: extra
+        property string extraPlaceholder: ""
+        Layout.fillWidth: true
+        spacing: 6
+        function submit() {
+            error = add ? add(input.text, extra.text) : ""
+            if (error === "") { input.text = ""; extra.text = "" }
+            else root.failed(error)
+        }
+        Field { id: input; Layout.preferredWidth: 90; implicitHeight: 26; font.pixelSize: 12; placeholderText: addRow.placeholder; onAccepted: addRow.submit() }
+        Field {
+            id: extra
+            visible: addRow.extraPlaceholder !== ""
+            Layout.fillWidth: true; implicitHeight: 26; font.pixelSize: 12; monospace: false
+            placeholderText: addRow.extraPlaceholder; onAccepted: addRow.submit()
+        }
+        Btn { text: addRow.buttonText; implicitHeight: 26; onClicked: addRow.submit() }
+        Item { Layout.fillWidth: true; visible: addRow.extraPlaceholder === "" }
     }
 
     component Card: Rectangle {
@@ -358,6 +409,9 @@ Flickable {
                 required property int index
                 readonly property var iface: root.device && root.kind === "router" && index < root.device.interfaces.length
                                              ? root.device.interfaces[index] : null
+                readonly property bool sub: iface !== null && iface.subinterface
+                // Subinterfaces are indented under their port.
+                Layout.leftMargin: sub ? 18 : 0
                 RowLayout {
                     Switch {
                         id: ifSwitch
@@ -369,14 +423,32 @@ Flickable {
                         ToolTip.text: checked ? "Enabled (no shutdown)" : "Disabled (shutdown)"
                     }
                     Text { text: ifCard.iface ? ifCard.iface.name : ""; color: Theme.text; font.pixelSize: Theme.fontSize; font.weight: Font.Medium }
+                    Rectangle {
+                        visible: ifCard.sub
+                        implicitWidth: vlanChip.implicitWidth + 12; implicitHeight: 20; radius: 10
+                        color: Qt.alpha(Theme.accent, 0.18)
+                        Text { id: vlanChip; anchors.centerIn: parent; text: ifCard.iface ? "VLAN " + ifCard.iface.vlan : ""; color: Theme.accent; font.pixelSize: 10; font.weight: Font.Medium }
+                    }
                     Item { Layout.fillWidth: true }
                     StatusPill {
                         adminUp: ifCard.iface ? ifCard.iface.adminUp : false
                         operUp: ifCard.iface ? ifCard.iface.operUp : false
-                        connected: ifCard.iface ? ifCard.iface.connected : false
+                        connected: ifCard.sub ? true : (ifCard.iface ? ifCard.iface.connected : false)
+                    }
+                    Btn {
+                        visible: ifCard.sub
+                        text: "✕"; implicitHeight: 24; leftPadding: 7; rightPadding: 7; tip: "Remove this subinterface"
+                        onClicked: root.device.removeVirtualInterface(ifCard.iface.name)
                     }
                 }
                 AddressEditor { Layout.fillWidth: true; iface: ifCard.iface }
+                AddRow {
+                    visible: ifCard.iface !== null && !ifCard.iface.virtual && ifCard.iface.media !== "serial"
+                    placeholder: "VLAN"
+                    buttonText: "Add VLAN subinterface"
+                    add: text => root.device.addSubinterface(ifCard.iface.name, text)
+                    ToolTip.visible: false
+                }
                 Text {
                     visible: ifCard.iface && ifCard.iface.peer !== ""
                     text: ifCard.iface ? "Cabled to " + ifCard.iface.peer : ""
@@ -469,7 +541,7 @@ Flickable {
                 color: Theme.textMuted; font.pixelSize: Theme.smallFont; wrapMode: Text.WordWrap
             }
             Text {
-                visible: root.portList && !root.showAllPorts && !root.device.interfaces.some(i => i.connected || i.routable)
+                visible: root.portList && !root.showAllPorts && !root.device.interfaces.some(i => !i.virtual && (i.connected || i.routable))
                 text: "No ports are cabled yet."
                 color: Theme.textMuted; font.pixelSize: Theme.smallFont
             }
@@ -480,7 +552,9 @@ Flickable {
                     required property int index
                     readonly property var iface: root.device && root.portList && index < root.device.interfaces.length
                                                  ? root.device.interfaces[index] : null
-                    visible: iface && (root.showAllPorts || iface.connected || iface.routable)
+                    // Physical ports only; VLAN interfaces have their own section.
+                    visible: iface && !iface.virtual
+                             && (root.showAllPorts || iface.connected || iface.routable || iface.trunk || iface.accessVlan !== 1)
                     Layout.fillWidth: true
                     spacing: 4
                     RowLayout {
@@ -513,6 +587,32 @@ Flickable {
                             connected: portRow.iface ? portRow.iface.connected : false
                         }
                     }
+                    // VLAN role of a switchport
+                    RowLayout {
+                        visible: root.device !== null && root.device.hasVlans && portRow.iface !== null && portRow.iface.switchport
+                        Layout.leftMargin: 44
+                        spacing: 6
+                        ComboBox {
+                            implicitWidth: 96; implicitHeight: 26; font.pixelSize: 12
+                            model: ["Access", "Trunk"]
+                            currentIndex: portRow.iface && portRow.iface.trunk ? 1 : 0
+                            onActivated: i => root.device.setPortMode(portRow.iface.name, i === 1 ? "trunk" : "access")
+                        }
+                        Text { text: portRow.iface && portRow.iface.trunk ? "native" : "VLAN"; color: Theme.textMuted; font.pixelSize: Theme.smallFont }
+                        VlanField {
+                            current: portRow.iface ? String(portRow.iface.trunk ? portRow.iface.nativeVlan : portRow.iface.accessVlan) : ""
+                            apply: text => portRow.iface.trunk ? root.device.setNativeVlan(portRow.iface.name, text)
+                                                               : root.device.setAccessVlan(portRow.iface.name, text)
+                        }
+                        Text { visible: portRow.iface !== null && portRow.iface.trunk; text: "allowed"; color: Theme.textMuted; font.pixelSize: Theme.smallFont }
+                        VlanField {
+                            visible: portRow.iface !== null && portRow.iface.trunk
+                            implicitWidth: 96
+                            current: portRow.iface ? portRow.iface.allowedVlans : ""
+                            apply: text => root.device.setAllowedVlans(portRow.iface.name, text)
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
                     Loader {
                         Layout.fillWidth: true
                         Layout.leftMargin: 44
@@ -524,15 +624,126 @@ Flickable {
             }
             Btn {
                 visible: root.portList
-                text: root.showAllPorts ? "Show cabled ports only" : "Show all " + (root.device ? root.device.interfaces.length : 0) + " ports"
+                text: root.showAllPorts ? "Show cabled ports only"
+                                        : "Show all " + (root.device ? root.device.interfaces.filter(i => !i.virtual).length : 0) + " ports"
                 onClicked: root.showAllPorts = !root.showAllPorts
             }
         }
 
-        // ---------- Live tables ----------
-        SectionTitle { text: "ARP table"; visible: root.kind === "pc" || root.canRoute }
+        // ---------- VLAN database ----------
+        SectionTitle { text: "VLANs"; visible: root.device !== null && root.device.hasVlans }
         Card {
-            visible: root.kind === "pc" || root.canRoute
+            visible: root.device !== null && root.device.hasVlans
+            Repeater {
+                model: root.device && root.device.hasVlans ? root.device.vlans : []
+                RowLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text { text: modelData.id; color: Theme.text; font.family: Theme.mono; font.pixelSize: 12; Layout.preferredWidth: 36 }
+                    Text { text: modelData.name; color: Theme.text; font.pixelSize: 12; Layout.preferredWidth: 110; elide: Text.ElideRight }
+                    Text { Layout.fillWidth: true; text: modelData.ports; color: Theme.textMuted; font.pixelSize: Theme.smallFont; elide: Text.ElideRight }
+                    Btn {
+                        visible: modelData.id !== 1
+                        text: "✕"; implicitHeight: 24; leftPadding: 7; rightPadding: 7; tip: "Delete this VLAN"
+                        onClicked: { const e = root.device.removeVlan(modelData.id); if (e !== "") root.failed(e) }
+                    }
+                }
+            }
+            AddRow {
+                placeholder: "Number"
+                extraPlaceholder: "Name (optional)"
+                buttonText: "Add VLAN"
+                add: (id, name) => root.device.createVlan(id, name)
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "Put a port into a VLAN in the Ports list above. A trunk carries all VLANs to another switch or a router."
+                color: Theme.textMuted; font.pixelSize: Theme.smallFont; wrapMode: Text.WordWrap
+            }
+        }
+
+        // ---------- VLAN interfaces (the switch's own addresses) ----------
+        SectionTitle {
+            text: root.kind === "l3switch" ? "VLAN interfaces (gateways)" : "Management address"
+            visible: root.device !== null && root.device.hasVlans
+        }
+        Card {
+            visible: root.device !== null && root.device.hasVlans
+            Text {
+                Layout.fillWidth: true
+                text: root.kind === "l3switch"
+                      ? "Give the switch an address in a VLAN; computers in that VLAN use it as their gateway. Needs IP routing on."
+                      : "An address in a VLAN lets you ping and manage this switch. It does not route."
+                color: Theme.textMuted; font.pixelSize: Theme.smallFont; wrapMode: Text.WordWrap
+            }
+            Repeater {
+                model: root.device && root.device.hasVlans ? root.device.interfaces.length : 0
+                ColumnLayout {
+                    id: sviRow
+                    required property int index
+                    readonly property var iface: root.device && root.device.hasVlans && index < root.device.interfaces.length
+                                                 ? root.device.interfaces[index] : null
+                    visible: iface !== null && iface.vlanInterface
+                    Layout.fillWidth: true
+                    spacing: 4
+                    RowLayout {
+                        Switch {
+                            implicitHeight: 22; scale: 0.8
+                            checked: sviRow.iface ? sviRow.iface.adminUp : false
+                            onToggled: root.device.setAdminUp(sviRow.iface.name, checked)
+                        }
+                        Text { text: sviRow.iface ? sviRow.iface.name : ""; color: Theme.text; font.pixelSize: Theme.fontSize; font.weight: Font.Medium }
+                        Item { Layout.fillWidth: true }
+                        Text {
+                            visible: sviRow.iface !== null && sviRow.iface.adminUp && !sviRow.iface.operUp
+                            text: "needs an active port in this VLAN"
+                            color: Theme.warn; font.pixelSize: 10
+                        }
+                        StatusPill {
+                            adminUp: sviRow.iface ? sviRow.iface.adminUp : false
+                            operUp: sviRow.iface ? sviRow.iface.operUp : false
+                            connected: true
+                        }
+                        Btn {
+                            text: "✕"; implicitHeight: 24; leftPadding: 7; rightPadding: 7; tip: "Remove this VLAN interface"
+                            onClicked: root.device.removeVirtualInterface(sviRow.iface.name)
+                        }
+                    }
+                    Loader {
+                        Layout.fillWidth: true
+                        active: sviRow.iface !== null && sviRow.iface.vlanInterface
+                        visible: active
+                        sourceComponent: AddressEditor { iface: sviRow.iface }
+                    }
+                }
+            }
+            AddRow {
+                placeholder: "VLAN"
+                buttonText: "Add VLAN interface"
+                add: text => root.device.addVlanInterface(text)
+            }
+            Text { visible: root.kind === "switch"; text: "Default gateway"; color: Theme.textMuted; font.pixelSize: Theme.smallFont; Layout.topMargin: 4 }
+            Field {
+                id: switchGateway
+                visible: root.kind === "switch"
+                Layout.fillWidth: true
+                placeholderText: "Router address, to reach other networks"
+                property string error: ""
+                invalid: error !== ""
+                readonly property string current: root.kind === "switch" ? root.device.gateway : ""
+                onCurrentChanged: if (!activeFocus) text = current
+                Component.onCompleted: text = current
+                onEditingFinished: error = root.kind === "switch" ? root.device.setGateway(text) : ""
+                Keys.onEscapePressed: { error = ""; text = current; root.forceActiveFocus() }
+            }
+            ErrorText { text: switchGateway.error }
+        }
+
+        // ---------- Live tables ----------
+        SectionTitle { text: "ARP table"; visible: root.hasArp }
+        Card {
+            visible: root.hasArp
             TableRow { header: true; cells: ["IP address", "MAC address", "Port"] }
             Text {
                 visible: root.device && root.device.arpTable.length === 0
@@ -540,7 +751,7 @@ Flickable {
                 color: Theme.textMuted; font.pixelSize: Theme.smallFont; wrapMode: Text.WordWrap; Layout.fillWidth: true
             }
             Repeater {
-                model: root.device && (root.kind === "pc" || root.canRoute) ? root.device.arpTable : []
+                model: root.device && root.hasArp ? root.device.arpTable : []
                 TableRow { required property var modelData; cells: [modelData.ip, modelData.mac, modelData.port] }
             }
         }

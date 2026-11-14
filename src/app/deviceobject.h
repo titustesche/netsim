@@ -21,6 +21,9 @@ class DeviceObject : public QObject {
     Q_PROPERTY(bool canRoute READ canRoute CONSTANT)       // routers and layer 3 switches
     Q_PROPERTY(bool hasMacTable READ hasMacTable CONSTANT) // switches and layer 3 switches
     Q_PROPERTY(bool hasTerminal READ hasTerminal CONSTANT)
+    // Switches (layer 2 and 3): VLAN database [{id, name, ports}] in VLAN order.
+    Q_PROPERTY(bool hasVlans READ hasVlans CONSTANT)
+    Q_PROPERTY(QVariantList vlans READ vlans NOTIFY changed)
     Q_PROPERTY(bool ipRouting READ ipRouting NOTIFY changed)
     // Wireless. On an access point: the network it offers. On a computer with a wireless
     // card: the network it wants to join. `wireless` is false for everything else.
@@ -54,6 +57,8 @@ public:
     bool canRoute() const { return m_kind == "router" || m_kind == "l3switch"; }
     bool hasMacTable() const { return m_kind == "switch" || m_kind == "l3switch" || m_kind == "accesspoint"; }
     bool hasTerminal() const { return m_terminal != nullptr; }
+    bool hasVlans() const { return m_kind == "switch" || m_kind == "l3switch"; }
+    QVariantList vlans() const;
     bool ipRouting() const;
     bool wireless() const;
     QString ssid() const;
@@ -85,6 +90,19 @@ public:
     // Layer 3 switch: switchport (bridged) or routed port, and the routing master switch.
     Q_INVOKABLE void setSwitchport(const QString &interfaceName, bool switchport);
     Q_INVOKABLE void setIpRouting(bool enabled);
+    // ---- VLANs (all return "" or an error message) ----
+    Q_INVOKABLE QString createVlan(const QString &id, const QString &name);
+    Q_INVOKABLE QString removeVlan(int id);
+    // mode: "access" | "trunk"
+    Q_INVOKABLE void setPortMode(const QString &interfaceName, const QString &mode);
+    Q_INVOKABLE QString setAccessVlan(const QString &interfaceName, const QString &vlan);
+    Q_INVOKABLE QString setNativeVlan(const QString &interfaceName, const QString &vlan);
+    // "all", or a list such as "10,20,30-35"
+    Q_INVOKABLE QString setAllowedVlans(const QString &interfaceName, const QString &list);
+    // Router: adds "<port>.<vlan>" tagged with that VLAN. Switch: adds "Vlan<n>".
+    Q_INVOKABLE QString addSubinterface(const QString &parentName, const QString &vlan);
+    Q_INVOKABLE QString addVlanInterface(const QString &vlan);
+    Q_INVOKABLE void removeVirtualInterface(const QString &interfaceName);
     Q_INVOKABLE QString setWireless(const QString &ssid, const QString &key);
     Q_INVOKABLE void setRange(qreal range);
     Q_INVOKABLE void setRadioEnabled(bool enabled);

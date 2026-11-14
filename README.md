@@ -13,6 +13,10 @@ configure it through forms or an IOS-style console, and check it with `ping` and
 - **Wireless:** an access point bridges wireless computers into the wired network. Give
   a PC, laptop or server a wireless network card (Config tab), enter the access point's
   SSID (and key), and it connects by itself while it is within the range circle.
+- **VLANs:** access ports and 802.1Q trunks (native VLAN, allowed list), a VLAN database
+  per switch, router-on-a-stick subinterfaces, and VLAN interfaces: gateways for
+  inter-VLAN routing on the Layer 3 switch, a management address (plus default gateway)
+  on Layer 2 switches. Hints flag trunk/access and native-VLAN mismatches.
 - **Modules:** routers take slot-in cards (HWIC-2T serial, HWIC-1GE-SFP fibre, HWIC-1FE;
   NIM-2T and NIM-1GE-SFP for the 4331) from the Config tab.
 - **Cables:** copper straight-through and crossover, fibre and serial. The default
@@ -28,7 +32,10 @@ configure it through forms or an IOS-style console, and check it with `ping` and
 - **PC terminal:** `ping`, `tracert`, `ipconfig`, `arp -a`, `cls`, `help`.
 - **IOS console** (routers and switches): `enable`, `configure terminal`, `hostname`,
   `interface`, `ip address`, `shutdown` / `no shutdown`, `description`, `ip route`,
-  `clock rate`, `switchport` / `no switchport`, `ip routing`,
+  `clock rate`, `switchport` / `no switchport`, `ip routing`, `vlan` / `name`,
+  `switchport mode access|trunk`, `switchport access vlan`, `switchport trunk native|allowed vlan`,
+  `interface vlan`, subinterfaces with `encapsulation dot1Q`, `ip default-gateway`,
+  `show vlan brief`, `show interfaces trunk`,
   `do`, `ping`, `traceroute`, `show ip interface brief`, `show ip route`,
   `show running-config`, `show arp`, `show mac address-table`, `show interfaces`,
   `clear arp-cache`, `clear mac address-table`. Abbreviations (`conf t`, `sh ip int br`),
@@ -97,10 +104,9 @@ CMake and Ninja that ship with the Qt installer.
 
 ## Not in v0.1 (backlog)
 
-VLANs and trunking, DHCP, dynamic routing (RIP/OSPF), NAT, ACLs, IPv6, wireless,
-servers and services, switch management IP, undo/redo.
+DHCP, dynamic routing (RIP/OSPF), NAT, ACLs, IPv6, servers and services, spanning
+tree, EtherChannel, undo/redo.
 
 Requested for a later version:
 
-- wireless router (needs DHCP and NAT), VLANs on the Layer 3 switch (SVIs), switching
-  modules for routers, export to `.pkt`.
+- wireless router (needs DHCP and NAT), switching modules for routers, export to `.pkt`.

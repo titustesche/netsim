@@ -20,7 +20,15 @@ QString icmpTypeName(IcmpMessage::Type type)
     return {};
 }
 
+static QString describe(const EthernetFrame &frame);
+
 QString summary(const EthernetFrame &frame)
+{
+    const QString text = describe(frame);
+    return frame.vlan ? QString("%1  [VLAN %2]").arg(text).arg(*frame.vlan) : text;
+}
+
+static QString describe(const EthernetFrame &frame)
 {
     if (const ArpPacket *arp = frame.arp()) {
         if (arp->op == ArpPacket::Request)

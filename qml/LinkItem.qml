@@ -115,6 +115,7 @@ Item {
 
     EndMarker { visible: !root.wireless; px: root.ax + root.ux * root.lightAt; py: root.ay + root.uy * root.lightAt; up: root.link.aUp }
     EndMarker { visible: !root.wireless; px: root.bx - root.ux * root.lightAt; py: root.by - root.uy * root.lightAt; up: root.link.bUp }
-    EndLabel { direction: 1; label: root.link.aIf; address: root.link.aLabel }
-    EndLabel { direction: -1; label: root.link.bIf; address: root.link.bLabel }
+    // A switchport shows its VLAN role where an address would be: "trunk" or "VLAN 10".
+    EndLabel { direction: 1; label: root.link.aIf; address: root.link.aLabel !== "" ? root.link.aLabel : (root.link.aVlan || "") }
+    EndLabel { direction: -1; label: root.link.bIf; address: root.link.bLabel !== "" ? root.link.bLabel : (root.link.bVlan || "") }
 }

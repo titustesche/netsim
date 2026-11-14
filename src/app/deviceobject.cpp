@@ -11,6 +11,7 @@
 #include "core/switch.h"
 
 #include <QRegularExpression>
+#include <algorithm>
 
 using namespace sim;
 
@@ -100,6 +101,22 @@ QVariantList DeviceObject::interfaces() const
         // May this port carry an IP address?
         m["routable"] = m_device->ipStack() != nullptr && !iface->switchport;
         m["slot"] = iface->slot;
+        // Virtual interfaces: a router subinterface or a switch's VLAN interface.
+        m["virtual"] = iface->isVirtual();
+        m["subinterface"] = iface->parent != nullptr;
+        m["vlanInterface"] = iface->svi > 0;
+        m["vlan"] = iface->parent ? iface->dot1q : iface->svi;
+        m["parent"] = iface->parent ? iface->parent->name : QString();
+        // Switchport VLAN settings
+        m["trunk"] = iface->mode == SwitchportMode::Trunk;
+        m["accessVlan"] = iface->accessVlan;
+        m["nativeVlan"] = iface->nativeVlan;
+        QList<int> allowed(iface->allowedVlans.begin(), iface->allowedVlans.end());
+        std::sort(allowed.begin(), allowed.end());
+        QStringList allowedText;
+        for (int v : allowed)
+            allowedText << QString::number(v);
+        m["allowedVlans"] = allowedText.isEmpty() ? QString("all") : allowedText.join(',');
         list << m;
     }
     return list;
@@ -107,6 +124,10 @@ QVariantList DeviceObject::interfaces() const
 
 QString DeviceObject::gateway() const
 {
+    if (m_device && m_device->kind() == DeviceKind::Switch) {
+        const auto &routes = static_cast<const Switch *>(m_device)->staticRoutes();
+        return routes.empty() ? QString() : routes.front().nextHop.toString();
+    }
     if (!m_device || m_device->kind() != DeviceKind::Pc)
         return {};
     const Pc *pc = static_cast<const Pc *>(m_device);
@@ -236,6 +257,19 @@ void DeviceObject::setAdminUp(const QString &interfaceName, bool up)
 
 QString DeviceObject::setGateway(const QString &text)
 {
+    if (m_device && m_device->kind() == DeviceKind::Switch) {
+        // "ip default-gateway": the one route a layer 2 switch has, for its own traffic.
+        auto *sw = static_cast<Switch *>(m_device);
+        std::optional<Ipv4Address> gateway;
+        if (!text.trimmed().isEmpty()) {
+            gateway = Ipv4Address::parse(text);
+            if (!gateway || gateway->isNull())
+                return "Not a valid IPv4 address";
+        }
+        for (const Route &old : std::vector<Route>(sw->staticRoutes()))
+            sw->removeStaticRoute(old.network, old.nextHop);
+        return gateway ? sw->addStaticRoute(Ipv4Network(Ipv4Address(), 0), *gateway).error : QString();
+    }
     if (!m_device || m_device->kind() != DeviceKind::Pc)
         return {};
     Pc *pc = static_cast<Pc *>(m_device);
@@ -408,4 +442,164 @@ void DeviceObject::setRadioEnabled(bool enabled)
 {
     if (AccessPoint *ap = accessPoint(m_device))
         ap->setRadioEnabled(enabled);
+}
+
+// ---- VLANs ----
+
+static MultilayerSwitch *asSwitch(Device *device)
+{
+    return dynamic_cast<MultilayerSwitch *>(device);
+}
+
+// Parses a VLAN number typed by the user; `error` is set when it is not one.
+static int parseVlan(const QString &text, QString *error)
+{
+    bool ok = false;
+    const int vlan = text.trimmed().toInt(&ok);
+    if (!ok || !MultilayerSwitch::validVlanId(vlan)) {
+        *error = "A VLAN number is between 1 and 4094";
+        return 0;
+    }
+    return vlan;
+}
+
+QVariantList DeviceObject::vlans() const
+{
+    QVariantList list;
+    const MultilayerSwitch *sw = asSwitch(m_device);
+    if (!sw)
+        return list;
+    for (auto it = sw->vlans().begin(); it != sw->vlans().end(); ++it) {
+        QStringList ports;
+        for (const auto &iface : m_device->interfaces()) {
+            if (iface->switchport && iface->mode == SwitchportMode::Access && iface->accessVlan == it.key() && iface->link)
+                ports << iface->shortName();
+        }
+        list << QVariantMap{{"id", it.key()}, {"name", it.value()}, {"ports", ports.join(", ")}};
+    }
+    return list;
+}
+
+QString DeviceObject::createVlan(const QString &id, const QString &name)
+{
+    MultilayerSwitch *sw = asSwitch(m_device);
+    if (!sw)
+        return {};
+    QString error;
+    const int vlan = parseVlan(id, &error);
+    if (!error.isEmpty())
+        return error;
+    static const QRegularExpression valid("^[A-Za-z0-9_-]{0,32}$");
+    if (!valid.match(name.trimmed()).hasMatch())
+        return "A VLAN name is one word: letters, digits, - and _";
+    return sw->createVlan(vlan, name).error;
+}
+
+QString DeviceObject::removeVlan(int id)
+{
+    MultilayerSwitch *sw = asSwitch(m_device);
+    return sw ? sw->removeVlan(id).error : QString();
+}
+
+void DeviceObject::setPortMode(const QString &interfaceName, const QString &mode)
+{
+    MultilayerSwitch *sw = asSwitch(m_device);
+    Interface *iface = sw ? sw->interface(interfaceName) : nullptr;
+    if (iface && iface->switchport)
+        sw->setTrunk(*iface, mode == "trunk");
+}
+
+QString DeviceObject::setAccessVlan(const QString &interfaceName, const QString &vlanText)
+{
+    MultilayerSwitch *sw = asSwitch(m_device);
+    Interface *iface = sw ? sw->interface(interfaceName) : nullptr;
+    if (!iface)
+        return {};
+    QString error;
+    const int vlan = parseVlan(vlanText, &error);
+    return error.isEmpty() ? sw->setAccessVlan(*iface, vlan).error : error;
+}
+
+QString DeviceObject::setNativeVlan(const QString &interfaceName, const QString &vlanText)
+{
+    MultilayerSwitch *sw = asSwitch(m_device);
+    Interface *iface = sw ? sw->interface(interfaceName) : nullptr;
+    if (!iface)
+        return {};
+    QString error;
+    const int vlan = parseVlan(vlanText, &error);
+    return error.isEmpty() ? sw->setNativeVlan(*iface, vlan).error : error;
+}
+
+QString DeviceObject::setAllowedVlans(const QString &interfaceName, const QString &list)
+{
+    MultilayerSwitch *sw = asSwitch(m_device);
+    Interface *iface = sw ? sw->interface(interfaceName) : nullptr;
+    if (!iface)
+        return {};
+    QSet<int> allowed;
+    const QString text = list.trimmed();
+    if (!text.isEmpty() && text.compare("all", Qt::CaseInsensitive) != 0) {
+        for (const QString &part : text.split(',', Qt::SkipEmptyParts)) {
+            bool okFirst = false, okLast = true;
+            const int first = part.section('-', 0, 0).trimmed().toInt(&okFirst);
+            const int last = part.contains('-') ? part.section('-', 1, 1).trimmed().toInt(&okLast) : first;
+            if (!okFirst || !okLast || !MultilayerSwitch::validVlanId(first) || !MultilayerSwitch::validVlanId(last) || last < first)
+                return "Use a list such as 10,20,30-35, or \"all\"";
+            for (int v = first; v <= last; ++v)
+                allowed.insert(v);
+        }
+    }
+    sw->setAllowedVlans(*iface, allowed);
+    return {};
+}
+
+QString DeviceObject::addSubinterface(const QString &parentName, const QString &vlanText)
+{
+    Router *router = dynamic_cast<Router *>(m_device);
+    Interface *parent = router ? router->interface(parentName) : nullptr;
+    if (!parent)
+        return {};
+    QString error;
+    const int vlan = parseVlan(vlanText, &error);
+    if (!error.isEmpty())
+        return error;
+    if (router->interface(QString("%1.%2").arg(parent->name).arg(vlan)))
+        return QString("%1.%2 already exists").arg(parent->shortName()).arg(vlan);
+    Interface *sub = nullptr;
+    Result result = router->addSubinterface(*parent, vlan, &sub);
+    if (result)
+        result = router->setEncapsulation(*sub, vlan);
+    if (!result && sub)
+        router->removeSubinterface(*sub);
+    return result.error;
+}
+
+QString DeviceObject::addVlanInterface(const QString &vlanText)
+{
+    MultilayerSwitch *sw = asSwitch(m_device);
+    if (!sw)
+        return {};
+    QString error;
+    const int vlan = parseVlan(vlanText, &error);
+    if (!error.isEmpty())
+        return error;
+    if (sw->vlanInterfaceFor(vlan))
+        return QString("Vlan%1 already exists").arg(vlan);
+    Interface *iface = nullptr;
+    const Result result = sw->createVlanInterface(vlan, &iface);
+    if (result && iface)
+        sw->setAdminUp(*iface, true); // in the form there is no reason to start it shut down
+    return result.error;
+}
+
+void DeviceObject::removeVirtualInterface(const QString &interfaceName)
+{
+    Interface *iface = m_device ? m_device->interface(interfaceName) : nullptr;
+    if (!iface)
+        return;
+    if (iface->parent)
+        static_cast<Router *>(m_device)->removeSubinterface(*iface);
+    else if (iface->svi > 0)
+        asSwitch(m_device)->removeVlanInterface(iface->svi);
 }

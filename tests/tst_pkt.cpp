@@ -267,14 +267,11 @@ private slots:
         QCOMPARE(r->staticRoutes()[0].network.toString(), QString("172.16.0.0/16"));
 
         for (const char *expected : {"Edge-Router uses NAT, which is not supported yet and was ignored",
-                                     "Edge-Router uses VLAN subinterfaces",
                                      "Edge-Router uses dynamic routing",
                                      "Edge-Router uses access lists",
                                      "Edge-Router GigabitEthernet0/1 gets its address by DHCP",
                                      "Edge-Router: interface TenGigabitEthernet9/9 does not exist on a 2911",
                                      "route \"ip route 0.0.0.0 0.0.0.0 Serial0/1/0\" could not be imported",
-                                     "Switch9th-floor uses VLANs",
-                                     "Switch9th-floor has a management address on Vlan1",
                                      "PC0 gets its address by DHCP",
                                      "Lap: address 10.0.0.300 255.255.255.0 could not be applied",
                                      "Lap: gateway nonsense could not be applied",
@@ -283,9 +280,62 @@ private slots:
                                      "3 drawing(s) on the workspace were not imported"})
             QVERIFY2(all.contains(expected), qPrintable(QString("missing: %1\n---\n%2").arg(expected, all)));
         QCOMPARE(all.count("uses dynamic routing"), 1); // reported once, not per line
+        // VLAN settings are carried over, not reported.
+        QVERIFY2(!all.contains("VLAN"), qPrintable(all));
+        Interface *sub = r->interface("GigabitEthernet0/0.10");
+        QVERIFY(sub);
+        QCOMPARE(sub->dot1q, 10);
+        QCOMPARE(sub->address, ip("10.0.10.1"));
+        auto *floor = static_cast<Switch *>(named(t, "Switch9th-floor"));
+        QCOMPARE(floor->interface("FastEthernet0/1")->accessVlan, 10);
+        QCOMPARE(floor->interface("FastEthernet0/2")->accessVlan, 1);
+        QCOMPARE(floor->vlanInterfaceFor(1)->address, ip("10.0.0.2"));
         // The serial cable to the unknown router: imported if our stand-in model has the port.
         QVERIFY(t.links().size() >= 1);
         QVERIFY(named(t, "Lap")->interfaces()[0]->link != nullptr);
+    }
+    void vlanConfiguration()
+    {
+        const QStringList sw = {"hostname S", "vlan 30", " name Lab", "interface FastEthernet0/1", " switchport access vlan 10",
+                                " switchport mode access", "!", "interface FastEthernet0/2", " switchport access vlan 20", "!",
+                                "interface GigabitEthernet0/1", " switchport trunk native vlan 99",
+                                " switchport trunk allowed vlan 10,20,30-31", " switchport mode trunk", "!",
+                                "interface Vlan1", " no ip address", " shutdown", "!",
+                                "interface Vlan10", " ip address 10.0.10.2 255.255.255.0", "!",
+                                "ip default-gateway 10.0.10.254", "end"};
+        const QStringList rt = {"hostname R", "interface GigabitEthernet0/0", " no ip address", "!",
+                                "interface GigabitEthernet0/0.10", " encapsulation dot1Q 10", " ip address 10.0.10.254 255.255.255.0", "!",
+                                "interface GigabitEthernet0/0.20", " encapsulation dot1Q 20", " ip address 10.0.20.254 255.255.255.0", "!",
+                                "interface GigabitEthernet0/0.99", " encapsulation dot1Q 99 native", " no ip address", "!", "end"};
+        const QString vlanDb = "<VLANS><VLAN name=\"default\" number=\"1\"/><VLAN name=\"Sales\" number=\"10\"/>"
+                               "<VLAN name=\"Staff\" number=\"20\"/><VLAN name=\"fddi-default\" number=\"1002\"/></VLANS>";
+        Topology t;
+        const PktImport result = importPacketTracerXml(
+            documentXml({deviceXml("Switch", "2960-24TT", "S", "s", 0, 0, configXml(sw) + vlanDb),
+                         deviceXml("Router", "2911", "R", "r", 0, 0, configXml(rt)),
+                         hostXml("Pc", "PC-PT", "A", "a", "10.0.10.1", "255.255.255.0", "10.0.10.254"),
+                         hostXml("Pc", "PC-PT", "B", "b", "10.0.20.1", "255.255.255.0", "10.0.20.254")},
+                        {linkXml("eCopper", "eStraightThrough", "a", "FastEthernet0", "s", "FastEthernet0/1"),
+                         linkXml("eCopper", "eStraightThrough", "b", "FastEthernet0", "s", "FastEthernet0/2"),
+                         linkXml("eCopper", "eStraightThrough", "s", "GigabitEthernet0/1", "r", "GigabitEthernet0/0")}),
+            t);
+        QVERIFY(result.result.ok);
+        QCOMPARE(result.warnings, QStringList());
+        auto *s = static_cast<Switch *>(named(t, "S"));
+        QCOMPARE(s->vlans().value(10), QString("Sales"));
+        QCOMPARE(s->vlans().value(30), QString("Lab"));
+        QVERIFY(!s->vlans().contains(1002));
+        Interface *trunk = s->interface("GigabitEthernet0/1");
+        QCOMPARE(trunk->mode, SwitchportMode::Trunk);
+        QCOMPARE(trunk->nativeVlan, 99);
+        QCOMPARE(trunk->allowedVlans, QSet<int>({10, 20, 30, 31}));
+        QVERIFY(!s->vlanInterfaceFor(1)); // the unconfigured default Vlan1 is not cluttering the device
+        QCOMPARE(s->vlanInterfaceFor(10)->address, ip("10.0.10.2"));
+        QCOMPARE(s->staticRoutes()[0].nextHop, ip("10.0.10.254"));
+        QVERIFY(named(t, "R")->interface("GigabitEthernet0/0.99")->dot1qNative);
+        QVERIFY(t.diagnostics().empty());
+        QCOMPARE(pings(t, named(t, "A"), "10.0.20.1"), 4); // inter-VLAN routing over the trunk
+        QCOMPARE(pings(t, named(t, "B"), "10.0.10.2"), 4); // and to the switch's management address
     }
     void failedImportLeavesNetworkAlone()
     {

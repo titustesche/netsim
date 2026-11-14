@@ -240,7 +240,7 @@ struct Importer {
         if (dev->kind() == DeviceKind::Pc)
             importHost(*static_cast<Pc *>(dev), *engine);
         else if (engine->child("RUNNINGCONFIG"))
-            importConfig(*dev, *engine->child("RUNNINGCONFIG"));
+            importConfig(*dev, *engine->child("RUNNINGCONFIG"), engine->child("VLANS"));
     }
 
     void importHost(Pc &pc, const Node &engine)
@@ -284,10 +284,6 @@ struct Importer {
             {" ip access-group", "access lists"},
             {"ip dhcp pool", "the DHCP server"},
             {" ip helper-address", "DHCP relay"},
-            {" switchport access vlan", "VLANs"},
-            {" switchport mode trunk", "VLAN trunks"},
-            {" switchport trunk", "VLAN trunks"},
-            {" encapsulation dot1q", "VLAN subinterfaces"},
             {" channel-group", "EtherChannel"},
             {" ipv6 address", "IPv6"},
             {"ipv6 route", "IPv6"},
@@ -297,18 +293,44 @@ struct Importer {
         const QString lower = line.toLower();
         for (const auto &[prefix, feature] : features) {
             if (lower.startsWith(prefix)) {
-                if (prefix == " switchport access vlan" && lower.trimmed() == "switchport access vlan 1")
-                    return; // the default VLAN is what we have
                 warn(QString("%1 uses %2, which is not supported yet and was ignored").arg(dev.hostname, feature));
                 return;
             }
         }
     }
 
-    void importConfig(Device &dev, const Node &config)
+    // "10,20,30-35" -> set; "all" or anything unparsable -> empty (all VLANs).
+    static QSet<int> parseVlanList(const QString &text)
     {
-        Router *router = dynamic_cast<Router *>(&dev);
-        auto *mls = dynamic_cast<MultilayerSwitch *>(&dev);
+        QSet<int> vlans;
+        if (text.compare("all", Qt::CaseInsensitive) == 0)
+            return vlans;
+        for (const QString &part : text.split(',', Qt::SkipEmptyParts)) {
+            bool okFirst = false, okLast = true;
+            const int first = part.section('-', 0, 0).toInt(&okFirst);
+            const int last = part.contains('-') ? part.section('-', 1, 1).toInt(&okLast) : first;
+            if (!okFirst || !okLast || first < 1 || last > 4094 || last < first)
+                return {};
+            for (int v = first; v <= last; ++v)
+                vlans.insert(v);
+        }
+        return vlans;
+    }
+
+    void importConfig(Device &dev, const Node &config, const Node *vlanDatabase)
+    {
+        Router *router = dynamic_cast<Router *>(&dev);          // routers and switches
+        auto *sw = dynamic_cast<MultilayerSwitch *>(&dev);      // layer 2 and layer 3 switches
+        const bool layer3 = dev.kind() == DeviceKind::Router || (sw && sw->isLayer3());
+
+        // VLAN database (kept outside the running-config on real switches).
+        if (sw && vlanDatabase) {
+            for (const Node *vlan : vlanDatabase->all("VLAN")) {
+                const int number = vlan->attributes.value("number").toInt();
+                if (number >= 2 && number <= 1001) // 1002-1005 are legacy defaults nobody uses
+                    sw->createVlan(number, vlan->attributes.value("name"));
+            }
+        }
 
         struct Block {
             QString name;
@@ -317,45 +339,65 @@ struct Importer {
         std::vector<Block> blocks;
         QStringList globals;
         Block *current = nullptr;
+        int vlanBlock = 0;
         for (const Node *lineNode : config.all("LINE")) {
             const QString &line = lineNode->text;
             if (line.startsWith("interface ")) {
                 blocks.push_back({line.mid(10).trimmed(), {}});
                 current = &blocks.back();
+                vlanBlock = 0;
             } else if (current && line.startsWith(' ')) {
                 current->lines << line;
+            } else if (sw && line.startsWith("vlan ") && line.mid(5).trimmed().toInt() > 0) {
+                current = nullptr;
+                vlanBlock = line.mid(5).trimmed().toInt();
+                sw->createVlan(vlanBlock);
+            } else if (sw && vlanBlock > 0 && line.startsWith(" name ")) {
+                sw->createVlan(vlanBlock, line.mid(6).trimmed());
             } else {
                 current = nullptr;
+                if (!line.startsWith(' '))
+                    vlanBlock = 0;
                 globals << line;
             }
         }
 
-        if (mls)
-            mls->setIpRouting(globals.contains("ip routing"));
+        if (sw && sw->isLayer3())
+            sw->setIpRouting(globals.contains("ip routing"));
 
         for (const Block &block : blocks) {
-            if (block.name.contains('.')) {
-                warn(QString("%1 uses VLAN subinterfaces, which is not supported yet and was ignored").arg(dev.hostname));
-                continue;
-            }
-            const bool isVlanInterface = block.name.startsWith("Vlan", Qt::CaseInsensitive);
-            Interface *iface = isVlanInterface ? nullptr : port(dev, block.name);
-            if (!iface) {
+            // The interface, creating virtual ones (and fitting modules) as needed.
+            Interface *iface = nullptr;
+            if (block.name.startsWith("Vlan", Qt::CaseInsensitive)) {
+                // Every switch lists an unconfigured, shut down Vlan1: only keep it if it is used.
                 const bool configured = block.lines.filter(QRegularExpression("^ ip address \\d")).size() > 0;
-                if (isVlanInterface && configured)
-                    warn(QString("%1 has a management address on %2, which is not supported yet and was ignored")
-                             .arg(dev.hostname, block.name));
-                else if (!isVlanInterface)
-                    warn(QString("%1: interface %2 does not exist on a %3 and was ignored")
-                             .arg(dev.hostname, block.name, dev.model().displayName));
+                if (sw && configured)
+                    sw->createVlanInterface(block.name.mid(4).toInt(), &iface);
+                if (!iface)
+                    continue;
+            } else if (block.name.contains('.')) {
+                Interface *parent = port(dev, block.name.section('.', 0, 0));
+                if (parent && router)
+                    router->addSubinterface(*parent, block.name.section('.', 1, 1).toInt(), &iface);
+            } else {
+                iface = port(dev, block.name);
+            }
+            if (!iface) {
+                warn(QString("%1: interface %2 does not exist on a %3 and was ignored")
+                         .arg(dev.hostname, block.name, dev.model().displayName));
                 continue;
             }
+
             // Packet Tracer lists "shutdown" for disabled interfaces; no line means enabled.
-            bool shutdown = false, routed = false;
+            bool shutdown = false, routed = false, trunk = false;
             QString addressLine, description;
             quint32 clockRate = 0;
+            int accessVlan = 1, nativeVlan = 1, dot1q = 0;
+            bool dot1qNative = false;
+            QSet<int> allowed;
             for (const QString &line : block.lines) {
                 const QString l = line.trimmed();
+                const QString lower = l.toLower();
                 if (l == "shutdown")
                     shutdown = true;
                 else if (l == "no switchport")
@@ -366,14 +408,42 @@ struct Importer {
                     description = l.mid(12);
                 else if (l.startsWith("clock rate "))
                     clockRate = l.mid(11).toUInt();
-                else
+                else if (lower.startsWith("switchport access vlan "))
+                    accessVlan = l.mid(23).toInt();
+                else if (lower == "switchport mode trunk")
+                    trunk = true;
+                else if (lower.startsWith("switchport trunk native vlan "))
+                    nativeVlan = l.mid(29).toInt();
+                else if (lower.startsWith("switchport trunk allowed vlan "))
+                    allowed = parseVlanList(l.mid(30).trimmed());
+                else if (lower.startsWith("encapsulation dot1q ")) {
+                    const QStringList parts = l.mid(20).split(' ', Qt::SkipEmptyParts);
+                    dot1q = parts.value(0).toInt();
+                    dot1qNative = parts.value(1).toLower() == "native";
+                } else if (lower == "switchport mode access" || lower.startsWith("switchport trunk encapsulation")
+                           || lower == "switchport" || lower == "switchport nonegotiate") {
+                    // nothing to do: the default, or implied by what we support
+                } else {
                     noteUnsupported(dev, line);
+                }
             }
             iface->adminUp = !shutdown;
             iface->description = description;
             iface->clockRate = clockRate;
-            if (mls)
-                mls->setSwitchport(*iface, !routed);
+            if (sw && !iface->isVirtual()) {
+                if (routed)
+                    sw->setSwitchport(*iface, false);
+                if (iface->switchport) {
+                    if (MultilayerSwitch::validVlanId(accessVlan))
+                        sw->setAccessVlan(*iface, accessVlan);
+                    if (MultilayerSwitch::validVlanId(nativeVlan))
+                        sw->setNativeVlan(*iface, nativeVlan);
+                    sw->setAllowedVlans(*iface, allowed);
+                    sw->setTrunk(*iface, trunk);
+                }
+            }
+            if (iface->parent && dot1q > 0 && router && !router->setEncapsulation(*iface, dot1q, dot1qNative))
+                warn(QString("%1: VLAN %2 on %3 could not be applied").arg(dev.hostname).arg(dot1q).arg(block.name));
             if (!addressLine.isEmpty()) {
                 const QStringList parts = addressLine.split(' ', Qt::SkipEmptyParts);
                 const auto address = parts.size() >= 2 ? Ipv4Address::parse(parts[0]) : std::nullopt;
@@ -391,7 +461,7 @@ struct Importer {
         }
 
         for (const QString &line : globals) {
-            if (line.startsWith("ip route ")) {
+            if (line.startsWith("ip route ") && layer3) {
                 const QStringList parts = line.mid(9).split(' ', Qt::SkipEmptyParts);
                 const auto network = parts.size() >= 3 ? Ipv4Address::parse(parts[0]) : std::nullopt;
                 const auto mask = parts.size() >= 3 ? Ipv4Address::parse(parts[1]) : std::nullopt;
@@ -401,6 +471,11 @@ struct Importer {
                     || !router->addStaticRoute(Ipv4Network(*network, *prefix), *nextHop))
                     warn(QString("%1: route \"%2\" could not be imported (only routes via a next-hop address are supported)")
                              .arg(dev.hostname, line.trimmed()));
+            } else if (line.startsWith("ip default-gateway ") && router && !layer3) {
+                // A layer 2 switch's way out: a default route for its own traffic.
+                const auto gateway = Ipv4Address::parse(line.mid(19).trimmed());
+                if (!gateway || !router->addStaticRoute(Ipv4Network(Ipv4Address(), 0), *gateway))
+                    warn(QString("%1: default gateway \"%2\" could not be applied").arg(dev.hostname, line.mid(19).trimmed()));
             } else {
                 noteUnsupported(dev, line);
             }
