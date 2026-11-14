@@ -1,6 +1,10 @@
 #include "app/devtools.h"
 
+#include "core/pktfile.h"
+#include "core/ptxml.h"
+
 #include <QCoreApplication>
+#include <QFile>
 #include <QCursor>
 #include <QGuiApplication>
 #include <QKeyEvent>
@@ -125,4 +129,57 @@ void runInputScript(QQuickWindow *window, const QString &script, const QString &
     state->commands = script.split(';', Qt::SkipEmptyParts);
     state->finalScreenshot = finalScreenshot;
     QTimer::singleShot(600, window, [state] { next(state); });
+}
+
+namespace {
+
+bool readFile(const QString &path, QByteArray *data)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        fprintf(stderr, "Cannot read %s: %s\n", qPrintable(path), qPrintable(file.errorString()));
+        return false;
+    }
+    *data = file.readAll();
+    return true;
+}
+
+} // namespace
+
+int runPktTool(const QStringList &args)
+{
+    if (args.size() != 3) {
+        fprintf(stderr, "Usage: --pkt-decode IN.pkt OUT.xml | --pkt-diff A B\n");
+        return 1;
+    }
+    QByteArray first;
+    if (!readFile(args[1], &first))
+        return 1;
+    if (args[0] == "--pkt-decode") {
+        QByteArray xml;
+        const sim::Result decoded = sim::decodePktFile(first, &xml);
+        if (!decoded.ok) {
+            fprintf(stderr, "%s: %s\n", qPrintable(args[1]), qPrintable(decoded.error));
+            return 1;
+        }
+        QFile out(args[2]);
+        if (!out.open(QIODevice::WriteOnly) || out.write(xml) != xml.size()) {
+            fprintf(stderr, "Cannot write %s: %s\n", qPrintable(args[2]), qPrintable(out.errorString()));
+            return 1;
+        }
+        return 0;
+    }
+    QByteArray second;
+    if (!readFile(args[2], &second))
+        return 1;
+    QString error;
+    const QString differences = sim::ptxml::diffPktFiles(first, second, &error);
+    if (!error.isEmpty()) {
+        fprintf(stderr, "%s\n", qPrintable(error));
+        return 1;
+    }
+    if (differences.isEmpty())
+        return 0;
+    fprintf(stdout, "%s\n", qPrintable(differences));
+    return 1;
 }

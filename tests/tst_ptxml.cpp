@@ -1,3 +1,4 @@
+#include "core/pktfile.h"
 #include "core/ptxml.h"
 
 #include <QtTest>
@@ -116,12 +117,110 @@ private slots:
         const QStringList changed = diff(*a, *b);
         QCOMPARE(changed.size(), 1);
         QVERIFY(changed[0].contains("R/A/N"));
-        QVERIFY(changed[0].contains("old → new"));
+        QVERIFY(changed[0].contains("\"old\" → \"new\""));
+    }
 
+    void removedChildIsOneLine()
+    {
+        QString error;
+        const QByteArray xml = "<R><A><N>old</N><M>1</M></A></R>";
+        const auto a = parse(xml, &error);
+        const auto b = parse(xml, &error);
         b->find(u"A")->remove(b->find(u"M"));
         const QStringList removed = diff(*a, *b);
-        QCOMPARE(removed.size(), 2);
-        QVERIFY(removed[1].contains("removed"));
+        QCOMPARE(removed.size(), 1);
+        QVERIFY(removed[0].contains("removed"));
+    }
+
+    static QByteArray lines(const QStringList &values)
+    {
+        QByteArray xml = "<R><CFG>";
+        for (const QString &v : values)
+            xml += "<LINE>" + v.toUtf8() + "</LINE>";
+        return xml + "</CFG></R>";
+    }
+
+    void oneRemovedAmongIdenticalSiblingsIsOneLine()
+    {
+        QString error;
+        const auto a = parse(lines({"x", "x", "x", "x"}), &error);
+        const auto b = parse(lines({"x", "x", "x"}), &error);
+        const QStringList d = diff(*a, *b);
+        QCOMPARE(d.size(), 1);
+        QVERIFY(d[0].contains("removed"));
+    }
+
+    void insertedLineDoesNotCascade()
+    {
+        QString error;
+        const auto a = parse(lines({"a", "b", "c", "d", "e"}), &error);
+        const auto b = parse(lines({"a", "b", "NEW", "c", "d", "e"}), &error);
+        const QStringList d = diff(*a, *b);
+        QCOMPARE(d.size(), 1);
+        QVERIFY(d[0].contains("added"));
+        const QStringList back = diff(*b, *a);
+        QCOMPARE(back.size(), 1);
+        QVERIFY(back[0].contains("removed"));
+    }
+
+    void changedLineInTheMiddleIsOneChange()
+    {
+        QString error;
+        const auto a = parse(lines({"a", "b", "c"}), &error);
+        const auto b = parse(lines({"a", "B", "c"}), &error);
+        const QStringList d = diff(*a, *b);
+        QCOMPARE(d.size(), 1);
+        QVERIFY(d[0].contains("LINE[1]"));
+        QVERIFY(d[0].contains("\"b\" → \"B\""));
+    }
+
+    void reportsOrderChange()
+    {
+        QString error;
+        const auto a = parse("<R><A>1</A><B>2</B></R>", &error);
+        const auto b = parse("<R><B>2</B><A>1</A></R>", &error);
+        const QStringList d = diff(*a, *b);
+        QCOMPARE(d.size(), 1);
+        QVERIFY(d[0].contains("order"));
+        const auto c = parse(lines({"a", "b"}), &error);
+        const auto e = parse(lines({"b", "a"}), &error);
+        const QStringList sameNames = diff(*c, *e);
+        QVERIFY(!sameNames.isEmpty());
+    }
+
+    void quotesValuesSoSpacesAreVisible()
+    {
+        QString error;
+        const auto a = parse("<R><LINE> ip address 10.0.0.1</LINE></R>", &error);
+        const auto b = parse("<R><LINE> ip address 10.0.0.2</LINE></R>", &error);
+        const QStringList d = diff(*a, *b);
+        QCOMPARE(d.size(), 1);
+        QVERIFY2(d[0].contains("text \" ip address 10.0.0.1\" → \" ip address 10.0.0.2\""), qPrintable(d[0]));
+    }
+
+    void diffsLargeSiblingListsQuickly()
+    {
+        QStringList many;
+        for (int i = 0; i < 3000; ++i)
+            many << QString("line %1").arg(i);
+        QStringList fewer = many;
+        fewer.removeAt(1500);
+        QString error;
+        const auto a = parse(lines(many), &error);
+        const auto b = parse(lines(fewer), &error);
+        QCOMPARE(diff(*a, *b).size(), 1);
+    }
+
+    void diffsEncodedFiles()
+    {
+        const QByteArray x = "<PACKETTRACER5><ENGINE><NAME>R1</NAME></ENGINE></PACKETTRACER5>";
+        QString error;
+        QVERIFY(sim::ptxml::diffPktFiles(sim::encodePktFile(x), sim::encodePktFile(x), &error).isEmpty());
+        QVERIFY(error.isEmpty());
+        const QByteArray y = "<PACKETTRACER5><ENGINE><NAME>R2</NAME></ENGINE></PACKETTRACER5>";
+        const QString changed = sim::ptxml::diffPktFiles(sim::encodePktFile(x), y, &error);
+        QVERIFY(error.isEmpty());
+        QVERIFY(changed.contains("ENGINE/NAME"));
     }
 };
 

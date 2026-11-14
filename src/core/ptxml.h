@@ -45,7 +45,11 @@ struct Element {
 std::unique_ptr<Element> parse(const QByteArray &xml, QString *error);
 // Packet Tracer style: no declaration, one space of indent per level, `<X/>` when empty.
 QByteArray write(const Element &root);
-// One line per difference: "<path>: <what>".
+// One line per difference: "<path>: <what>". Same-named siblings are aligned by content, so an
+// inserted or removed element is one line; values are quoted so spaces show.
 QStringList diff(const Element &a, const Element &b);
+// Decodes each side (a .pkt container, or raw XML) and returns the diff lines joined by '\n'.
+// On a parse failure returns an empty string with `error` set.
+QString diffPktFiles(const QByteArray &a, const QByteArray &b, QString *error);
 
 } // namespace sim::ptxml

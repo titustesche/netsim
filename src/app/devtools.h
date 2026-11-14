@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 
 class QQuickWindow;
 
@@ -12,3 +13,9 @@ class QQuickWindow;
 //   wheel X Y PIXELDX PIXELDY ANGLEDX ANGLEDY [ctrl]
 //   eval JAVASCRIPT (prints the value) | wait MS | shot FILE.png
 void runInputScript(QQuickWindow *window, const QString &script, const QString &finalScreenshot);
+
+// Packet Tracer file tools, run before any window exists. `args` are the arguments after the
+// option: {"--pkt-decode", IN.pkt, OUT.xml} writes the file's XML; {"--pkt-diff", A, B} prints
+// the differences between two files (.pkt or raw XML). Returns the process exit code:
+// 0 on success or equal files, 1 on an error or when the files differ.
+int runPktTool(const QStringList &args);

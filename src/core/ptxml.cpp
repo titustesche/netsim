@@ -1,7 +1,11 @@
 #include "core/ptxml.h"
 
+#include "core/pktfile.h"
+
 #include <QHash>
 #include <QXmlStreamReader>
+#include <algorithm>
+#include <unordered_map>
 
 namespace sim::ptxml {
 
@@ -212,8 +216,120 @@ void writeElement(QByteArray &out, const Element &e, int depth)
     out += "</" + e.name.toUtf8() + ">\n";
 }
 
-void diffInto(const Element &a, const Element &b, QStringList &lines)
+QString quoted(const QString &value)
 {
+    return '"' + value + '"';
+}
+
+// Content hashes let identical subtrees be skipped without walking them again.
+struct Hashes {
+    std::unordered_map<const Element *, size_t> byElement;
+
+    size_t of(const Element &e)
+    {
+        auto it = byElement.find(&e);
+        if (it != byElement.end())
+            return it->second;
+        size_t h = qHash(e.name) ^ (qHash(e.text) * 31);
+        for (const auto &attr : e.attributes)
+            h = h * 1000003 + qHash(attr.first) * 17 + qHash(attr.second);
+        for (const auto &c : e.children)
+            h = h * 1000003 + of(*c);
+        byElement[&e] = h;
+        return h;
+    }
+};
+
+bool sameContent(const Element &a, const Element &b)
+{
+    if (a.name != b.name || a.text != b.text || a.attributes != b.attributes || a.children.size() != b.children.size())
+        return false;
+    for (size_t i = 0; i < a.children.size(); ++i) {
+        if (!sameContent(*a.children[i], *b.children[i]))
+            return false;
+    }
+    return true;
+}
+
+bool equalElements(const Element &a, const Element &b, Hashes &hashes)
+{
+    return hashes.of(a) == hashes.of(b) && sameContent(a, b);
+}
+
+// Aligns two lists of same-named siblings: longest common subsequence by content, then
+// the leftovers between two anchors are paired in order (those are the changed ones).
+// Returns for every element of `as` the index of its partner in `bs`, or -1.
+std::vector<int> alignSiblings(const std::vector<const Element *> &as, const std::vector<const Element *> &bs,
+                               Hashes &hashes)
+{
+    const int n = int(as.size());
+    const int m = int(bs.size());
+    std::vector<int> partner(n, -1);
+    int head = 0;
+    while (head < n && head < m && equalElements(*as[head], *bs[head], hashes)) {
+        partner[head] = head;
+        ++head;
+    }
+    int tail = 0;
+    while (tail < n - head && tail < m - head && equalElements(*as[n - 1 - tail], *bs[m - 1 - tail], hashes)) {
+        partner[n - 1 - tail] = m - 1 - tail;
+        ++tail;
+    }
+    const int rn = n - head - tail;
+    const int rm = m - head - tail;
+    std::vector<int> anchor; // partner for the middle part, in a-relative indices
+    anchor.assign(rn, -1);
+    if (rn > 0 && rm > 0) {
+        // lcs[i][j]: length of the LCS of the middle parts starting at i and j.
+        std::vector<std::vector<int>> lcs(rn + 1, std::vector<int>(rm + 1, 0));
+        for (int i = rn - 1; i >= 0; --i) {
+            for (int j = rm - 1; j >= 0; --j) {
+                lcs[i][j] = equalElements(*as[head + i], *bs[head + j], hashes) ? lcs[i + 1][j + 1] + 1
+                                                                                  : std::max(lcs[i + 1][j], lcs[i][j + 1]);
+            }
+        }
+        int i = 0;
+        int j = 0;
+        while (i < rn && j < rm) {
+            if (equalElements(*as[head + i], *bs[head + j], hashes) && lcs[i][j] == lcs[i + 1][j + 1] + 1) {
+                anchor[i] = j;
+                ++i;
+                ++j;
+            } else if (lcs[i + 1][j] >= lcs[i][j + 1]) {
+                ++i;
+            } else {
+                ++j;
+            }
+        }
+    }
+    // Pair the unanchored elements of each gap in order.
+    int i = 0;
+    int j = 0;
+    while (i < rn || j < rm) {
+        if (i < rn && anchor[i] >= 0) {
+            partner[head + i] = head + anchor[i];
+            j = anchor[i] + 1;
+            ++i;
+            continue;
+        }
+        const int gapStartA = i;
+        while (i < rn && anchor[i] < 0)
+            ++i;
+        const int gapEndB = i < rn ? anchor[i] : rm;
+        int pairs = std::min(i - gapStartA, gapEndB - j);
+        for (int k = 0; k < pairs; ++k)
+            partner[head + gapStartA + k] = head + j + k;
+        j = gapEndB;
+        if (i >= rn && j >= rm)
+            break;
+    }
+    return partner;
+}
+
+void diffInto(const Element &a, const Element &b, QStringList &lines, Hashes &hashes)
+{
+    if (equalElements(a, b, hashes))
+        return;
     const QString where = a.path();
     for (const auto &attr : a.attributes) {
         bool found = false;
@@ -222,7 +338,7 @@ void diffInto(const Element &a, const Element &b, QStringList &lines)
                 continue;
             found = true;
             if (other.second != attr.second)
-                lines << QString("%1: attribute %2 %3 → %4").arg(where, attr.first, attr.second, other.second);
+                lines << QString("%1: attribute %2 %3 → %4").arg(where, attr.first, quoted(attr.second), quoted(other.second));
         }
         if (!found)
             lines << QString("%1: attribute %2 removed").arg(where, attr.first);
@@ -235,38 +351,52 @@ void diffInto(const Element &a, const Element &b, QStringList &lines)
             lines << QString("%1: attribute %2 added").arg(where, other.first);
     }
     if (a.text != b.text)
-        lines << QString("%1: text %2 → %3").arg(where, a.text, b.text);
+        lines << QString("%1: text %2 → %3").arg(where, quoted(a.text), quoted(b.text));
 
-    // Children are matched by name and occurrence number.
-    QHash<QString, int> seen;
-    for (const auto &c : a.children) {
-        const int n = seen[c->name]++;
-        const Element *match = nullptr;
-        int count = 0;
-        for (const auto &o : b.children) {
-            if (o->name == c->name && count++ == n) {
-                match = o.get();
-                break;
+    // Children are grouped by name once, then each group is aligned on its own.
+    QHash<QString, std::vector<int>> aByName;
+    QHash<QString, std::vector<int>> bByName;
+    for (size_t i = 0; i < a.children.size(); ++i)
+        aByName[a.children[i]->name].push_back(int(i));
+    for (size_t i = 0; i < b.children.size(); ++i)
+        bByName[b.children[i]->name].push_back(int(i));
+
+    std::vector<int> matchOfA(a.children.size(), -1);
+    std::vector<bool> usedB(b.children.size(), false);
+    for (auto it = aByName.cbegin(); it != aByName.cend(); ++it) {
+        std::vector<const Element *> as;
+        for (const int index : it.value())
+            as.push_back(a.children[index].get());
+        std::vector<const Element *> bs;
+        std::vector<int> bIndexes = bByName.value(it.key());
+        for (const int index : bIndexes)
+            bs.push_back(b.children[index].get());
+        const std::vector<int> partner = alignSiblings(as, bs, hashes);
+        for (size_t k = 0; k < partner.size(); ++k) {
+            if (partner[k] >= 0) {
+                matchOfA[it.value()[k]] = bIndexes[partner[k]];
+                usedB[bIndexes[partner[k]]] = true;
             }
         }
-        if (match)
-            diffInto(*c, *match, lines);
-        else
-            lines << QString("%1: removed").arg(c->path());
     }
-    seen.clear();
-    for (const auto &o : b.children) {
-        const int n = seen[o->name]++;
-        int count = 0;
-        bool inA = false;
-        for (const auto &c : a.children) {
-            if (c->name == o->name && count++ == n) {
-                inA = true;
-                break;
-            }
+
+    int lastB = -1;
+    bool reordered = false;
+    for (size_t i = 0; i < a.children.size(); ++i) {
+        if (matchOfA[i] < 0) {
+            lines << QString("%1: removed").arg(a.children[i]->path());
+            continue;
         }
-        if (!inA)
-            lines << QString("%1: added %2").arg(where, o->name);
+        if (matchOfA[i] < lastB)
+            reordered = true;
+        lastB = std::max(lastB, matchOfA[i]);
+        diffInto(*a.children[i], *b.children[matchOfA[i]], lines, hashes);
+    }
+    if (reordered)
+        lines << QString("%1: order of children changed").arg(where);
+    for (size_t i = 0; i < b.children.size(); ++i) {
+        if (!usedB[i])
+            lines << QString("%1: added %2").arg(where, b.children[i]->name);
     }
 }
 
@@ -336,8 +466,37 @@ QStringList diff(const Element &a, const Element &b)
     QStringList lines;
     if (a.name != b.name)
         lines << QString("%1: name %2 → %3").arg(a.path(), a.name, b.name);
-    diffInto(a, b, lines);
+    Hashes hashes;
+    diffInto(a, b, lines, hashes);
     return lines;
+}
+
+QString diffPktFiles(const QByteArray &a, const QByteArray &b, QString *error)
+{
+    QByteArray xml[2];
+    const QByteArray *inputs[2] = {&a, &b};
+    std::unique_ptr<Element> roots[2];
+    for (int i = 0; i < 2; ++i) {
+        // Raw XML starts with '<'; anything else is a container.
+        if (inputs[i]->trimmed().startsWith('<')) {
+            xml[i] = *inputs[i];
+        } else {
+            const Result decoded = decodePktFile(*inputs[i], &xml[i]);
+            if (!decoded.ok) {
+                if (error)
+                    *error = QString("%1: %2").arg(i == 0 ? "first file" : "second file", decoded.error);
+                return {};
+            }
+        }
+        QString parseError;
+        roots[i] = parse(xml[i], &parseError);
+        if (!roots[i]) {
+            if (error)
+                *error = QString("%1: %2").arg(i == 0 ? "first file" : "second file", parseError);
+            return {};
+        }
+    }
+    return diff(*roots[0], *roots[1]).join('\n');
 }
 
 } // namespace sim::ptxml
