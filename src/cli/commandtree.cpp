@@ -178,14 +178,21 @@ QString displayName(const QString &patternToken)
 
 std::optional<QString> expandInterfaceName(const QString &typed)
 {
-    static const QRegularExpression re("^([A-Za-z]+)\\s*(\\d+(?:/\\d+){0,2})$");
+    // Type, then a port number (up to three parts), optionally ".<subinterface>".
+    static const QRegularExpression re("^([A-Za-z]+)\\s*(\\d+(?:/\\d+){0,2})(\\.\\d+)?$");
     const QRegularExpressionMatch m = re.match(typed.trimmed());
     if (!m.hasMatch())
         return std::nullopt;
     const QString type = m.captured(1);
+    // "vlan 10": a VLAN interface has a plain number and no subinterfaces.
+    if (QString("Vlan").startsWith(type, Qt::CaseInsensitive) && type.size() >= 2) {
+        if (m.captured(2).contains('/') || !m.captured(3).isEmpty())
+            return std::nullopt;
+        return "Vlan" + m.captured(2);
+    }
     for (const QString &full : {QString("GigabitEthernet"), QString("FastEthernet"), QString("Serial")}) {
         if (full.startsWith(type, Qt::CaseInsensitive))
-            return full + m.captured(2);
+            return full + m.captured(2) + m.captured(3);
     }
     return std::nullopt;
 }

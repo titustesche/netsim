@@ -6,6 +6,7 @@
 #include "core/switch.h"
 
 #include <QJsonArray>
+#include <algorithm>
 
 namespace sim {
 
@@ -57,8 +58,18 @@ QJsonObject toJson(const Topology &topology)
             d["radioEnabled"] = ap->radioEnabled;
         }
         const bool multilayer = dev->kind() == DeviceKind::MultilayerSwitch;
+        const auto *sw = dynamic_cast<const MultilayerSwitch *>(dev.get()); // layer 2 and layer 3 switches
         if (multilayer)
-            d["ipRouting"] = static_cast<const MultilayerSwitch *>(dev.get())->ipRouting;
+            d["ipRouting"] = sw->ipRouting;
+        if (sw) {
+            QJsonArray vlans;
+            for (auto it = sw->vlans().begin(); it != sw->vlans().end(); ++it) {
+                if (it.key() != 1)
+                    vlans.append(QJsonObject{{"id", it.key()}, {"name", it.value()}});
+            }
+            if (!vlans.isEmpty())
+                d["vlans"] = vlans;
+        }
         d["hostname"] = dev->hostname;
         d["x"] = dev->x;
         d["y"] = dev->y;
@@ -71,8 +82,33 @@ QJsonObject toJson(const Topology &topology)
             i["adminUp"] = iface->adminUp;
             if (!iface->description.isEmpty())
                 i["description"] = iface->description;
-            if (multilayer)
+            if (multilayer && !iface->isVirtual())
                 i["switchport"] = iface->switchport;
+            if (iface->parent) {
+                i["parent"] = iface->parent->name;
+                i["dot1q"] = iface->dot1q;
+                if (iface->dot1qNative)
+                    i["native"] = true;
+            }
+            if (iface->svi > 0)
+                i["svi"] = iface->svi;
+            if (iface->switchport) {
+                // Only what differs from a default access port in VLAN 1.
+                if (iface->mode == SwitchportMode::Trunk)
+                    i["mode"] = "trunk";
+                if (iface->accessVlan != 1)
+                    i["accessVlan"] = iface->accessVlan;
+                if (iface->nativeVlan != 1)
+                    i["nativeVlan"] = iface->nativeVlan;
+                if (!iface->allowedVlans.isEmpty()) {
+                    QList<int> sorted(iface->allowedVlans.begin(), iface->allowedVlans.end());
+                    std::sort(sorted.begin(), sorted.end());
+                    QJsonArray allowed;
+                    for (int v : sorted)
+                        allowed.append(v);
+                    i["allowedVlans"] = allowed;
+                }
+            }
             if (iface->clockRate != 0)
                 i["clockRate"] = qint64(iface->clockRate);
             if (iface->media == PortMedia::Wireless) {
@@ -156,8 +192,15 @@ static Result build(const QJsonObject &json, Topology &t)
                 return fitted;
         }
         Router *router = dynamic_cast<Router *>(dev); // routers and multilayer switches
-        if (auto *mls = dynamic_cast<MultilayerSwitch *>(dev))
-            mls->ipRouting = d["ipRouting"].toBool(false);
+        auto *mls = dynamic_cast<MultilayerSwitch *>(dev);
+        if (mls) {
+            mls->ipRouting = mls->isLayer3() && d["ipRouting"].toBool(false);
+            for (const QJsonValue &vlanValue : d["vlans"].toArray()) {
+                const QJsonObject v = vlanValue.toObject();
+                if (!mls->createVlan(v["id"].toInt(-1), v["name"].toString()))
+                    return Result::fail(QString("Invalid VLAN in device %1").arg(dev->hostname));
+            }
+        }
         if (dev->kind() == DeviceKind::AccessPoint) {
             auto *ap = static_cast<AccessPoint *>(dev);
             ap->ssid = d["ssid"].toString("Default");
@@ -175,6 +218,16 @@ static Result build(const QJsonObject &json, Topology &t)
         for (const QJsonValue &ifaceValue : d["interfaces"].toArray()) {
             const QJsonObject i = ifaceValue.toObject();
             Interface *iface = dev->interface(i["name"].toString());
+            // Virtual interfaces are created from their description.
+            if (!iface && i.contains("svi") && mls)
+                mls->createVlanInterface(i["svi"].toInt(-1), &iface);
+            if (!iface && i.contains("parent") && router) {
+                Interface *parent = dev->interface(i["parent"].toString());
+                const int number = i["name"].toString().section('.', -1).toInt();
+                if (parent && router->addSubinterface(*parent, number, &iface) && i["dot1q"].toInt(0) > 0
+                    && !router->setEncapsulation(*iface, i["dot1q"].toInt(), i["native"].toBool(false)))
+                    iface = nullptr;
+            }
             if (!iface)
                 return Result::fail(QString("Unknown interface %1 in device %2")
                                         .arg(i["name"].toString(), dev->hostname));
@@ -183,8 +236,18 @@ static Result build(const QJsonObject &json, Topology &t)
             iface->clockRate = quint32(i["clockRate"].toInteger(0));
             iface->ssid = i["ssid"].toString();
             iface->wirelessKey = i["wirelessKey"].toString();
-            if (dev->kind() == DeviceKind::MultilayerSwitch)
+            if (dev->kind() == DeviceKind::MultilayerSwitch && !iface->isVirtual())
                 iface->switchport = i["switchport"].toBool(true);
+            if (iface->switchport) {
+                iface->mode = i["mode"].toString() == "trunk" ? SwitchportMode::Trunk : SwitchportMode::Access;
+                iface->accessVlan = i["accessVlan"].toInt(1);
+                iface->nativeVlan = i["nativeVlan"].toInt(1);
+                iface->allowedVlans.clear();
+                for (const QJsonValue &allowed : i["allowedVlans"].toArray())
+                    iface->allowedVlans.insert(allowed.toInt());
+                if (!MultilayerSwitch::validVlanId(iface->accessVlan) || !MultilayerSwitch::validVlanId(iface->nativeVlan))
+                    return Result::fail(QString("Invalid VLAN in device %1").arg(dev->hostname));
+            }
             if (!i.contains("address"))
                 continue;
             const auto address = Ipv4Address::parse(i["address"].toString());

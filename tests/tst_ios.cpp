@@ -326,8 +326,9 @@ private slots:
         QVERIFY(table.contains(QString("   1    %1    DYNAMIC     Fa0/2\n").arg(b->nic().mac.toCiscoString())));
         s.execute("clear mac address-table");
         QVERIFY(sw->macTable().empty());
-        s.execute("ping 10.0.0.1");
-        QCOMPARE(c.take(), QString("% No IP address configured on this device\n"));
+        s.execute("ping 10.0.0.1"); // no management address yet: nothing can be sent
+        QVERIFY(t.sim().runUntilIdle());
+        QVERIFY(c.take().contains("Success rate is 0 percent (0/5)"));
         QVERIFY(!s.busy());
         s.execute("show ip route");
         QVERIFY(c.take().contains("% Invalid input"));
@@ -336,7 +337,10 @@ private slots:
         QCOMPARE(s.prompt(), QString("Switch1(config-if)#"));
         c.take();
         s.execute("ip address 10.0.0.5 255.255.255.0");
-        QVERIFY(c.take().contains("% Invalid input"));
+        QCOMPARE(c.take(), QString("% IP addresses may not be configured on L2 links\n"));
+        s.execute("no switchport"); // layer 2 switch: no routed ports, only "no switchport access vlan"
+        QCOMPARE(c.take(), QString("% Incomplete command.\n"));
+        QVERIFY(port(sw, 0).switchport);
         s.execute("shutdown");
         QVERIFY(!port(sw, 0).adminUp);
         QVERIFY(!a->nic().isUp());

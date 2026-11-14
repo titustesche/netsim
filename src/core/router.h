@@ -27,6 +27,13 @@ public:
     Result setInterfaceAddress(Interface &iface, Ipv4Address address, int prefix);
     void clearInterfaceAddress(Interface &iface);
 
+    // Subinterfaces ("router on a stick"): one per VLAN on a port cabled to a trunk.
+    // `number` is the part after the dot; the VLAN is set with setEncapsulation().
+    Result addSubinterface(Interface &parent, int number, Interface **created = nullptr);
+    void removeSubinterface(Interface &subinterface);
+    Result setEncapsulation(Interface &subinterface, int vlan, bool native = false);
+    Interface *subinterfaceFor(const Interface &parent, std::optional<quint16> tag) const;
+
     Result addStaticRoute(Ipv4Network network, Ipv4Address nextHop);
     bool removeStaticRoute(Ipv4Network network, Ipv4Address nextHop);
     const std::vector<Route> &staticRoutes() const { return m_static; }

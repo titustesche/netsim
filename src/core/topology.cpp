@@ -6,6 +6,7 @@
 #include "core/switch.h"
 
 #include <QHash>
+#include <QPair>
 #include <QSet>
 #include <algorithm>
 #include <cmath>
@@ -166,6 +167,8 @@ Result Topology::connect(Interface &a, Interface &b, std::optional<CableType> ty
         return Result::fail("Cannot connect a device to itself");
     if (a.link || b.link)
         return Result::fail("Interface already connected");
+    if (a.isVirtual() || b.isVirtual())
+        return Result::fail("Only physical ports can be cabled");
     if (a.media == PortMedia::Wireless || b.media == PortMedia::Wireless)
         return Result::fail("Wireless ports connect by themselves: set the same SSID on the computer and the access point");
     if (!type) {
@@ -228,11 +231,11 @@ std::optional<std::pair<Interface *, Interface *>> Topology::freePortPair(const 
 {
     bool aHasFree = false, bHasFree = false;
     for (const auto &pa : a.interfaces()) {
-        if (pa->link || pa->media == PortMedia::Wireless || (type && pa->media != cableMedia(*type)))
+        if (pa->link || pa->isVirtual() || pa->media == PortMedia::Wireless || (type && pa->media != cableMedia(*type)))
             continue;
         aHasFree = true;
         for (const auto &pb : b.interfaces()) {
-            if (pb->link || pb->media == PortMedia::Wireless || (type && pb->media != cableMedia(*type)))
+            if (pb->link || pb->isVirtual() || pb->media == PortMedia::Wireless || (type && pb->media != cableMedia(*type)))
                 continue;
             bHasFree = true;
             if (pa->media == pb->media)
@@ -324,25 +327,69 @@ void Topology::clear()
 std::vector<Interface *> Topology::broadcastDomain(const Interface &start) const
 {
     std::vector<Interface *> result;
-    QSet<const Device *> visitedSwitches;
-    std::vector<const Interface *> frontier{&start};
+    const auto add = [&](Interface *iface) {
+        if (iface && iface != &start && std::find(result.begin(), result.end(), iface) == result.end())
+            result.push_back(iface);
+    };
+    // A frame leaving `out` on its cable, with or without an 802.1Q tag.
+    struct Hop {
+        const Interface *out;
+        std::optional<quint16> tag;
+    };
+    std::vector<Hop> frontier;
+    QSet<QPair<const Device *, int>> visited; // (switch, VLAN); hubs use VLAN -1 - tag
+
+    // Everything a switch does with a frame in `vlan`: its own VLAN interface hears it,
+    // and it goes out of every other port carrying the VLAN.
+    const auto spread = [&](const Device *sw, int vlan, const Interface *ingress) {
+        if (visited.contains({sw, vlan}))
+            return;
+        visited.insert({sw, vlan});
+        for (const auto &port : sw->interfaces()) {
+            if (port->svi == vlan)
+                add(port.get());
+            if (port.get() == ingress || !port->isBridging() || !port->carriesVlan(vlan))
+                continue;
+            const bool tagged = port->mode == SwitchportMode::Trunk && vlan != port->nativeVlan;
+            frontier.push_back({port.get(), tagged ? std::optional<quint16>(quint16(vlan)) : std::nullopt});
+        }
+    };
+
+    if (start.svi > 0) {
+        spread(start.device, start.svi, nullptr);
+    } else if (start.parent) {
+        frontier.push_back({start.parent, start.dot1qNative ? std::nullopt : std::optional<quint16>(quint16(start.dot1q))});
+    } else {
+        frontier.push_back({&start, std::nullopt});
+    }
+
     while (!frontier.empty()) {
-        const Interface *iface = frontier.back();
+        const Hop hop = frontier.back();
         frontier.pop_back();
-        Interface *peer = iface->peer();
+        Interface *peer = hop.out->peer();
         if (!peer)
             continue;
-        if (!peer->isBridging()) {
-            if (peer != &start && std::find(result.begin(), result.end(), peer) == result.end())
-                result.push_back(peer);
-            continue;
-        }
-        if (visitedSwitches.contains(peer->device))
-            continue;
-        visitedSwitches.insert(peer->device);
-        for (const auto &port : peer->device->interfaces()) {
-            if (port.get() != peer && port->isBridging())
-                frontier.push_back(port.get());
+        const Device *dev = peer->device;
+        if (dev->kind() == DeviceKind::Hub) {
+            const int key = -1 - (hop.tag ? int(*hop.tag) : 0);
+            if (visited.contains({dev, key}))
+                continue;
+            visited.insert({dev, key});
+            for (const auto &port : dev->interfaces()) {
+                if (port.get() != peer)
+                    frontier.push_back({port.get(), hop.tag}); // a hub repeats the frame as it is
+            }
+        } else if (peer->isBridging()) {
+            if (const auto vlan = Bridge::classify(*peer, hop.tag))
+                spread(dev, *vlan, peer);
+        } else if (const Router *router = dynamic_cast<const Router *>(dev)) {
+            Interface *sub = router->subinterfaceFor(*peer, hop.tag);
+            if (sub)
+                add(sub);
+            else if (!hop.tag)
+                add(peer);
+        } else if (!hop.tag) {
+            add(peer);
         }
     }
     return result;
@@ -408,10 +455,11 @@ std::vector<Diagnostic> Topology::diagnostics() const
         if (dev->kind() != DeviceKind::MultilayerSwitch)
             continue;
         const auto *mls = static_cast<const MultilayerSwitch *>(dev.get());
-        const bool hasRoutedAddress = std::any_of(dev->interfaces().begin(), dev->interfaces().end(),
-                                                  [](const auto &i) { return i->hasAddress; });
-        if (hasRoutedAddress && !mls->ipRouting)
-            out.push_back({dev->id(), "IP routing is disabled: routed ports will not forward between networks"});
+        const auto addressed = std::count_if(dev->interfaces().begin(), dev->interfaces().end(),
+                                             [](const auto &i) { return i->hasAddress; });
+        // One address is just management; two or more are meant to be routed between.
+        if (addressed >= 2 && !mls->ipRouting)
+            out.push_back({dev->id(), "IP routing is disabled: this switch will not forward between its networks"});
     }
 
     for (const auto &l : m_links) {
@@ -430,6 +478,56 @@ std::vector<Diagnostic> Topology::diagnostics() const
                            QString("%1 (%2) and %3 %4 (%5) are in different subnets")
                                .arg(a->name, a->network().toString(), b->device->hostname, b->name,
                                     b->network().toString())});
+        }
+    }
+
+    // VLAN mistakes on switch-to-switch and switch-to-router cables.
+    for (const auto &l : m_links) {
+        const Interface *a = l->a;
+        const Interface *b = l->b;
+        const bool aSwitch = a->switchport, bSwitch = b->switchport;
+        const auto trunk = [](const Interface *i) { return i->mode == SwitchportMode::Trunk; };
+        if (aSwitch && bSwitch) {
+            if (trunk(a) != trunk(b)) {
+                const Interface *t = trunk(a) ? a : b;
+                const Interface *o = trunk(a) ? b : a;
+                out.push_back({t->device->id(), QString("%1 is a trunk but %2 %3 at the other end is an access port")
+                                                     .arg(t->name, o->device->hostname, o->name)});
+            } else if (trunk(a) && a->nativeVlan != b->nativeVlan) {
+                out.push_back({a->device->id(), QString("Native VLAN mismatch: %1 uses %2, %3 %4 uses %5")
+                                                     .arg(a->name).arg(a->nativeVlan).arg(b->device->hostname, b->name).arg(b->nativeVlan)});
+            } else if (!trunk(a) && a->accessVlan != b->accessVlan) {
+                out.push_back({a->device->id(), QString("%1 is in VLAN %2 but %3 %4 is in VLAN %5: the cable joins the two VLANs")
+                                                     .arg(a->name).arg(a->accessVlan).arg(b->device->hostname, b->name).arg(b->accessVlan)});
+            }
+        }
+        // Router-on-a-stick needs a trunk on the switch side.
+        for (const auto &[routerPort, switchPort] : {std::pair(a, b), std::pair(b, a)}) {
+            if (!switchPort->switchport || routerPort->isBridging())
+                continue;
+            bool hasSubinterfaces = false;
+            for (const auto &iface : routerPort->device->interfaces())
+                hasSubinterfaces = hasSubinterfaces || (iface->parent == routerPort && iface->dot1q > 0 && !iface->dot1qNative);
+            if (hasSubinterfaces && !trunk(switchPort)) {
+                out.push_back({switchPort->device->id(),
+                               QString("%1 must be a trunk: %2 %3 uses VLAN subinterfaces")
+                                   .arg(switchPort->name, routerPort->device->hostname, routerPort->name)});
+            }
+        }
+    }
+    // VLANs in use on a switch's ports but missing from its VLAN database.
+    for (const auto &dev : m_devices) {
+        const auto *sw = dynamic_cast<const MultilayerSwitch *>(dev.get());
+        if (!sw)
+            continue;
+        QSet<int> reported;
+        for (const auto &port : dev->interfaces()) {
+            if (port->switchport && port->mode == SwitchportMode::Access && port->link
+                && !sw->vlans().contains(port->accessVlan) && !reported.contains(port->accessVlan)) {
+                reported.insert(port->accessVlan);
+                out.push_back({dev->id(), QString("VLAN %1 is assigned to %2 but does not exist on this switch")
+                                              .arg(port->accessVlan).arg(port->name)});
+            }
         }
     }
 

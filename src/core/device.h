@@ -3,6 +3,7 @@
 #include "core/catalog.h"
 #include "core/simulator.h"
 
+#include <QSet>
 #include <memory>
 #include <vector>
 
@@ -40,6 +41,8 @@ struct Link {
 // a straight-through cable.
 std::optional<CableType> autoCable(const Interface &a, const Interface &b);
 
+enum class SwitchportMode { Access, Trunk };
+
 class Interface {
 public:
     QString name;
@@ -55,8 +58,25 @@ public:
     PortMedia media = PortMedia::Copper;
     // Copper pinout: switches and hubs are MDI-X, hosts and routers MDI.
     bool mdix = false;
-    // Layer 2 port of a multilayer switch (bridged, no IP address).
+    // Layer 2 port of a switch (bridged, no IP address).
     bool switchport = false;
+    // Switchports: an access port belongs to one VLAN; a trunk carries many, tagged
+    // with 802.1Q except for its native VLAN.
+    SwitchportMode mode = SwitchportMode::Access;
+    int accessVlan = 1;
+    int nativeVlan = 1;
+    QSet<int> allowedVlans; // trunks; empty = all VLANs
+    bool carriesVlan(int vlan) const;
+
+    // Virtual interfaces have no cable of their own:
+    //  - a subinterface (parent set) sends and receives frames of one VLAN on its
+    //    parent's cable ("router on a stick");
+    //  - a VLAN interface (svi > 0) is the switch's own layer 3 presence in a VLAN.
+    Interface *parent = nullptr;
+    int dot1q = 0;          // subinterface: its VLAN (0 = not configured yet)
+    bool dot1qNative = false;
+    int svi = 0;
+    bool isVirtual() const { return parent != nullptr || svi > 0; }
     // Module slot this port belongs to, or -1 for a built-in port.
     int slot = -1;
     quint32 clockRate = 0; // serial ports; informational
@@ -101,6 +121,8 @@ public:
 
     // The IP side of the device, if it has one (PCs, routers, multilayer switches).
     virtual IpStack *ipStack() { return nullptr; }
+    // Operational state of a VLAN interface (decided by the switch that owns it).
+    virtual bool vlanInterfaceUp(const Interface &) const { return false; }
 
     // Slot-in modules: slot number -> module id. Changing a module removes the old
     // module's ports (the topology unplugs their cables first).
@@ -123,6 +145,11 @@ public:
 
 protected:
     Interface &addInterface(const QString &name, bool adminUp);
+    // Inserts a (virtual) interface after `after`, or at the end.
+    Interface &insertInterface(std::unique_ptr<Interface> iface, const Interface *after = nullptr);
+    void removeInterface(Interface &iface);
+    // Sends a frame from a VLAN interface. Devices without VLAN interfaces never get here.
+    virtual void sendFromVlanInterface(Interface &, const EthernetFrame &, TraceAction) {}
     // Creates the model's built-in ports. Called by subclass constructors.
     void createModelPorts(bool adminUp, bool mdix, bool switchport = false);
     // Defaults for ports added later by a module.

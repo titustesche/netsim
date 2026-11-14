@@ -25,7 +25,7 @@ public:
     bool busy() const override { return m_busy; }
 
 private:
-    enum class Mode { UserExec, PrivExec, Config, ConfigIf };
+    enum class Mode { UserExec, PrivExec, Config, ConfigIf, ConfigVlan };
 
     const std::vector<CommandSpec> &tree(Mode mode) const;
     void buildTrees();
@@ -43,20 +43,30 @@ private:
     void showArp();
     void showMacTable();
     void showInterfaces();
+    void showVlanBrief();
+    void showInterfacesTrunk();
+    void removeInterfaceCommand(const QString &name);
+    void enterVlan(const QString &id);
+    // Parses a VLAN number, printing the IOS error if it is not one.
+    std::optional<int> vlanNumber(const QString &text);
+    // The interface being configured is a switchport (else prints why the command does not apply).
+    bool requireSwitchport();
     void enterInterface(const QString &name);
     void setShutdown(bool shutdown);
     void ipAddress(const QString &address, const QString &mask);
     void ipRoute(const QStringList &args, bool remove);
 
     Device &m_device;
-    Router *m_router = nullptr;           // routers and multilayer switches
-    Switch *m_switch = nullptr;           // layer 2 switches
-    MultilayerSwitch *m_mls = nullptr;
-    bool hasMacTable() const { return m_switch || m_mls; }
+    Router *m_router = nullptr;           // every IOS device has an IP stack
+    MultilayerSwitch *m_sw = nullptr;     // set for layer 2 and layer 3 switches
+    bool m_isRouter = false;              // a router proper (not a switch)
+    bool m_layer3 = false;                // can route: routers and layer 3 switches
+    bool hasMacTable() const { return m_sw != nullptr; }
     std::vector<Bridge::Entry> macEntries() const;
+    int m_vlanId = 0;                     // VLAN being configured in config-vlan mode
     Mode m_mode = Mode::UserExec;
     Interface *m_interface = nullptr;
-    std::vector<CommandSpec> m_user, m_priv, m_config, m_configIf;
+    std::vector<CommandSpec> m_user, m_priv, m_config, m_configIf, m_configVlan;
     std::unique_ptr<PingProcess> m_ping;
     std::unique_ptr<TracerouteProcess> m_trace;
     bool m_busy = false;

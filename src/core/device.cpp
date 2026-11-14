@@ -2,6 +2,8 @@
 
 #include "core/topology.h"
 
+#include <algorithm>
+
 namespace sim {
 
 Interface *Interface::peer() const
@@ -13,13 +15,26 @@ Interface *Interface::peer() const
 
 bool Interface::isUp() const
 {
+    if (parent)
+        return adminUp && dot1q > 0 && parent->isUp();
+    if (svi > 0)
+        return adminUp && device->vlanInterfaceUp(*this);
     const Interface *other = peer();
     return adminUp && other && other->adminUp && link->compatible();
+}
+
+bool Interface::carriesVlan(int vlan) const
+{
+    if (mode == SwitchportMode::Access)
+        return accessVlan == vlan;
+    return allowedVlans.isEmpty() || allowedVlans.contains(vlan);
 }
 
 bool Interface::isBridging() const
 {
     const DeviceKind kind = device->kind();
+    if (isVirtual())
+        return false;
     return kind == DeviceKind::Switch || kind == DeviceKind::Hub || kind == DeviceKind::AccessPoint || switchport;
 }
 
@@ -93,6 +108,7 @@ QString Interface::shortName() const
     n.replace("FastEthernet", "Fa");
     n.replace("Serial", "Se");
     n.replace("Wireless", "Wl");
+    n.replace("Vlan", "Vl");
     return n;
 }
 
@@ -133,7 +149,7 @@ Result Device::setModuleUncabled(int slot, const QString &moduleId)
             return Result::fail(QString("Module %1 does not fit a %2").arg(moduleId, m_model.displayName));
     }
     for (auto it = m_interfaces.begin(); it != m_interfaces.end();) {
-        if ((*it)->slot == slot) {
+        if ((*it)->slot == slot) { // includes the subinterfaces of the module's ports
             interfaceRemoved(**it);
             it = m_interfaces.erase(it);
         } else {
@@ -180,7 +196,7 @@ Interface *Device::interface(const QString &name) const
 Interface *Device::firstFreeInterface() const
 {
     for (const auto &iface : m_interfaces) {
-        if (!iface->link)
+        if (!iface->link && !iface->isVirtual())
             return iface.get(); // callers that care about media use Topology::freePortPair
     }
     return nullptr;
@@ -210,12 +226,44 @@ void Device::traceEvent(Interface *iface, TraceAction action, const EthernetFram
     sim().trace(std::move(entry));
 }
 
-void Device::send(Interface &out, const EthernetFrame &frame, TraceAction action)
+Interface &Device::insertInterface(std::unique_ptr<Interface> iface, const Interface *after)
 {
-    if (!out.isUp()) {
-        traceEvent(&out, TraceAction::Dropped, frame, "interface down");
+    iface->device = this;
+    auto position = m_interfaces.end();
+    if (after) {
+        position = std::find_if(m_interfaces.begin(), m_interfaces.end(),
+                                [&](const auto &i) { return i.get() == after; });
+        if (position != m_interfaces.end())
+            ++position;
+    }
+    return **m_interfaces.insert(position, std::move(iface));
+}
+
+void Device::removeInterface(Interface &iface)
+{
+    const auto it = std::find_if(m_interfaces.begin(), m_interfaces.end(),
+                                 [&](const auto &i) { return i.get() == &iface; });
+    if (it == m_interfaces.end())
+        return;
+    interfaceRemoved(iface);
+    m_interfaces.erase(it);
+}
+
+void Device::send(Interface &sender, const EthernetFrame &original, TraceAction action)
+{
+    if (!sender.isUp()) {
+        traceEvent(&sender, TraceAction::Dropped, original, "interface down");
         return;
     }
+    if (sender.svi > 0) {
+        sendFromVlanInterface(sender, original, action);
+        return;
+    }
+    // A subinterface uses its parent's cable and tags its frames with its VLAN.
+    Interface &out = sender.parent ? *sender.parent : sender;
+    EthernetFrame frame = original;
+    if (sender.parent)
+        frame.vlan = sender.dot1qNative ? std::nullopt : std::optional<quint16>(quint16(sender.dot1q));
     if (out.inFlight >= kMaxFramesInFlight) {
         traceEvent(&out, TraceAction::Dropped, frame, "link congested");
         return;

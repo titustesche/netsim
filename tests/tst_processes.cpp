@@ -110,10 +110,10 @@ private slots:
         // Source is 10.0.2.1, which PC2's side can route back to.
         QCOMPARE(log.received, 5);
     }
-    void pingFromSwitchFinishesImmediately()
+    void pingFromDeviceWithoutIpFinishesImmediately()
     {
         Topology t;
-        Switch *sw = addSwitch(t);
+        Device *sw = t.addDevice(DeviceKind::Hub);
         PingProcess ping(ipHostOf(*sw), ip("10.0.0.1"), 4);
         PingLog log;
         log.attach(ping);

@@ -17,6 +17,8 @@ Result Router::setInterfaceAddress(Interface &iface, Ipv4Address address, int pr
 {
     if (iface.switchport)
         return Result::fail("IP addresses may not be configured on L2 links");
+    if (iface.parent && iface.dot1q == 0)
+        return Result::fail("Configure the VLAN of this subinterface first (encapsulation dot1Q)");
     const Result valid = validateHostAddress(address, prefix);
     if (!valid)
         return valid;
@@ -171,20 +173,109 @@ void Router::forward(Interface &in, const EthernetFrame &frame, Ipv4Packet packe
     m_ip.sendVia(*route->iface, route->connected ? packet.dst : route->nextHop, packet, TraceAction::Forwarded);
 }
 
-void Router::receive(Interface &in, const EthernetFrame &frame)
+Result Router::addSubinterface(Interface &parent, int number, Interface **created)
 {
-    if (!in.hasAddress) {
-        traceEvent(&in, TraceAction::Dropped, frame, "no IP address on interface");
+    if (parent.isVirtual() || parent.switchport)
+        return Result::fail("Subinterfaces belong to a routed physical port");
+    if (number < 1 || number > 4094)
+        return Result::fail("Subinterface numbers range from 1 to 4094");
+    const QString name = QString("%1.%2").arg(parent.name).arg(number);
+    Interface *existing = interface(name);
+    if (!existing) {
+        auto sub = std::make_unique<Interface>();
+        sub->name = name;
+        sub->parent = &parent;
+        sub->mac = parent.mac;
+        sub->media = parent.media;
+        sub->slot = parent.slot;
+        sub->adminUp = true;
+        // After the parent and its existing subinterfaces.
+        const Interface *after = &parent;
+        for (const auto &iface : interfaces()) {
+            if (iface->parent == &parent)
+                after = iface.get();
+        }
+        existing = &insertInterface(std::move(sub), after);
+        topology().notifyChanged();
+    }
+    if (created)
+        *created = existing;
+    return Result::success();
+}
+
+void Router::removeSubinterface(Interface &subinterface)
+{
+    if (!subinterface.parent)
+        return;
+    removeInterface(subinterface);
+    topology().notifyChanged();
+}
+
+Result Router::setEncapsulation(Interface &subinterface, int vlan, bool native)
+{
+    if (!subinterface.parent)
+        return Result::fail("Only subinterfaces carry a VLAN tag");
+    if (vlan < 1 || vlan > 4094)
+        return Result::fail("VLAN numbers range from 1 to 4094");
+    for (const auto &other : interfaces()) {
+        if (other.get() != &subinterface && other->parent == subinterface.parent && other->dot1q == vlan)
+            return Result::fail(QString("VLAN %1 is already used by %2").arg(vlan).arg(other->name));
+    }
+    subinterface.dot1q = vlan;
+    subinterface.dot1qNative = native;
+    m_ip.interfaceDown(subinterface);
+    topology().notifyChanged();
+    return Result::success();
+}
+
+Interface *Router::subinterfaceFor(const Interface &parent, std::optional<quint16> tag) const
+{
+    for (const auto &iface : interfaces()) {
+        if (iface->parent != &parent || iface->dot1q == 0)
+            continue;
+        if (tag ? (!iface->dot1qNative && iface->dot1q == int(*tag)) : iface->dot1qNative)
+            return iface.get();
+    }
+    return nullptr;
+}
+
+void Router::receive(Interface &port, const EthernetFrame &tagged)
+{
+    // A tagged frame belongs to the subinterface of that VLAN; an untagged one to the
+    // native subinterface if there is one, else to the port itself.
+    Interface *in = &port;
+    if (!port.isVirtual()) {
+        Interface *sub = subinterfaceFor(port, tagged.vlan);
+        if (sub) {
+            in = sub;
+        } else if (tagged.vlan) {
+            traceEvent(&port, TraceAction::Dropped, tagged, QString("no subinterface for VLAN %1").arg(*tagged.vlan));
+            return;
+        }
+    }
+    EthernetFrame frame = tagged;
+    frame.vlan.reset();
+    if (!in->adminUp) {
+        traceEvent(in, TraceAction::Dropped, frame, "interface down");
         return;
     }
-    if (!m_ip.handleFrame(in, frame))
-        forward(in, frame, *frame.ip());
+    if (!in->hasAddress) {
+        traceEvent(in, TraceAction::Dropped, frame, "no IP address on interface");
+        return;
+    }
+    if (!m_ip.handleFrame(*in, frame))
+        forward(*in, frame, *frame.ip());
 }
 
 void Router::linkStateChanged(Interface &iface)
 {
-    if (!iface.isUp())
-        m_ip.interfaceDown(iface);
+    if (iface.isUp())
+        return;
+    m_ip.interfaceDown(iface);
+    for (const auto &sub : interfaces()) {
+        if (sub->parent == &iface)
+            m_ip.interfaceDown(*sub);
+    }
 }
 
 } // namespace sim

@@ -77,6 +77,11 @@ bool Pc::sendPacket(Ipv4Packet packet)
 
 void Pc::receive(Interface &in, const EthernetFrame &frame)
 {
+    if (frame.vlan) {
+        // Usually a computer plugged into a trunk port.
+        traceEvent(&in, TraceAction::Dropped, frame, "unexpected VLAN tag");
+        return;
+    }
     if (!m_ip.handleFrame(in, frame))
         traceEvent(&in, TraceAction::Dropped, frame, "not addressed to this host");
 }

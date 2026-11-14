@@ -3,6 +3,7 @@
 #include "core/topology.h"
 
 #include <QRegularExpression>
+#include <algorithm>
 
 namespace sim {
 
@@ -14,9 +15,9 @@ static QString msec(Time rtt)
 IosSession::IosSession(Device &device) : m_device(device)
 {
     m_router = dynamic_cast<Router *>(&device);
-    m_mls = dynamic_cast<MultilayerSwitch *>(&device);
-    if (device.kind() == DeviceKind::Switch)
-        m_switch = static_cast<Switch *>(&device);
+    m_sw = dynamic_cast<MultilayerSwitch *>(&device);
+    m_isRouter = device.kind() == DeviceKind::Router;
+    m_layer3 = m_isRouter || (m_sw && m_sw->isLayer3());
     buildTrees();
 }
 
@@ -28,7 +29,8 @@ QString IosSession::prompt() const
     case Mode::UserExec: return m_device.hostname + ">";
     case Mode::PrivExec: return m_device.hostname + "#";
     case Mode::Config: return m_device.hostname + "(config)#";
-    case Mode::ConfigIf: return m_device.hostname + "(config-if)#";
+    case Mode::ConfigIf: return m_device.hostname + (m_interface && m_interface->parent ? "(config-subif)#" : "(config-if)#");
+    case Mode::ConfigVlan: return m_device.hostname + "(config-vlan)#";
     }
     return {};
 }
@@ -40,6 +42,7 @@ const std::vector<CommandSpec> &IosSession::tree(Mode mode) const
     case Mode::PrivExec: return m_priv;
     case Mode::Config: return m_config;
     case Mode::ConfigIf: return m_configIf;
+    case Mode::ConfigVlan: return m_configVlan;
     }
     return m_user;
 }
@@ -68,30 +71,47 @@ void IosSession::addExecCommands(std::vector<CommandSpec> &specs, bool privilege
                      [this](const QStringList &) { showIpInterfaceBrief(); }});
     specs.push_back({"show interfaces", "Interface status and configuration",
                      [this](const QStringList &) { showInterfaces(); }});
-    if (m_router) {
+    specs.push_back({"show arp", "ARP table", [this](const QStringList &) { showArp(); }});
+    if (m_layer3)
         specs.push_back({"show ip route", "IP routing table", [this](const QStringList &) { showIpRoute(); }});
-        specs.push_back({"show arp", "ARP table", [this](const QStringList &) { showArp(); }});
-    }
-    if (hasMacTable()) {
+    if (m_sw) {
         specs.push_back({"show mac address-table", "MAC forwarding table",
                          [this](const QStringList &) { showMacTable(); }});
+        specs.push_back({"show vlan brief", "VTP all VLAN status in brief", [this](const QStringList &) { showVlanBrief(); }});
+        specs.push_back({"show vlan", "VLAN status", [this](const QStringList &) { showVlanBrief(); }});
+        specs.push_back({"show interfaces trunk", "Show interface trunk information",
+                         [this](const QStringList &) { showInterfacesTrunk(); }});
     }
     if (!privileged)
         return;
     specs.push_back({"show running-config", "Current operating configuration",
                      [this](const QStringList &) { showRunningConfig(); }});
-    if (m_router) {
-        specs.push_back({"clear arp-cache", "Delete all ARP table entries",
-                         [this](const QStringList &) { m_router->ip().clearArp(); }});
+    specs.push_back({"clear arp-cache", "Delete all ARP table entries",
+                     [this](const QStringList &) { m_router->ip().clearArp(); }});
+    if (m_sw) {
+        specs.push_back({"clear mac address-table", "Delete all MAC table entries",
+                         [this](const QStringList &) { m_sw->bridge().clear(); }});
     }
-    if (hasMacTable()) {
-        specs.push_back({"clear mac address-table", "Delete all MAC table entries", [this](const QStringList &) {
-                             if (m_switch)
-                                 m_switch->clearMacTable();
-                             else
-                                 m_mls->bridge().clear();
-                         }});
+}
+
+std::optional<int> IosSession::vlanNumber(const QString &text)
+{
+    bool ok = false;
+    const int vlan = text.toInt(&ok);
+    if (!ok || !MultilayerSwitch::validVlanId(vlan)) {
+        out("% Invalid VLAN number: use 1 to 4094\n");
+        return std::nullopt;
     }
+    return vlan;
+}
+
+bool IosSession::requireSwitchport()
+{
+    if (m_interface->switchport)
+        return true;
+    out(m_interface->isVirtual() ? "% This command applies only to physical switch ports\n"
+                                 : "% This is a routed port; use \"switchport\" first\n");
+    return false;
 }
 
 void IosSession::buildTrees()
@@ -111,7 +131,7 @@ void IosSession::buildTrees()
     m_priv.push_back({"enable", "Turn on privileged commands", [](const QStringList &) {}});
     addExecCommands(m_priv, true);
 
-    // ---- configuration modes share these ----
+    // ---- every configuration mode shares these ----
     const auto addCommon = [this](std::vector<CommandSpec> &specs) {
         specs.push_back({"interface <interface>", "Select an interface to configure",
                          [this](const QStringList &a) { enterInterface(a[0]); }});
@@ -131,40 +151,145 @@ void IosSession::buildTrees()
                             m_device.topology().notifyChanged();
                             stateChanged();
                         }});
-    if (m_router) {
+    m_config.push_back({"no interface <interface>", "Remove a subinterface or VLAN interface",
+                        [this](const QStringList &a) { removeInterfaceCommand(a[0]); }});
+    if (m_layer3) {
         m_config.push_back({"ip route <ip> <mask> <ip>", "Establish a static route",
                             [this](const QStringList &a) { ipRoute(a, false); }});
         m_config.push_back({"no ip route <ip> <mask> <ip>", "Remove a static route",
                             [this](const QStringList &a) { ipRoute(a, true); }});
     }
-    if (m_mls) {
-        m_config.push_back({"ip routing", "Enable IP routing", [this](const QStringList &) { m_mls->setIpRouting(true); }});
-        m_config.push_back({"no ip routing", "Disable IP routing", [this](const QStringList &) { m_mls->setIpRouting(false); }});
+    if (m_sw) {
+        m_config.push_back({"vlan <word>", "VLAN commands", [this](const QStringList &a) { enterVlan(a[0]); }});
+        m_config.push_back({"no vlan <word>", "Delete a VLAN", [this](const QStringList &a) {
+                                if (const auto vlan = vlanNumber(a[0])) {
+                                    const Result removed = m_sw->removeVlan(*vlan);
+                                    if (!removed)
+                                        out(QString("% %1\n").arg(removed.error));
+                                }
+                            }});
+        if (m_sw->isLayer3()) {
+            m_config.push_back({"ip routing", "Enable IP routing", [this](const QStringList &) { m_sw->setIpRouting(true); }});
+            m_config.push_back({"no ip routing", "Disable IP routing", [this](const QStringList &) { m_sw->setIpRouting(false); }});
+        } else {
+            // A layer 2 switch reaches other networks through one gateway: a default route for its own traffic.
+            m_config.push_back({"ip default-gateway <ip>", "Specify default gateway (if not routing IP)",
+                                [this](const QStringList &a) {
+                                    for (const Route &old : std::vector<Route>(m_router->staticRoutes()))
+                                        m_router->removeStaticRoute(old.network, old.nextHop);
+                                    m_router->addStaticRoute(Ipv4Network(Ipv4Address(), 0), *Ipv4Address::parse(a[0]));
+                                }});
+            m_config.push_back({"no ip default-gateway", "Remove the default gateway", [this](const QStringList &) {
+                                    for (const Route &old : std::vector<Route>(m_router->staticRoutes()))
+                                        m_router->removeStaticRoute(old.network, old.nextHop);
+                                }});
+        }
     }
     m_config.push_back({"exit", "Exit from configure mode", [this](const QStringList &) { setMode(Mode::PrivExec); }});
     addCommon(m_config);
 
+    // ---- VLAN configuration ----
+    m_configVlan.push_back({"name <word>", "Ascii name of the VLAN", [this](const QStringList &a) {
+                                m_sw->createVlan(m_vlanId, a[0]);
+                            }});
+    m_configVlan.push_back({"vlan <word>", "VLAN commands", [this](const QStringList &a) { enterVlan(a[0]); }});
+    m_configVlan.push_back({"exit", "Apply changes and exit", [this](const QStringList &) { setMode(Mode::Config); }});
+    addCommon(m_configVlan);
+
     // ---- interface configuration ----
-    if (m_router) {
-        m_configIf.push_back({"ip address <ip> <mask>", "Set the IP address of the interface",
-                              [this](const QStringList &a) { ipAddress(a[0], a[1]); }});
-        m_configIf.push_back({"no ip address", "Remove the IP address", [this](const QStringList &) {
+    m_configIf.push_back({"ip address <ip> <mask>", "Set the IP address of the interface",
+                          [this](const QStringList &a) { ipAddress(a[0], a[1]); }});
+    m_configIf.push_back({"no ip address", "Remove the IP address", [this](const QStringList &) {
+                              if (!m_interface->switchport)
                                   m_router->clearInterfaceAddress(*m_interface);
+                          }});
+    if (m_sw) {
+        if (m_sw->isLayer3()) {
+            m_configIf.push_back({"switchport", "Make this a layer 2 port", [this](const QStringList &) {
+                                      const Result r = m_sw->setSwitchport(*m_interface, true);
+                                      if (!r)
+                                          out(QString("% %1\n").arg(r.error));
+                                  }});
+            m_configIf.push_back({"no switchport", "Make this a routed (layer 3) port", [this](const QStringList &) {
+                                      const Result r = m_sw->setSwitchport(*m_interface, false);
+                                      if (!r)
+                                          out(QString("% %1\n").arg(r.error));
+                                  }});
+            m_configIf.push_back({"switchport trunk encapsulation dot1q", "Use 802.1Q tagging on the trunk",
+                                  [](const QStringList &) {}}); // the only encapsulation there is
+        }
+        m_configIf.push_back({"switchport mode access", "Carry a single VLAN, untagged", [this](const QStringList &) {
+                                  if (requireSwitchport())
+                                      m_sw->setTrunk(*m_interface, false);
+                              }});
+        m_configIf.push_back({"switchport mode trunk", "Carry several VLANs, 802.1Q tagged", [this](const QStringList &) {
+                                  if (requireSwitchport())
+                                      m_sw->setTrunk(*m_interface, true);
+                              }});
+        m_configIf.push_back({"switchport access vlan <word>", "Set the VLAN of an access port", [this](const QStringList &a) {
+                                  const auto vlan = vlanNumber(a[0]);
+                                  if (!vlan || !requireSwitchport())
+                                      return;
+                                  if (!m_sw->vlans().contains(*vlan))
+                                      out(QString("% Access VLAN does not exist. Creating vlan %1\n").arg(*vlan));
+                                  m_sw->setAccessVlan(*m_interface, *vlan);
+                              }});
+        m_configIf.push_back({"no switchport access vlan", "Back to VLAN 1", [this](const QStringList &) {
+                                  if (requireSwitchport())
+                                      m_sw->setAccessVlan(*m_interface, 1);
+                              }});
+        m_configIf.push_back({"switchport trunk native vlan <word>", "Untagged VLAN of the trunk", [this](const QStringList &a) {
+                                  const auto vlan = vlanNumber(a[0]);
+                                  if (vlan && requireSwitchport())
+                                      m_sw->setNativeVlan(*m_interface, *vlan);
+                              }});
+        m_configIf.push_back({"switchport trunk allowed vlan <word>", "VLANs carried by the trunk (e.g. 10,20,30-35 or all)",
+                              [this](const QStringList &a) {
+                                  if (!requireSwitchport())
+                                      return;
+                                  QSet<int> allowed;
+                                  if (a[0].compare("all", Qt::CaseInsensitive) != 0) {
+                                      for (const QString &part : a[0].split(',', Qt::SkipEmptyParts)) {
+                                          bool okFirst = false, okLast = false;
+                                          const int first = part.section('-', 0, 0).toInt(&okFirst);
+                                          const int last = part.contains('-') ? part.section('-', 1, 1).toInt(&okLast) : first;
+                                          okLast = okLast || !part.contains('-');
+                                          if (!okFirst || !okLast || !MultilayerSwitch::validVlanId(first)
+                                              || !MultilayerSwitch::validVlanId(last) || last < first) {
+                                              out("% Bad VLAN list\n");
+                                              return;
+                                          }
+                                          for (int v = first; v <= last; ++v)
+                                              allowed.insert(v);
+                                      }
+                                  }
+                                  m_sw->setAllowedVlans(*m_interface, allowed);
                               }});
     }
-    if (m_mls) {
-        m_configIf.push_back({"switchport", "Make this a layer 2 port", [this](const QStringList &) {
-                                  m_mls->setSwitchport(*m_interface, true);
+    if (!m_sw || m_sw->isLayer3()) {
+        m_configIf.push_back({"encapsulation dot1q <word>", "VLAN of this subinterface", [this](const QStringList &a) {
+                                  const auto vlan = vlanNumber(a[0]);
+                                  if (!vlan)
+                                      return;
+                                  const Result r = m_router->setEncapsulation(*m_interface, *vlan, false);
+                                  if (!r)
+                                      out(QString("% %1\n").arg(r.error));
                               }});
-        m_configIf.push_back({"no switchport", "Make this a routed (layer 3) port", [this](const QStringList &) {
-                                  m_mls->setSwitchport(*m_interface, false);
+        m_configIf.push_back({"encapsulation dot1q <word> native", "VLAN of this subinterface, sent untagged",
+                              [this](const QStringList &a) {
+                                  const auto vlan = vlanNumber(a[0]);
+                                  if (!vlan)
+                                      return;
+                                  const Result r = m_router->setEncapsulation(*m_interface, *vlan, true);
+                                  if (!r)
+                                      out(QString("% %1\n").arg(r.error));
                               }});
     }
-    if (m_router && !m_mls) {
+    if (m_isRouter) {
         m_configIf.push_back({"clock rate <word>", "Serial clock rate in bits per second", [this](const QStringList &a) {
                                   bool ok = false;
                                   const uint rate = a[0].toUInt(&ok);
-                                  if (m_interface->media != PortMedia::Serial) {
+                                  if (m_interface->media != PortMedia::Serial || m_interface->isVirtual()) {
                                       out("%Error: This command applies only to serial interfaces\n");
                                   } else if (!ok || rate < 300 || rate > 4000000) {
                                       out("%Error: Unknown clock rate\n");
@@ -186,6 +311,32 @@ void IosSession::buildTrees()
                           }});
     m_configIf.push_back({"exit", "Exit from interface configuration mode", [this](const QStringList &) { setMode(Mode::Config); }});
     addCommon(m_configIf);
+}
+
+void IosSession::enterVlan(const QString &id)
+{
+    const auto vlan = vlanNumber(id);
+    if (!vlan)
+        return;
+    m_sw->createVlan(*vlan);
+    m_vlanId = *vlan;
+    m_mode = Mode::ConfigVlan;
+    m_interface = nullptr;
+    stateChanged();
+}
+
+void IosSession::removeInterfaceCommand(const QString &name)
+{
+    Interface *iface = m_device.interface(name);
+    if (!iface) {
+        out("%Invalid interface type and number\n");
+    } else if (iface->parent) {
+        m_router->removeSubinterface(*iface);
+    } else if (iface->svi > 0 && m_sw) {
+        m_sw->removeVlanInterface(iface->svi);
+    } else {
+        out("% Removal of physical interfaces is not permitted\n");
+    }
 }
 
 void IosSession::execute(const QString &line)
@@ -230,7 +381,7 @@ bool IosSession::run(Mode mode, const QString &line, int promptOffset, bool quie
         break;
     }
     // A global configuration command typed in interface mode leaves interface mode, as on IOS.
-    if (mode == Mode::ConfigIf && matchCommand(m_config, line).status == MatchResult::Ok) {
+    if ((mode == Mode::ConfigIf || mode == Mode::ConfigVlan) && matchCommand(m_config, line).status == MatchResult::Ok) {
         setMode(Mode::Config);
         return run(Mode::Config, line, promptOffset);
     }
@@ -366,19 +517,52 @@ void IosSession::showIpRoute()
     out(text);
 }
 
+// "10,20,30-32" from a set of VLAN numbers.
+static QString vlanList(const QSet<int> &vlans)
+{
+    QList<int> sorted(vlans.begin(), vlans.end());
+    std::sort(sorted.begin(), sorted.end());
+    QStringList parts;
+    for (int i = 0; i < sorted.size();) {
+        int j = i;
+        while (j + 1 < sorted.size() && sorted[j + 1] == sorted[j] + 1)
+            ++j;
+        parts << (j == i ? QString::number(sorted[i]) : QString("%1-%2").arg(sorted[i]).arg(sorted[j]));
+        i = j + 1;
+    }
+    return parts.join(',');
+}
+
 void IosSession::showRunningConfig()
 {
     QString text = "Building configuration...\n\nCurrent configuration:\n!\n";
     text += QString("hostname %1\n!\n").arg(m_device.hostname);
-    if (m_mls && m_mls->ipRouting)
+    if (m_sw && m_sw->ipRouting)
         text += "ip routing\n!\n";
+    if (m_sw) {
+        for (auto it = m_sw->vlans().begin(); it != m_sw->vlans().end(); ++it) {
+            if (it.key() != 1)
+                text += QString("vlan %1\n name %2\n!\n").arg(it.key()).arg(it.value());
+        }
+    }
     for (const auto &iface : m_device.interfaces()) {
         text += QString("interface %1\n").arg(iface->name);
         if (!iface->description.isEmpty())
             text += QString(" description %1\n").arg(iface->description);
-        if (m_mls && !iface->switchport)
-            text += " no switchport\n";
-        if (m_router && !iface->switchport) {
+        if (iface->parent && iface->dot1q > 0)
+            text += QString(" encapsulation dot1Q %1%2\n").arg(iface->dot1q).arg(iface->dot1qNative ? " native" : "");
+        if (iface->switchport) {
+            if (iface->accessVlan != 1)
+                text += QString(" switchport access vlan %1\n").arg(iface->accessVlan);
+            if (iface->nativeVlan != 1)
+                text += QString(" switchport trunk native vlan %1\n").arg(iface->nativeVlan);
+            if (!iface->allowedVlans.isEmpty())
+                text += QString(" switchport trunk allowed vlan %1\n").arg(vlanList(iface->allowedVlans));
+            if (iface->mode == SwitchportMode::Trunk)
+                text += " switchport mode trunk\n";
+        } else {
+            if (m_sw && !iface->isVirtual())
+                text += " no switchport\n";
             if (iface->hasAddress)
                 text += QString(" ip address %1 %2\n").arg(iface->address.toString(), iface->network().mask().toString());
             else
@@ -390,16 +574,56 @@ void IosSession::showRunningConfig()
             text += " shutdown\n";
         text += "!\n";
     }
-    if (m_router) {
+    if (m_layer3) {
         for (const Route &route : m_router->staticRoutes()) {
             text += QString("ip route %1 %2 %3\n")
                         .arg(route.network.address().toString(), route.network.mask().toString(),
                              route.nextHop.toString());
         }
-        if (!m_router->staticRoutes().empty())
-            text += "!\n";
+    } else {
+        for (const Route &route : m_router->staticRoutes())
+            text += QString("ip default-gateway %1\n").arg(route.nextHop.toString());
     }
+    if (!m_router->staticRoutes().empty())
+        text += "!\n";
     out(text + "end\n");
+}
+
+void IosSession::showVlanBrief()
+{
+    QString text = "\nVLAN Name                             Status    Ports\n"
+                   "---- -------------------------------- --------- -------------------------------\n";
+    for (auto it = m_sw->vlans().begin(); it != m_sw->vlans().end(); ++it) {
+        QStringList ports;
+        for (const auto &iface : m_device.interfaces()) {
+            if (iface->switchport && iface->mode == SwitchportMode::Access && iface->accessVlan == it.key())
+                ports << iface->shortName();
+        }
+        // Four ports per line, continuation lines indented under the Ports column.
+        QStringList lines;
+        for (int i = 0; i < ports.size(); i += 4)
+            lines << ports.mid(i, 4).join(", ") + (i + 4 < ports.size() ? "," : "");
+        text += QString("%1 %2 active    %3\n").arg(it.key(), -4).arg(it.value(), -32).arg(lines.value(0));
+        for (int i = 1; i < lines.size(); ++i)
+            text += QString(48, ' ') + lines[i] + "\n";
+    }
+    out(text);
+}
+
+void IosSession::showInterfacesTrunk()
+{
+    QString head = "Port        Mode         Encapsulation  Status        Native vlan\n";
+    QString allowed = "\nPort        Vlans allowed on trunk\n";
+    bool any = false;
+    for (const auto &iface : m_device.interfaces()) {
+        if (!iface->switchport || iface->mode != SwitchportMode::Trunk || !iface->isUp())
+            continue;
+        any = true;
+        head += QString("%1 on           802.1q         trunking      %2\n").arg(iface->shortName(), -11).arg(iface->nativeVlan);
+        allowed += QString("%1 %2\n").arg(iface->shortName(), -11)
+                       .arg(iface->allowedVlans.isEmpty() ? QString("1-4094") : vlanList(iface->allowedVlans));
+    }
+    out(any ? head + allowed : QString("\n"));
 }
 
 void IosSession::showArp()
@@ -425,13 +649,13 @@ void IosSession::showMacTable()
                    "Vlan    Mac Address       Type        Ports\n"
                    "----    -----------       --------    -----\n\n";
     for (const auto &entry : macEntries())
-        text += QString("   1    %1    DYNAMIC     %2\n").arg(entry.mac.toCiscoString(), entry.port->shortName());
+        text += QString("%1    %2    DYNAMIC     %3\n").arg(entry.vlan, 4).arg(entry.mac.toCiscoString(), entry.port->shortName());
     out(text);
 }
 
 std::vector<Bridge::Entry> IosSession::macEntries() const
 {
-    return m_switch ? m_switch->macTable() : m_mls ? m_mls->bridge().table() : std::vector<Bridge::Entry>();
+    return m_sw ? m_sw->bridge().table() : std::vector<Bridge::Entry>();
 }
 
 void IosSession::showInterfaces()
@@ -454,6 +678,20 @@ void IosSession::showInterfaces()
 void IosSession::enterInterface(const QString &name)
 {
     Interface *iface = m_device.interface(name);
+    if (!iface && name.startsWith("Vlan") && m_sw) {
+        // "interface vlan 10" creates the VLAN interface.
+        const Result created = m_sw->createVlanInterface(name.mid(4).toInt(), &iface);
+        if (!created)
+            out(QString("% %1\n").arg(created.error));
+    } else if (!iface && name.contains('.')) {
+        // "interface g0/0.10" creates the subinterface.
+        Interface *parent = m_device.interface(name.section('.', 0, 0));
+        if (parent) {
+            const Result created = m_router->addSubinterface(*parent, name.section('.', 1, 1).toInt(), &iface);
+            if (!created)
+                out(QString("% %1\n").arg(created.error));
+        }
+    }
     if (!iface) {
         out("%Invalid interface type and number\n");
         return;

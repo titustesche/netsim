@@ -259,7 +259,7 @@ private slots:
         t.sim().clearTrace();
         QCOMPARE(pingCount(t, a, "10.0.2.10"), 0);
         QVERIFY(hasDrop(t, "IP routing disabled"));
-        QVERIFY(messages(t).contains("IP routing is disabled: routed ports will not forward between networks"));
+        QVERIFY(messages(t).contains("IP routing is disabled: this switch will not forward between its networks"));
 
         mls->setIpRouting(true);
         QCOMPARE(pingCount(t, a, "10.0.2.10"), 4);

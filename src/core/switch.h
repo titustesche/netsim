@@ -1,25 +1,20 @@
 #pragma once
 
-#include "core/bridge.h"
+#include "core/multilayerswitch.h"
 
 namespace sim {
 
-// Layer 2 learning switch. No IP address, no VLANs yet.
-class Switch : public Device {
+// Layer 2 switch: VLANs and trunks, and a VLAN interface for management, but no
+// routing and no routed ports.
+class Switch : public MultilayerSwitch {
 public:
     static constexpr Time kAgeingTime = Bridge::kAgeingTime;
     using MacEntry = Bridge::Entry;
 
-    Switch(Topology &topology, int id, const DeviceModel &model);
+    Switch(Topology &topology, int id, const DeviceModel &model) : MultilayerSwitch(topology, id, model) {}
 
-    std::vector<MacEntry> macTable() const { return m_bridge.table(); }
-    void clearMacTable() { m_bridge.clear(); }
-
-    void receive(Interface &in, const EthernetFrame &frame) override { m_bridge.receive(in, frame); }
-    void linkStateChanged(Interface &iface) override;
-
-private:
-    Bridge m_bridge;
+    std::vector<MacEntry> macTable() const { return bridge().table(); }
+    void clearMacTable() { bridge().clear(); }
 };
 
 // Layer 1 repeater: every frame goes out of every other port, nothing is learned.
