@@ -104,13 +104,18 @@ private slots:
     {
         QCOMPARE(offered("2911", 0), QStringList({"HWIC-1GE-SFP", "HWIC-2T"}));
         QCOMPARE(offered("1941", 1), QStringList({"HWIC-1GE-SFP", "HWIC-2T"}));
-        QCOMPARE(offered("1841", 0), QStringList({"HWIC-2T", "HWIC-4ESW", "WIC-1ENET", "WIC-1T", "WIC-2T"}));
+        // HWIC-4ESW: EtherSwitch ports, which NetSim would make routed ports.
+        QCOMPARE(offered("1841", 0), QStringList({"HWIC-2T", "WIC-1ENET", "WIC-1T", "WIC-2T"}));
+        QVERIFY(!findModule("HWIC-4ESW"));
         QCOMPARE(offered("2811", 0), QStringList({"WIC-2T"})); // HWIC-AP-AG-B: a radio NetSim does not simulate
         QCOMPARE(offered("2811", 4), QStringList({"NM-2E2W", "NM-4A/S"}));
         QCOMPARE(offered("ISR4331", 0), QStringList()); // SFP slots are not offered
         QCOMPARE(offered("ISR4331", 2), QStringList({"NIM-2T"}));
         QCOMPARE(offered("PC-PT", 0), QStringList({"PT-HOST-NM-1CFE", "PT-HOST-NM-1W"}));
-        QCOMPARE(offered("Server-PT", 1), QStringList({"PT-HOST-NM-1CFE", "PT-HOST-NM-1CGE", "PT-HOST-NM-1W"}));
+        QCOMPARE(offered("Server-PT", 0), QStringList({"PT-HOST-NM-1CFE", "PT-HOST-NM-1CGE", "PT-HOST-NM-1W"}));
+        // A computer uses one network card: its second slot stays, but offers nothing.
+        QCOMPARE(findModel("Server-PT")->slotCount(), 2);
+        QCOMPARE(offered("Server-PT", 1), QStringList());
         QCOMPARE(offered("Laptop-PT", 0), QStringList({"PT-LAPTOP-NM-1CFE", "PT-LAPTOP-NM-1W"}));
         QCOMPARE(offered("AccessPoint-PT", 0), QStringList());
         QCOMPARE(offered("PT8200", 2), QStringList());
@@ -131,8 +136,8 @@ private slots:
         QCOMPARE(portNames(pc), QStringList({"Wl0"}));
         QCOMPARE(pc->interfaces().front()->media, PortMedia::Wireless);
         Device *server = add(t, "Server-PT");
-        QVERIFY(t.setModule(*server, 1, "PT-HOST-NM-1CGE").ok);
-        QVERIFY(t.setModule(*server, 1, "").ok);
+        QVERIFY(!t.setModule(*server, 1, "PT-HOST-NM-1CGE").ok);
+        QVERIFY(t.setModule(*server, 0, "PT-HOST-NM-1CGE").ok);
         QVERIFY(!t.setModule(*server, 0, "").ok);
     }
     void accessPointRadioIsInternal()

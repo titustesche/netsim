@@ -111,6 +111,11 @@ std::vector<ModuleSpec> handSuppliedModules()
     };
 }
 
+// Modules whose ports NetSim could name but does not simulate as Packet Tracer does.
+const std::pair<const char *, const char *> kNotSimulated[] = {
+    {"HWIC-4ESW", "EtherSwitch ports on a router: switchports in VLAN 1, routed through interface Vlan1"},
+};
+
 // Descriptions of modules whose ports do not say what they are for.
 const std::pair<const char *, const char *> kModuleDescriptions[] = {
     {"PT-HOST-NM-1CFE", "Wired network card"},     {"PT-HOST-NM-1CGE", "Gigabit network card"},
@@ -181,7 +186,7 @@ struct Catalog {
 // A module NetSim can simulate: its ports are known, named and of a kind NetSim simulates.
 std::optional<ModuleSpec> moduleFromLayout(const PtModuleLayout &layout)
 {
-    if (!layout.portsKnown)
+    if (!layout.portsKnown || !lookup(std::begin(kNotSimulated), std::end(kNotSimulated), layout.id).isEmpty())
         return std::nullopt;
     ModuleSpec module{layout.id, {}, layout.ptType, layout.slotTypes, {}};
     const QString handName = lookup(std::begin(kPortNames), std::end(kPortNames), layout.id);
@@ -363,7 +368,8 @@ std::vector<const ModuleSpec *> modulesFor(const DeviceModel &model, int slotInd
     if (slotIndex < 0 || slotIndex >= model.slotCount())
         return result;
     const PtSlotLayout &slot = model.moduleSlots[size_t(slotIndex)];
-    if (isSfpSlot(slot))
+    // A computer's simulation uses one network card (Pc::nic()), the one in its first slot.
+    if (isSfpSlot(slot) || (model.kind == DeviceKind::Pc && slotIndex > 0))
         return result;
     for (const QString &id : model.offeredModules) {
         const ModuleSpec *module = findModule(id);
