@@ -220,7 +220,10 @@ private slots:
     void unsupportedContentIsReported()
     {
         const QStringList routerConfig = {
-            "hostname R", "interface GigabitEthernet0/0", " ip address 10.0.0.1 255.255.255.0", " ip nat inside", "!",
+            "hostname R", "ip dhcp excluded-address 10.0.0.1 10.0.0.9", "ip dhcp excluded-address 10.0.0.20",
+            "ip dhcp pool LAN", " network 10.0.0.0 255.255.255.0", " default-router 10.0.0.1", " dns-server 8.8.8.8", " domain-name x.test",
+            "ip dhcp pool BROKEN", " network 10.0.0.0 255.255.255.128",
+            "interface GigabitEthernet0/0", " ip address 10.0.0.1 255.255.255.0", " ip nat inside", " ip helper-address 10.9.9.2", "!",
             "interface GigabitEthernet0/0.10", " encapsulation dot1Q 10", " ip address 10.0.10.1 255.255.255.0", "!",
             "interface Serial0/1/0", " ip address 10.9.9.1 255.255.255.252", " clock rate 64000", "!",
             "interface GigabitEthernet0/1", " ip address dhcp", "!",
@@ -272,7 +275,7 @@ private slots:
                                      "Edge-Router GigabitEthernet0/1 gets its address by DHCP",
                                      "Edge-Router: interface TenGigabitEthernet9/9 does not exist on a 2911",
                                      "route \"ip route 0.0.0.0 0.0.0.0 Serial0/1/0\" could not be imported",
-                                     "PC0 gets its address by DHCP",
+                                     "Edge-Router: DHCP pool BROKEN: \"network 10.0.0.0 255.255.255.128\" could not be applied",
                                      "Lap: address 10.0.0.300 255.255.255.0 could not be applied",
                                      "Lap: gateway nonsense could not be applied",
                                      "The console cable between PC0 RS 232 and Edge-Router Console was not imported",
@@ -280,6 +283,17 @@ private slots:
                                      "3 drawing(s) on the workspace were not imported"})
             QVERIFY2(all.contains(expected), qPrintable(QString("missing: %1\n---\n%2").arg(expected, all)));
         QCOMPARE(all.count("uses dynamic routing"), 1); // reported once, not per line
+        // DHCP is carried over: the client, the server's pools and exclusions, and the relay.
+        QVERIFY2(!all.contains("PC0 gets"), qPrintable(all));
+        QVERIFY(static_cast<Pc *>(named(t, "PC0"))->dhcpEnabled());
+        const DhcpPool *lan = r->dhcpServer().pool("LAN");
+        QVERIFY(lan && lan->hasNetwork);
+        QCOMPARE(lan->network.toString(), QString("10.0.0.0/24"));
+        QCOMPARE(lan->defaultRouter, ip("10.0.0.1"));
+        QCOMPARE(lan->dnsServer, ip("8.8.8.8"));
+        QCOMPARE(int(r->dhcpServer().excluded().size()), 2);
+        QCOMPARE(r->dhcpServer().excluded()[1].high, ip("10.0.0.20"));
+        QCOMPARE(r->interface("GigabitEthernet0/0")->helperAddress, ip("10.9.9.2"));
         // VLAN settings are carried over, not reported.
         QVERIFY2(!all.contains("VLAN"), qPrintable(all));
         Interface *sub = r->interface("GigabitEthernet0/0.10");

@@ -289,6 +289,98 @@ private slots:
         topo.removeDevice(ap);
         QCOMPARE(topo.devices().size(), 1);
     }
+    void dhcp()
+    {
+        TopologyController topo;
+        SimulationController simulation(&topo);
+        simulation.pause();
+        const int sw = topo.addDevice("2960-24TT", 0, 0);
+        const int pcA = topo.addDevice("PC-PT", 0, 0), srv = topo.addDevice("Server-PT", 0, 0);
+        const int r = topo.addDevice("2911", 0, 0);
+        topo.connectDevices(pcA, sw);
+        topo.connectDevices(r, sw);
+        DeviceObject *router = dev(topo, r), *pc = dev(topo, pcA);
+        QVERIFY(router->hasDhcpServer() && dev(topo, srv)->hasDhcpServer() && dev(topo, sw)->hasDhcpServer());
+        QVERIFY(!pc->hasDhcpServer());
+        router->setAdminUp("GigabitEthernet0/0", true);
+        QCOMPARE(router->setAddress("GigabitEthernet0/0", "10.0.0.1", "/24"), QString());
+
+        // The pool form validates before it creates anything.
+        QVERIFY(!router->setDhcpPool("two words", "10.0.0.0", "/24", "", "").isEmpty());
+        QVERIFY(!router->setDhcpPool("LAN", "10.0.0", "/24", "", "").isEmpty());
+        QVERIFY(!router->setDhcpPool("LAN", "10.0.0.0", "/24", "10.0.1.1", "").isEmpty()); // gateway outside
+        QVERIFY(!router->setDhcpPool("LAN", "10.0.0.0", "/31", "", "").isEmpty());
+        QCOMPARE(router->dhcpPools().size(), 0);
+        QCOMPARE(router->setDhcpPool("LAN", "10.0.0.0", "255.255.255.0", "10.0.0.1", "10.0.0.53"), QString());
+        QVERIFY(!router->setDhcpPool("OTHER", "10.0.0.128", "/25", "", "").isEmpty()); // overlaps
+        QCOMPARE(router->dhcpPools().size(), 1);
+        const QVariantMap pool = router->dhcpPools()[0].toMap();
+        QCOMPARE(pool["network"].toString(), QString("10.0.0.0/24"));
+        QCOMPARE(pool["summary"].toString(), QString("10.0.0.1 – 10.0.0.254 · gateway 10.0.0.1 · DNS 10.0.0.53"));
+        QVERIFY(!router->addDhcpExcluded("10.0.0.x", "").isEmpty());
+        QVERIFY(!router->addDhcpExcluded("10.0.0.9", "10.0.0.2").isEmpty());
+        QCOMPARE(router->addDhcpExcluded("10.0.0.2", "10.0.0.9"), QString());
+        QCOMPARE(router->addDhcpExcluded("10.0.0.11", ""), QString());
+        QCOMPARE(router->dhcpExcluded()[0].toMap()["text"].toString(), QString("10.0.0.2 – 10.0.0.9"));
+        router->removeDhcpExcluded(1);
+        QCOMPARE(router->dhcpExcluded().size(), 1);
+
+        // The computer asks for its address; a lease arriving does not count as an edit.
+        QCOMPARE(pc->setAddress("FastEthernet0", "10.0.0.77", "/24"), QString());
+        pc->setDhcpClient(true);
+        QVERIFY(pc->dhcpClient());
+        QCOMPARE(pc->dhcpState(), QString("asking"));
+        QVERIFY(!pc->setAddress("FastEthernet0", "10.0.0.77", "/24").isEmpty());
+        QTemporaryDir dir;
+        QCOMPARE(topo.save(QUrl::fromLocalFile(dir.filePath("dhcp.netsim"))), QString());
+        QVERIFY(!topo.dirty());
+        QSignalSpy changed(pc, &DeviceObject::changed);
+        for (int i = 0; i < 20; ++i)
+            simulation.tick(16); // through the controller, so the event list is filled
+        topo.topology().sim().runUntilIdle();
+        QVERIFY(changed.count() > 0);
+        QVERIFY(!topo.dirty());
+        QCOMPARE(pc->dhcpState(), QString("bound"));
+        QCOMPARE(pc->dhcpStatus(), QString("Address from DHCP server 10.0.0.1 · DNS 10.0.0.53"));
+        QCOMPARE(pc->interfaces()[0].toMap()["ip"].toString(), QString("10.0.0.10"));
+        QCOMPARE(pc->gateway(), QString("10.0.0.1"));
+        QCOMPARE(router->dhcpLeases().size(), 1);
+        QCOMPARE(router->dhcpLeases()[0].toMap()["ip"].toString(), QString("10.0.0.10"));
+        QCOMPARE(router->dhcpLeases()[0].toMap()["pool"].toString(), QString("LAN"));
+        // The exchange is shown as DHCP packets with their fields.
+        bool sawOffer = false;
+        for (int row = 0; row < simulation.events()->rowCount(); ++row) {
+            const QModelIndex index = simulation.events()->index(row, 0);
+            if (simulation.events()->data(index, EventListModel::KindRole).toString() == "dhcp"
+                && simulation.events()->data(index, EventListModel::SummaryRole).toString().startsWith("DHCP Offer"))
+                sawOffer = true;
+        }
+        QVERIFY(sawOffer);
+
+        // Updating a pool keeps its name; removing it leaves the client without a server.
+        QCOMPARE(router->setDhcpPool("lan", "10.0.0.0", "/24", "", ""), QString());
+        QCOMPARE(router->dhcpPools().size(), 1);
+        QCOMPARE(router->dhcpPools()[0].toMap()["router"].toString(), QString());
+        router->removeDhcpPool("LAN");
+        pc->renewDhcp();
+        topo.topology().sim().runUntilIdle();
+        QCOMPARE(pc->dhcpState(), QString("failed"));
+        QVERIFY(pc->interfaces()[0].toMap()["ip"].toString().startsWith("169.254."));
+        QStringList hints;
+        for (const QVariant &d : topo.diagnostics())
+            hints << d.toMap()["message"].toString();
+        QVERIFY2(hints.join('\n').contains("got no answer from a DHCP server"), qPrintable(hints.join('\n')));
+        pc->setDhcpClient(false);
+        QCOMPARE(pc->interfaces()[0].toMap()["ip"].toString(), QString());
+
+        // Relay
+        QVERIFY(!router->setHelperAddress("GigabitEthernet0/0", "nonsense").isEmpty());
+        QVERIFY(!router->setHelperAddress("GigabitEthernet0/0", "10.0.0.1").isEmpty()); // itself
+        QCOMPARE(router->setHelperAddress("GigabitEthernet0/0", "10.9.9.9"), QString());
+        QCOMPARE(router->interfaces()[0].toMap()["helper"].toString(), QString("10.9.9.9"));
+        QCOMPARE(router->setHelperAddress("GigabitEthernet0/0", ""), QString());
+        QCOMPARE(router->interfaces()[0].toMap()["helper"].toString(), QString());
+    }
     void vlans()
     {
         TopologyController topo;

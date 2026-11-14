@@ -250,7 +250,7 @@ struct Importer {
         if (!portNode)
             return;
         if (portNode->textOf("PORT_DHCP_ENABLE") == "true") {
-            warn(QString("%1 gets its address by DHCP, which is not supported yet; it has no address").arg(pc.hostname));
+            pc.setDhcpEnabled(true); // asks for its address once it is cabled
             return;
         }
         const QString ipText = portNode->textOf("IP");
@@ -282,8 +282,6 @@ struct Importer {
             {"access-list", "access lists"},
             {"ip access-list", "access lists"},
             {" ip access-group", "access lists"},
-            {"ip dhcp pool", "the DHCP server"},
-            {" ip helper-address", "DHCP relay"},
             {" channel-group", "EtherChannel"},
             {" ipv6 address", "IPv6"},
             {"ipv6 route", "IPv6"},
@@ -390,7 +388,7 @@ struct Importer {
 
             // Packet Tracer lists "shutdown" for disabled interfaces; no line means enabled.
             bool shutdown = false, routed = false, trunk = false;
-            QString addressLine, description;
+            QString addressLine, description, helper;
             quint32 clockRate = 0;
             int accessVlan = 1, nativeVlan = 1, dot1q = 0;
             bool dot1qNative = false;
@@ -408,6 +406,8 @@ struct Importer {
                     description = l.mid(12);
                 else if (l.startsWith("clock rate "))
                     clockRate = l.mid(11).toUInt();
+                else if (lower.startsWith("ip helper-address "))
+                    helper = l.mid(18).trimmed();
                 else if (lower.startsWith("switchport access vlan "))
                     accessVlan = l.mid(23).toInt();
                 else if (lower == "switchport mode trunk")
@@ -430,6 +430,13 @@ struct Importer {
             iface->adminUp = !shutdown;
             iface->description = description;
             iface->clockRate = clockRate;
+            if (!helper.isEmpty()) {
+                const auto server = Ipv4Address::parse(helper);
+                if (router && server && !iface->switchport)
+                    router->setHelperAddress(*iface, *server);
+                else
+                    warn(QString("%1: DHCP relay \"%2\" on %3 could not be applied").arg(dev.hostname, helper, block.name));
+            }
             if (sw && !iface->isVirtual()) {
                 if (routed)
                     sw->setSwitchport(*iface, false);
@@ -453,15 +460,41 @@ struct Importer {
                                                                : Result::fail("not applicable");
                 if (!set) {
                     if (addressLine == "dhcp")
-                        warn(QString("%1 %2 gets its address by DHCP, which is not supported yet").arg(dev.hostname, block.name));
+                        warn(QString("%1 %2 gets its address by DHCP, which only computers can do so far").arg(dev.hostname, block.name));
                     else
                         warn(QString("%1: address \"%2\" on %3 could not be applied").arg(dev.hostname, addressLine, block.name));
                 }
             }
         }
 
+        QString pool; // the "ip dhcp pool" block being read
         for (const QString &line : globals) {
-            if (line.startsWith("ip route ") && layer3) {
+            if (!line.startsWith(' '))
+                pool.clear();
+            if (router && line.startsWith("ip dhcp pool ")) {
+                pool = router->dhcpServer().addPool(line.mid(13).trimmed()).name;
+            } else if (router && !pool.isEmpty()) {
+                const QStringList parts = line.trimmed().split(' ', Qt::SkipEmptyParts);
+                const auto first = Ipv4Address::parse(parts.value(1));
+                const auto mask = Ipv4Address::parse(parts.value(2));
+                const auto prefix = mask ? Ipv4Network::prefixFromMask(*mask) : std::nullopt;
+                bool applied = true;
+                if (parts.value(0) == "network")
+                    applied = first && prefix && router->dhcpServer().setPoolNetwork(pool, Ipv4Network(*first, *prefix));
+                else if (parts.value(0) == "default-router")
+                    applied = first && router->dhcpServer().setPoolRouter(pool, *first);
+                else if (parts.value(0) == "dns-server")
+                    applied = first && router->dhcpServer().setPoolDns(pool, *first);
+                // Anything else in a pool (lease time, domain name, ...) has no effect here.
+                if (!applied)
+                    warn(QString("%1: DHCP pool %2: \"%3\" could not be applied").arg(dev.hostname, pool, line.trimmed()));
+            } else if (router && line.startsWith("ip dhcp excluded-address ")) {
+                const QStringList parts = line.mid(25).split(' ', Qt::SkipEmptyParts);
+                const auto low = Ipv4Address::parse(parts.value(0));
+                const auto high = parts.size() > 1 ? Ipv4Address::parse(parts[1]) : low;
+                if (!low || !high || !router->dhcpServer().addExcluded(*low, *high))
+                    warn(QString("%1: \"%2\" could not be applied").arg(dev.hostname, line.trimmed()));
+            } else if (line.startsWith("ip route ") && layer3) {
                 const QStringList parts = line.mid(9).split(' ', Qt::SkipEmptyParts);
                 const auto network = parts.size() >= 3 ? Ipv4Address::parse(parts[0]) : std::nullopt;
                 const auto mask = parts.size() >= 3 ? Ipv4Address::parse(parts[1]) : std::nullopt;

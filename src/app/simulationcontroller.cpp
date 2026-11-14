@@ -17,6 +17,7 @@ static QString kindName(const EthernetFrame &frame)
     case PacketKind::Arp: return "arp";
     case PacketKind::IcmpEcho: return "icmp";
     case PacketKind::IcmpError: return "error";
+    case PacketKind::Dhcp: return "dhcp";
     }
     return {};
 }
@@ -261,12 +262,48 @@ QVariantMap SimulationController::describe(const EventListModel::Row &row) const
                                                                              : arp->targetMac.toString()),
                          field("Target IP", arp->targetIp.toString())});
     } else if (const Ipv4Packet *ip = e.frame.ip()) {
+        const bool udp = ip->protocol == Ipv4Packet::Udp;
         layers << layer("IPv4",
-                        {field("Source IP", ip->src.toString()),
-                         field("Destination IP", ip->dst.toString()),
+                        {field("Source IP", ip->src.isNull() ? QString("0.0.0.0 (no address yet)") : ip->src.toString()),
+                         field("Destination IP", ip->isLimitedBroadcast() ? QString("255.255.255.255 (broadcast)") : ip->dst.toString()),
                          field("TTL", QString::number(ip->ttl)),
                          field("Identification", QString::number(ip->id)),
-                         field("Protocol", "1 (ICMP)")});
+                         field("Protocol", udp ? "17 (UDP)" : "1 (ICMP)")});
+        if (udp) {
+            const auto portName = [](quint16 port) {
+                return port == kDhcpServerPort ? QString("67 (DHCP server)")
+                     : port == kDhcpClientPort ? QString("68 (DHCP client)") : QString::number(port);
+            };
+            layers << layer("UDP", {field("Source port", portName(ip->srcPort)), field("Destination port", portName(ip->dstPort))});
+            if (ip->dhcp) {
+                const DhcpMessage &d = *ip->dhcp;
+                const auto shown = [](Ipv4Address a) { return a.isNull() ? QString("0.0.0.0") : a.toString(); };
+                QVariantList dhcp{field("Message type", dhcpTypeName(d.type)),
+                                  field("Transaction ID", QString("0x%1").arg(d.transactionId, 8, 16, QChar('0'))),
+                                  field("Client MAC", d.clientMac.toString())};
+                if (d.type == DhcpMessage::Offer || d.type == DhcpMessage::Ack) {
+                    dhcp << field("Your IP address", shown(d.yourAddress))
+                         << field("Subnet mask", Ipv4Network(d.yourAddress, d.prefix).mask().toString())
+                         << field("Router", d.gateway.isNull() ? QString("none") : d.gateway.toString())
+                         << field("DNS server", d.dnsServer.isNull() ? QString("none") : d.dnsServer.toString());
+                }
+                if (d.type == DhcpMessage::Request)
+                    dhcp << field("Requested IP address", shown(d.requestedAddress));
+                if (!d.serverAddress.isNull())
+                    dhcp << field("Server identifier", d.serverAddress.toString());
+                dhcp << field("Relay agent (giaddr)", d.relayAddress.isNull() ? QString("0.0.0.0 (not relayed)") : d.relayAddress.toString());
+                layers << layer("DHCP", dhcp);
+            }
+            return {{"traceId", e.id},
+                    {"time", formatTime(e.time)},
+                    {"device", row.device},
+                    {"deviceId", e.deviceId},
+                    {"interfaceName", e.interfaceName},
+                    {"action", traceActionName(e.action)},
+                    {"reason", e.reason},
+                    {"summary", summary(e.frame)},
+                    {"layers", layers}};
+        }
         QVariantList icmp{field("Type", icmpTypeName(ip->icmp.type))};
         if (ip->icmp.isError()) {
             icmp << field("Original source", ip->icmp.origSrc.toString())

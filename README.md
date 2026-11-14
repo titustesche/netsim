@@ -17,6 +17,11 @@ configure it through forms or an IOS-style console, and check it with `ping` and
   per switch, router-on-a-stick subinterfaces, and VLAN interfaces: gateways for
   inter-VLAN routing on the Layer 3 switch, a management address (plus default gateway)
   on Layer 2 switches. Hints flag trunk/access and native-VLAN mismatches.
+- **DHCP:** computers can get their address automatically (Config tab, or `ipconfig /renew`
+  and `/release`). Routers, switches and the server device hand out addresses from pools
+  with a default gateway, DNS server and excluded ranges; a router interface can relay
+  requests to a server on another network (`ip helper-address`). A computer that gets no
+  answer gives itself a 169.254.x.x address and a hint says why.
 - **Modules:** routers take slot-in cards (HWIC-2T serial, HWIC-1GE-SFP fibre, HWIC-1FE;
   NIM-2T and NIM-1GE-SFP for the 4331) from the Config tab.
 - **Cables:** copper straight-through and crossover, fibre and serial. The default
@@ -29,19 +34,21 @@ configure it through forms or an IOS-style console, and check it with `ping` and
   TTL, ICMP echo / time exceeded / destination unreachable.
 - **Two ways to configure:** the *Config* tab (forms with inline errors) and the *CLI*
   tab (IOS-style console). Both edit the same state.
-- **PC terminal:** `ping`, `tracert`, `ipconfig`, `arp -a`, `cls`, `help`.
+- **PC terminal:** `ping`, `tracert`, `ipconfig` (`/all`, `/release`, `/renew`), `arp -a`, `cls`, `help`.
 - **IOS console** (routers and switches): `enable`, `configure terminal`, `hostname`,
   `interface`, `ip address`, `shutdown` / `no shutdown`, `description`, `ip route`,
   `clock rate`, `switchport` / `no switchport`, `ip routing`, `vlan` / `name`,
   `switchport mode access|trunk`, `switchport access vlan`, `switchport trunk native|allowed vlan`,
   `interface vlan`, subinterfaces with `encapsulation dot1Q`, `ip default-gateway`,
   `show vlan brief`, `show interfaces trunk`,
+  `ip dhcp pool` (`network`, `default-router`, `dns-server`), `ip dhcp excluded-address`,
+  `ip helper-address`, `show ip dhcp binding`, `show ip dhcp pool`, `clear ip dhcp binding *`,
   `do`, `ping`, `traceroute`, `show ip interface brief`, `show ip route`,
   `show running-config`, `show arp`, `show mac address-table`, `show interfaces`,
   `clear arp-cache`, `clear mac address-table`. Abbreviations (`conf t`, `sh ip int br`),
   `?` help and Tab completion work.
 - **Simulation mode:** pause time, step packet by packet, see every event in a list and
-  inspect the Ethernet / ARP / IPv4 / ICMP headers at each hop.
+  inspect the Ethernet / ARP / IPv4 / ICMP / UDP / DHCP headers at each hop.
 - **Hints:** a toolbar badge lists likely mistakes (gateway outside the subnet, duplicate
   IPs, cabled-but-disabled interfaces, switching loops).
 - **Selecting:** click to select, drag on empty space for a rubber band, Shift adds or
@@ -50,8 +57,8 @@ configure it through forms or an IOS-style console, and check it with `ping` and
   cables. A box is grabbed by its border, so devices inside it remain easy to select.
 - **Packet Tracer import:** *Open* reads `.pkt` / `.pka` files (Packet Tracer 5 to 9):
   devices and models, layout, addresses, gateways, static routes, interface state,
-  modules and cable types. Anything the file uses that is not supported yet (VLANs,
-  DHCP, dynamic routing, NAT, ...) is listed after the import instead of silently lost.
+  modules, cable types, VLANs and DHCP (clients, router pools, relay). Anything the file
+  uses that is not supported yet (dynamic routing, NAT, ...) is listed after the import instead of silently lost.
   The original file is never modified; there is no export to `.pkt`.
 - **Files:** save and open networks as `*.netsim.json`. `examples/three-routers.netsim.json`
   is a ready-made lab.
@@ -104,9 +111,9 @@ CMake and Ninja that ship with the Qt installer.
 
 ## Not in v0.1 (backlog)
 
-DHCP, dynamic routing (RIP/OSPF), NAT, ACLs, IPv6, servers and services, spanning
+Dynamic routing (RIP/OSPF), NAT, ACLs, IPv6, services on the server (DNS, HTTP), spanning
 tree, EtherChannel, undo/redo.
 
 Requested for a later version:
 
-- wireless router (needs DHCP and NAT), switching modules for routers, export to `.pkt`.
+- wireless router (needs NAT), switching modules for routers, export to `.pkt`.

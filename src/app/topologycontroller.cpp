@@ -16,11 +16,14 @@ using namespace sim;
 TopologyController::TopologyController(QObject *parent) : QObject(parent)
 {
     m_topology.onChanged = [this] { refresh(); };
+    // A DHCP lease arriving is shown, but does not make the file unsaved.
+    m_topology.onRuntimeChanged = [this] { refresh(false); };
 }
 
 TopologyController::~TopologyController()
 {
     m_topology.onChanged = nullptr;
+    m_topology.onRuntimeChanged = nullptr;
     // Terminal sessions reference core devices: tear them down while the devices exist.
     for (DeviceObject *object : std::as_const(m_objects))
         object->detach();
@@ -54,7 +57,7 @@ void TopologyController::dropAllObjects()
 }
 
 // Brings the QML-facing objects in line with the core topology.
-void TopologyController::refresh()
+void TopologyController::refresh(bool edited)
 {
     if (m_loading)
         return;
@@ -85,7 +88,8 @@ void TopologyController::refresh()
     for (DeviceObject *object : std::as_const(m_objects))
         object->notifyChanged();
     emit changed();
-    markDirty();
+    if (edited)
+        markDirty();
 }
 
 QVariantList TopologyController::links() const

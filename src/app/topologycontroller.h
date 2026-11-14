@@ -82,7 +82,7 @@ signals:
     void aboutToReset(); // the whole topology is being replaced
 
 private:
-    void refresh();
+    void refresh(bool edited = true);
     void dropAllObjects();
     void clearAnnotations();
     AnnotationObject *createAnnotation(const QString &kind);

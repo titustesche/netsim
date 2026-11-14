@@ -42,6 +42,16 @@ class DeviceObject : public QObject {
     Q_PROPERTY(QVariantList interfaces READ interfaces NOTIFY changed)
     Q_PROPERTY(QString gateway READ gateway NOTIFY changed)
     Q_PROPERTY(QVariantList routes READ routes NOTIFY changed)
+    // DHCP client (computers): address from a server instead of a static one.
+    Q_PROPERTY(bool dhcpClient READ dhcpClient NOTIFY changed)
+    // idle | asking | bound | failed, and a sentence saying so.
+    Q_PROPERTY(QString dhcpState READ dhcpState NOTIFY tablesChanged)
+    Q_PROPERTY(QString dhcpStatus READ dhcpStatus NOTIFY tablesChanged)
+    // DHCP server (routers, switches, the server device).
+    Q_PROPERTY(bool hasDhcpServer READ hasDhcpServer CONSTANT)
+    Q_PROPERTY(QVariantList dhcpPools READ dhcpPools NOTIFY changed)       // [{name, network, router, dns, summary}]
+    Q_PROPERTY(QVariantList dhcpExcluded READ dhcpExcluded NOTIFY changed) // [{low, high, text}]
+    Q_PROPERTY(QVariantList dhcpLeases READ dhcpLeases NOTIFY tablesChanged) // [{ip, mac, pool}]
     Q_PROPERTY(QVariantList arpTable READ arpTable NOTIFY tablesChanged)
     Q_PROPERTY(QVariantList macTable READ macTable NOTIFY tablesChanged)
     Q_PROPERTY(QObject *terminal READ terminal CONSTANT)
@@ -73,6 +83,13 @@ public:
     QVariantList interfaces() const;
     QString gateway() const;
     QVariantList routes() const;
+    bool dhcpClient() const;
+    QString dhcpState() const;
+    QString dhcpStatus() const;
+    bool hasDhcpServer() const;
+    QVariantList dhcpPools() const;
+    QVariantList dhcpExcluded() const;
+    QVariantList dhcpLeases() const;
     QVariantList arpTable() const;
     QVariantList macTable() const;
     QObject *terminal() const;
@@ -103,6 +120,18 @@ public:
     Q_INVOKABLE QString addSubinterface(const QString &parentName, const QString &vlan);
     Q_INVOKABLE QString addVlanInterface(const QString &vlan);
     Q_INVOKABLE void removeVirtualInterface(const QString &interfaceName);
+    // ---- DHCP ----
+    Q_INVOKABLE void setDhcpClient(bool enabled);
+    Q_INVOKABLE void renewDhcp();
+    // Creates the pool, or changes the one with this name. Gateway and DNS may be empty.
+    Q_INVOKABLE QString setDhcpPool(const QString &name, const QString &network, const QString &mask,
+                                    const QString &gateway, const QString &dns);
+    Q_INVOKABLE void removeDhcpPool(const QString &name);
+    // Addresses the server must not hand out; an empty `high` excludes a single address.
+    Q_INVOKABLE QString addDhcpExcluded(const QString &low, const QString &high);
+    Q_INVOKABLE void removeDhcpExcluded(int index);
+    // DHCP relay of a routed interface ("ip helper-address"); empty text turns it off.
+    Q_INVOKABLE QString setHelperAddress(const QString &interfaceName, const QString &server);
     Q_INVOKABLE QString setWireless(const QString &ssid, const QString &key);
     Q_INVOKABLE void setRange(qreal range);
     Q_INVOKABLE void setRadioEnabled(bool enabled);

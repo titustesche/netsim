@@ -117,6 +117,7 @@ QVariantList DeviceObject::interfaces() const
         for (int v : allowed)
             allowedText << QString::number(v);
         m["allowedVlans"] = allowedText.isEmpty() ? QString("all") : allowedText.join(',');
+        m["helper"] = iface->hasHelper ? iface->helperAddress.toString() : QString();
         list << m;
     }
     return list;
@@ -442,6 +443,238 @@ void DeviceObject::setRadioEnabled(bool enabled)
 {
     if (AccessPoint *ap = accessPoint(m_device))
         ap->setRadioEnabled(enabled);
+}
+
+// ---- DHCP ----
+
+static Pc *asPc(Device *device)
+{
+    return device && device->kind() == DeviceKind::Pc ? static_cast<Pc *>(device) : nullptr;
+}
+
+static DhcpServer *dhcpServerOf(Device *device)
+{
+    if (Pc *pc = asPc(device))
+        return pc->dhcpServer();
+    if (Router *router = dynamic_cast<Router *>(device))
+        return &router->dhcpServer();
+    return nullptr;
+}
+
+bool DeviceObject::dhcpClient() const
+{
+    const Pc *pc = asPc(m_device);
+    return pc && pc->dhcpEnabled();
+}
+
+QString DeviceObject::dhcpState() const
+{
+    const Pc *pc = asPc(m_device);
+    if (!pc || !pc->dhcpEnabled())
+        return "idle";
+    switch (pc->dhcp().state()) {
+    case DhcpClient::Idle: return "idle";
+    case DhcpClient::Discovering:
+    case DhcpClient::Requesting: return "asking";
+    case DhcpClient::Bound: return "bound";
+    case DhcpClient::Failed: return "failed";
+    }
+    return "idle";
+}
+
+QString DeviceObject::dhcpStatus() const
+{
+    const Pc *pc = asPc(m_device);
+    if (!pc || !pc->dhcpEnabled())
+        return {};
+    const DhcpClient &client = pc->dhcp();
+    switch (client.state()) {
+    case DhcpClient::Idle:
+        return pc->nic().isUp() ? "No address. Press Renew to ask a DHCP server."
+                                : "Waiting for a connection before asking for an address.";
+    case DhcpClient::Discovering:
+    case DhcpClient::Requesting:
+        return "Asking for an address…";
+    case DhcpClient::Bound:
+        return QString("Address from DHCP server %1%2")
+            .arg(client.server().toString(),
+                 client.dnsServer().isNull() ? QString() : QString(" · DNS %1").arg(client.dnsServer().toString()));
+    case DhcpClient::Failed:
+        return "No DHCP server answered, so the computer gave itself a 169.254.x.x address. "
+               "It tries again when the network changes.";
+    }
+    return {};
+}
+
+bool DeviceObject::hasDhcpServer() const
+{
+    return dhcpServerOf(m_device) != nullptr;
+}
+
+QVariantList DeviceObject::dhcpPools() const
+{
+    QVariantList list;
+    const DhcpServer *server = dhcpServerOf(m_device);
+    if (!server)
+        return list;
+    for (const DhcpPool &pool : server->pools()) {
+        QStringList parts;
+        if (pool.hasNetwork)
+            parts << QString("%1 – %2").arg(pool.network.firstHost().toString(), pool.network.lastHost().toString());
+        else
+            parts << "no network yet";
+        if (!pool.defaultRouter.isNull())
+            parts << "gateway " + pool.defaultRouter.toString();
+        if (!pool.dnsServer.isNull())
+            parts << "DNS " + pool.dnsServer.toString();
+        QVariantMap m;
+        m["name"] = pool.name;
+        m["network"] = pool.hasNetwork ? pool.network.toString() : QString();
+        m["router"] = pool.defaultRouter.isNull() ? QString() : pool.defaultRouter.toString();
+        m["dns"] = pool.dnsServer.isNull() ? QString() : pool.dnsServer.toString();
+        m["summary"] = parts.join(" · ");
+        list << m;
+    }
+    return list;
+}
+
+QVariantList DeviceObject::dhcpExcluded() const
+{
+    QVariantList list;
+    const DhcpServer *server = dhcpServerOf(m_device);
+    if (!server)
+        return list;
+    for (const DhcpServer::Range &range : server->excluded()) {
+        QVariantMap m;
+        m["low"] = range.low.toString();
+        m["high"] = range.high.toString();
+        m["text"] = range.low == range.high ? range.low.toString()
+                                             : QString("%1 – %2").arg(range.low.toString(), range.high.toString());
+        list << m;
+    }
+    return list;
+}
+
+QVariantList DeviceObject::dhcpLeases() const
+{
+    QVariantList list;
+    const DhcpServer *server = dhcpServerOf(m_device);
+    if (!server)
+        return list;
+    std::vector<DhcpBinding> bindings = server->bindings();
+    std::sort(bindings.begin(), bindings.end(), [](const DhcpBinding &a, const DhcpBinding &b) { return a.address < b.address; });
+    for (const DhcpBinding &binding : bindings) {
+        QVariantMap m;
+        m["ip"] = binding.address.toString();
+        m["mac"] = binding.mac.toString();
+        m["pool"] = binding.pool;
+        list << m;
+    }
+    return list;
+}
+
+void DeviceObject::setDhcpClient(bool enabled)
+{
+    if (Pc *pc = asPc(m_device))
+        pc->setDhcpEnabled(enabled);
+}
+
+void DeviceObject::renewDhcp()
+{
+    if (Pc *pc = asPc(m_device)) {
+        pc->renewDhcp();
+        emit tablesChanged();
+    }
+}
+
+QString DeviceObject::setDhcpPool(const QString &nameText, const QString &networkText, const QString &maskText,
+                                  const QString &gatewayText, const QString &dnsText)
+{
+    DhcpServer *server = dhcpServerOf(m_device);
+    if (!server)
+        return {};
+    static const QRegularExpression valid("^[A-Za-z0-9_-]{1,32}$");
+    const QString name = nameText.trimmed();
+    if (!valid.match(name).hasMatch())
+        return "Give the pool a name of letters, digits, - and _";
+    const auto address = Ipv4Address::parse(networkText.trimmed());
+    if (!address)
+        return "Not a valid network address (expected e.g. 192.168.1.0)";
+    const auto prefix = Ipv4Network::parsePrefixOrMask(maskText.trimmed());
+    if (!prefix)
+        return "Not a valid subnet mask (use e.g. 255.255.255.0 or /24)";
+    const Ipv4Network network(*address, *prefix);
+    std::optional<Ipv4Address> gateway, dns;
+    if (!gatewayText.trimmed().isEmpty()) {
+        gateway = Ipv4Address::parse(gatewayText.trimmed());
+        if (!gateway || gateway->isNull())
+            return "Not a valid default gateway address";
+        if (!network.contains(*gateway))
+            return QString("The default gateway must be an address in %1").arg(network.toString());
+    }
+    if (!dnsText.trimmed().isEmpty()) {
+        dns = Ipv4Address::parse(dnsText.trimmed());
+        if (!dns || dns->isNull())
+            return "Not a valid DNS server address";
+    }
+    // Validate the network before the pool is created, so a rejected one leaves nothing behind.
+    const bool existed = server->pool(name) != nullptr;
+    server->addPool(name);
+    const Result set = server->setPoolNetwork(name, network);
+    if (!set) {
+        if (!existed)
+            server->removePool(name);
+        return set.error;
+    }
+    server->setPoolRouter(name, gateway);
+    server->setPoolDns(name, dns);
+    return {};
+}
+
+void DeviceObject::removeDhcpPool(const QString &name)
+{
+    if (DhcpServer *server = dhcpServerOf(m_device))
+        server->removePool(name);
+}
+
+QString DeviceObject::addDhcpExcluded(const QString &lowText, const QString &highText)
+{
+    DhcpServer *server = dhcpServerOf(m_device);
+    if (!server)
+        return {};
+    const auto low = Ipv4Address::parse(lowText.trimmed());
+    const auto high = highText.trimmed().isEmpty() ? low : Ipv4Address::parse(highText.trimmed());
+    if (!low || !high)
+        return "Not a valid IPv4 address";
+    return server->addExcluded(*low, *high).error;
+}
+
+void DeviceObject::removeDhcpExcluded(int index)
+{
+    DhcpServer *server = dhcpServerOf(m_device);
+    if (!server || index < 0 || index >= int(server->excluded().size()))
+        return;
+    const DhcpServer::Range range = server->excluded()[size_t(index)];
+    server->removeExcluded(range.low, range.high);
+}
+
+QString DeviceObject::setHelperAddress(const QString &interfaceName, const QString &serverText)
+{
+    Router *router = dynamic_cast<Router *>(m_device);
+    Interface *iface = m_device ? m_device->interface(interfaceName) : nullptr;
+    if (!router || !iface)
+        return {};
+    if (serverText.trimmed().isEmpty()) {
+        router->setHelperAddress(*iface, std::nullopt);
+        return {};
+    }
+    const auto server = Ipv4Address::parse(serverText.trimmed());
+    if (!server || server->isNull())
+        return "Not a valid IPv4 address";
+    if (router->ip().isLocalAddress(*server))
+        return "The helper address is the DHCP server on another network, not this device";
+    router->setHelperAddress(*iface, *server);
+    return {};
 }
 
 // ---- VLANs ----

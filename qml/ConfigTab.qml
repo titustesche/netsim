@@ -67,6 +67,9 @@ Flickable {
         id: editor
         property var iface: null
         property string error: ""
+        // Shown but not editable: the address comes from a DHCP server.
+        property bool locked: false
+        onLockedChanged: error = ""
         spacing: 4
 
         function sync() {
@@ -90,7 +93,7 @@ Flickable {
             return first < 128 ? "255.0.0.0" : first < 192 ? "255.255.0.0" : "255.255.255.0"
         }
         function commit() {
-            if (!iface || !root.device)
+            if (!iface || !root.device || locked)
                 return
             let ip = ipField.text.trim()
             let mask = maskField.text.trim()
@@ -117,6 +120,8 @@ Flickable {
 
         RowLayout {
             spacing: 6
+            enabled: !editor.locked
+            opacity: editor.locked ? 0.65 : 1
             Field {
                 id: ipField
                 Layout.fillWidth: true
@@ -169,6 +174,34 @@ Flickable {
         }
         Keys.onEscapePressed: { text = current; root.forceActiveFocus() }
     }
+    // DHCP relay of a routed interface: where to pass on the address requests of its network.
+    component HelperField: RowLayout {
+        id: helperRow
+        property var iface: null
+        Layout.fillWidth: true
+        spacing: 6
+        Text { text: "DHCP relay to"; color: Theme.textMuted; font.pixelSize: Theme.smallFont }
+        Field {
+            id: helperInput
+            Layout.fillWidth: true
+            implicitHeight: 26; font.pixelSize: 12
+            placeholderText: "DHCP server on another network (optional)"
+            readonly property string current: helperRow.iface ? helperRow.iface.helper : ""
+            onCurrentChanged: if (!activeFocus) text = current
+            Component.onCompleted: text = current
+            onEditingFinished: {
+                if (!helperRow.iface || text.trim() === current)
+                    return
+                const error = root.device.setHelperAddress(helperRow.iface.name, text)
+                if (error !== "") {
+                    root.failed(error)
+                    text = current
+                }
+            }
+            Keys.onEscapePressed: { text = current; root.forceActiveFocus() }
+        }
+    }
+
     // "＋ add" row: a field and a button calling add(text) -> error string.
     component AddRow: RowLayout {
         id: addRow
@@ -251,13 +284,41 @@ Flickable {
                     adminUp: i ? i.adminUp : false; operUp: i ? i.operUp : false; connected: i ? i.connected : false
                 }
             }
+            RowLayout {
+                spacing: 8
+                ComboBox {
+                    implicitWidth: 190; implicitHeight: 28; font.pixelSize: 12
+                    model: ["Static address", "Automatic (DHCP)"]
+                    currentIndex: root.kind === "pc" && root.device.dhcpClient ? 1 : 0
+                    onActivated: i => root.device.setDhcpClient(i === 1)
+                }
+                Item { Layout.fillWidth: true }
+                Btn {
+                    visible: root.kind === "pc" && root.device.dhcpClient
+                    text: "Renew"; implicitHeight: 26
+                    tip: "Ask the DHCP server again (ipconfig /renew)"
+                    onClicked: root.device.renewDhcp()
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: root.kind === "pc" && root.device.dhcpClient
+                text: root.kind === "pc" ? root.device.dhcpStatus : ""
+                color: root.kind !== "pc" ? Theme.textMuted
+                     : root.device.dhcpState === "bound" ? Theme.ok
+                     : root.device.dhcpState === "failed" ? Theme.warn : Theme.textMuted
+                font.pixelSize: Theme.smallFont; wrapMode: Text.WordWrap
+            }
             AddressEditor {
                 Layout.fillWidth: true
                 iface: root.kind === "pc" ? root.device.interfaces[0] : null
+                locked: root.kind === "pc" && root.device.dhcpClient
             }
             Text { text: "Default gateway"; color: Theme.textMuted; font.pixelSize: Theme.smallFont; Layout.topMargin: 4 }
             Field {
                 id: gatewayField
+                enabled: !(root.kind === "pc" && root.device.dhcpClient)
+                opacity: enabled ? 1 : 0.65
                 Layout.fillWidth: true
                 placeholderText: "Router address in this subnet"
                 property string error: ""
@@ -265,7 +326,7 @@ Flickable {
                 readonly property string current: root.kind === "pc" ? root.device.gateway : ""
                 onCurrentChanged: if (!activeFocus) text = current
                 Component.onCompleted: text = current
-                onEditingFinished: error = root.kind === "pc" ? root.device.setGateway(text) : ""
+                onEditingFinished: error = root.kind === "pc" && enabled ? root.device.setGateway(text) : ""
                 Keys.onEscapePressed: { error = ""; text = current; root.forceActiveFocus() }
             }
             ErrorText { text: gatewayField.error }
@@ -442,6 +503,7 @@ Flickable {
                     }
                 }
                 AddressEditor { Layout.fillWidth: true; iface: ifCard.iface }
+                HelperField { iface: ifCard.iface; visible: ifCard.iface !== null && ifCard.iface.ip !== "" }
                 AddRow {
                     visible: ifCard.iface !== null && !ifCard.iface.virtual && ifCard.iface.media !== "serial"
                     placeholder: "VLAN"
@@ -716,6 +778,10 @@ Flickable {
                         visible: active
                         sourceComponent: AddressEditor { iface: sviRow.iface }
                     }
+                    HelperField {
+                        iface: sviRow.iface
+                        visible: root.kind === "l3switch" && sviRow.iface !== null && sviRow.iface.vlanInterface && sviRow.iface.ip !== ""
+                    }
                 }
             }
             AddRow {
@@ -738,6 +804,112 @@ Flickable {
                 Keys.onEscapePressed: { error = ""; text = current; root.forceActiveFocus() }
             }
             ErrorText { text: switchGateway.error }
+        }
+
+        // ---------- DHCP server ----------
+        SectionTitle { text: "DHCP server"; visible: root.device !== null && root.device.hasDhcpServer }
+        Card {
+            id: dhcpCard
+            visible: root.device !== null && root.device.hasDhcpServer
+            readonly property bool active: root.device !== null && root.device.hasDhcpServer
+            Text {
+                Layout.fillWidth: true
+                text: root.kind === "pc"
+                      ? "A pool hands out addresses to computers set to Automatic (DHCP). Give this server a static address in the pool's network."
+                      : "A pool hands out addresses to computers set to Automatic (DHCP). It serves the network of the interface the request arrives on."
+                color: Theme.textMuted; font.pixelSize: Theme.smallFont; wrapMode: Text.WordWrap
+            }
+            Repeater {
+                model: dhcpCard.active ? root.device.dhcpPools : []
+                RowLayout {
+                    id: poolRow
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 8
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+                        Text {
+                            text: poolRow.modelData.name + (poolRow.modelData.network !== "" ? "  ·  " + poolRow.modelData.network : "")
+                            color: Theme.text; font.family: Theme.mono; font.pixelSize: 12
+                            elide: Text.ElideRight; Layout.fillWidth: true
+                        }
+                        Text {
+                            text: poolRow.modelData.summary
+                            color: poolRow.modelData.network !== "" ? Theme.textMuted : Theme.warn
+                            font.pixelSize: Theme.smallFont; elide: Text.ElideRight; Layout.fillWidth: true
+                        }
+                    }
+                    Btn {
+                        text: "Edit"; implicitHeight: 24; tip: "Load this pool into the form below"
+                        onClicked: {
+                            poolName.text = poolRow.modelData.name
+                            const net = poolRow.modelData.network.split("/")
+                            poolNet.text = net[0]
+                            poolMask.text = net.length > 1 ? "/" + net[1] : ""
+                            poolGateway.text = poolRow.modelData.router
+                            poolDns.text = poolRow.modelData.dns
+                        }
+                    }
+                    Btn { text: "✕"; implicitHeight: 24; leftPadding: 7; rightPadding: 7; tip: "Remove this pool"; onClicked: root.device.removeDhcpPool(poolRow.modelData.name) }
+                }
+            }
+            RowLayout {
+                Layout.topMargin: 4
+                spacing: 6
+                Field { id: poolName; Layout.fillWidth: true; Layout.preferredWidth: 80; monospace: false; placeholderText: "Pool name"; invalid: poolError.text !== "" }
+                Field { id: poolNet; Layout.fillWidth: true; Layout.preferredWidth: 110; placeholderText: "Network"; invalid: poolError.text !== "" }
+                Field { id: poolMask; Layout.fillWidth: true; Layout.preferredWidth: 80; placeholderText: "Mask or /n"; invalid: poolError.text !== "" }
+            }
+            RowLayout {
+                spacing: 6
+                Field { id: poolGateway; Layout.fillWidth: true; Layout.preferredWidth: 130; placeholderText: "Default gateway"; invalid: poolError.text !== "" }
+                Field { id: poolDns; Layout.fillWidth: true; Layout.preferredWidth: 130; placeholderText: "DNS server (optional)"; invalid: poolError.text !== ""; onAccepted: savePool.clicked() }
+            }
+            ErrorText { id: poolError }
+            Btn {
+                id: savePool
+                primary: true
+                text: dhcpCard.active && root.device.dhcpPools.some(p => p.name.toLowerCase() === poolName.text.trim().toLowerCase())
+                      ? "Update pool" : "Add pool"
+                onClicked: {
+                    let net = poolNet.text.trim(), mask = poolMask.text.trim()
+                    const slash = net.indexOf("/")
+                    if (slash > 0) { mask = net.slice(slash); net = net.slice(0, slash) }
+                    poolError.text = root.device.setDhcpPool(poolName.text, net, mask, poolGateway.text, poolDns.text)
+                    if (poolError.text === "") { poolName.text = ""; poolNet.text = ""; poolMask.text = ""; poolGateway.text = ""; poolDns.text = "" }
+                }
+            }
+
+            Text { text: "Addresses never handed out"; color: Theme.textMuted; font.pixelSize: Theme.smallFont; Layout.topMargin: 6 }
+            Repeater {
+                model: dhcpCard.active ? root.device.dhcpExcluded : []
+                RowLayout {
+                    required property var modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    Text { Layout.fillWidth: true; text: modelData.text; color: Theme.text; font.family: Theme.mono; font.pixelSize: 12 }
+                    Btn { text: "✕"; implicitHeight: 24; leftPadding: 7; rightPadding: 7; tip: "Hand these out again"; onClicked: root.device.removeDhcpExcluded(index) }
+                }
+            }
+            AddRow {
+                placeholder: "From"
+                extraPlaceholder: "To (optional)"
+                buttonText: "Exclude"
+                add: (low, high) => root.device.addDhcpExcluded(low, high)
+            }
+
+            Text { text: "Addresses handed out"; color: Theme.textMuted; font.pixelSize: Theme.smallFont; Layout.topMargin: 6 }
+            Text {
+                visible: dhcpCard.active && root.device.dhcpLeases.length === 0
+                text: "None yet."
+                color: Theme.textMuted; font.pixelSize: Theme.smallFont
+            }
+            TableRow { header: true; cells: ["IP address", "MAC address", "Pool"]; visible: dhcpCard.active && root.device.dhcpLeases.length > 0 }
+            Repeater {
+                model: dhcpCard.active ? root.device.dhcpLeases : []
+                TableRow { required property var modelData; cells: [modelData.ip, modelData.mac, modelData.pool] }
+            }
         }
 
         // ---------- Live tables ----------

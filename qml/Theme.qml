@@ -23,6 +23,7 @@ QtObject {
     readonly property color arp: warn
     readonly property color icmp: ok
     readonly property color icmpError: bad
+    readonly property color dhcp: dark ? "#a78bfa" : "#7c3aed"
 
     // Device kinds
     readonly property color router: accent
@@ -41,7 +42,7 @@ QtObject {
     readonly property int spacing: 8
 
     function kindColor(kind) {
-        return kind === "arp" ? arp : kind === "error" ? icmpError : icmp
+        return kind === "arp" ? arp : kind === "error" ? icmpError : kind === "dhcp" ? dhcp : icmp
     }
     // `icon` is one of pc | laptop | server | hub | switch | l3switch | router.
     function deviceColor(icon) {
