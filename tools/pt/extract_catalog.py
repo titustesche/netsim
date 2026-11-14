@@ -15,9 +15,11 @@ as the one that explains the names its devices use: the `interface` lines of RUN
 (IOS lists every physical interface) and the PORT names of cable ends. Version 9 files decide
 the rule; older files whose names follow it add evidence. A name counts as known once some
 file uses it; a module's names, with the slot label as %1, once some file uses them in any
-slot. Unknown names are emitted empty. A model is namesComplete when its built-in ports and
-its default modules are all named and every version 9 device of it uses only names the
-emitted layouts produce. A default module is the one fitted in most devices of the model.
+slot. Unknown names are emitted empty. A module is verified in a model when that model's own
+devices use all its port names; only verified modules are named in a model. A model is
+namesComplete when its built-in names are known and its default modules are verified in it
+(and every version 9 device of it uses only names the emitted layouts produce). A default
+module is the one fitted in most devices of the model.
 """
 
 import collections
@@ -93,8 +95,11 @@ class Device:
         if root is not None:
             self._walk(root, ())
         for line in engine.findall('RUNNINGCONFIG/LINE'):
-            if (line.text or '').startswith('interface '):
-                self.used.add(line.text.split()[1])
+            words = (line.text or '').split()
+            if len(words) > 1 and words[0] == 'interface':
+                self.used.add(words[1])
+        # Templates are skeletons without PORTs: their portless modules say nothing.
+        self.has_ports = bool(self.builtin) or any(s[4] is not None and s[4].types for s in self.slots)
 
     def _walk(self, module, path):
         group = None
@@ -137,9 +142,15 @@ def load(path):
         major = int(text(root, 'VERSION').split('.')[0])
     except ValueError:
         major = 0
-    devices = [Device(path, major, d.find('ENGINE')) for d in root.findall('NETWORK/DEVICES/DEVICE')]
-    by_ref = {str(i): d for i, d in enumerate(devices)}  # versions 5-7: positions in DEVICES
-    for element, device in zip(root.findall('NETWORK/DEVICES/DEVICE'), devices):
+    devices = []
+    by_ref = {}
+    for index, element in enumerate(root.findall('NETWORK/DEVICES/DEVICE')):
+        if element.find('ENGINE/TYPE') is None:
+            print(f'{os.path.basename(path)}: device {index} without ENGINE/TYPE skipped', file=sys.stderr)
+            continue
+        device = Device(path, major, element.find('ENGINE'))
+        devices.append(device)
+        by_ref[str(index)] = device  # versions 5-7: positions in DEVICES
         ref = text(element, 'ENGINE/SAVE_REF_ID')
         if ref:
             by_ref[ref] = device
@@ -196,6 +207,9 @@ class Model:
         self.id = model_id
         self.devices = devices
         newest = [d for d in devices if d.major >= 9 and d.builtin] or [d for d in devices if d.builtin] or devices
+        skeletons9 = {d.skeleton() for d in devices if d.major >= 9 and d.has_ports}
+        if len(skeletons9) > 1:
+            print(f'{model_id}: {len(skeletons9)} different module trees in version 9 files', file=sys.stderr)
         self.skeleton = most_common(collections.Counter(d.skeleton() for d in newest))
         self.canonical = [d for d in devices if d.skeleton() == self.skeleton]
         reference = [d for d in self.canonical if d.major >= 9] or self.canonical
@@ -227,6 +241,8 @@ class Model:
                     known = name
                     break
             self.builtin_names.append(known)
+        self.evidence_version = max((d.major for d in self.consistent), default=0)
+        self.verified = []  # set by learn() once module names are known
         self.names_complete = False
 
     def _choose_rule(self):
@@ -250,11 +266,13 @@ class Model:
         return max(valid)[2] if valid else RULES[0]
 
     def module_observations(self):
-        """(module id, port position, pattern) for every module port a consistent device names."""
+        """(module id, port position, pattern, major) for every module port a consistent device
+        names, and (module id, None, None, major) for every module fitted in one."""
         for d in self.consistent:
             for slot in d.slots:
                 if slot[4] is None:
                     continue
+                yield slot[2], None, None, d.major
                 names = group_names(slot[4], self.rule)
                 patterns = group_names(slot[4], self.rule, '%1')
                 for position, name in enumerate(names):
@@ -270,6 +288,7 @@ class Module:
         with_ports = collections.Counter(tuple(o[2]) for o in occurrences if o[2])
         self.types = list(most_common(with_ports)) if with_ports else []
         self.names = [''] * len(self.types)
+        self.ports_known = bool(with_ports) or any(not o[2] and o[3] >= 9 and o[4] for o in occurrences)
 
 
 def learn(directory):
@@ -289,14 +308,15 @@ def learn(directory):
     for d in devices:
         for slot in d.slots:
             if slot[2]:
-                occurrences[slot[2]].append((slot[3], slot[0], slot[4].types))
+                occurrences[slot[2]].append((slot[3], slot[0], slot[4].types, d.major, d.has_ports))
     modules = {module_id: Module(module_id, occ) for module_id, occ in sorted(occurrences.items())}
 
     # A module's pattern per port: the one version 9 files use most, else any version.
     observed = collections.defaultdict(collections.Counter)
     for model in models.values():
         for module_id, position, pattern, major in model.module_observations():
-            observed[(module_id, position)][pattern] += 1000 if major >= 9 else 1
+            if position is not None:
+                observed[(module_id, position)][pattern] += 1000 if major >= 9 else 1
     for (module_id, position), patterns in sorted(observed.items()):
         module = modules[module_id]
         if position < len(module.names):
@@ -305,8 +325,27 @@ def learn(directory):
                 print(f'{module_id} port {position}: patterns {dict(patterns)}', file=sys.stderr)
 
     for model in models.values():
+        model.verified = verified_modules(model, modules)
         model.names_complete = complete(model, modules)
     return models, modules
+
+
+def verified_modules(model, modules):
+    """Modules fitted in this model's devices whose every port name those devices use."""
+    fitted = set()
+    named = set()
+    for module_id, position, pattern, _ in model.module_observations():
+        if position is None:
+            fitted.add(module_id)
+        else:
+            named.add((module_id, position, pattern))
+    result = []
+    for module_id in sorted(fitted):
+        module = modules[module_id]
+        if module.ports_known and all(name and (module_id, position, name) in named
+                                      for position, name in enumerate(module.names)):
+            result.append(module_id)
+    return result
 
 
 def layout_names(device, model, modules):
@@ -314,7 +353,7 @@ def layout_names(device, model, modules):
     names = list(model.builtin_names[:len(device.builtin)])
     for index, slot in enumerate(device.slots[:len(model.slots)]):
         module = modules.get(slot[2])
-        if slot[2] and module:
+        if slot[2] in model.verified and module:
             names += [n.replace('%1', model.slots[index][1]) for n in module.names]
     return names
 
@@ -322,9 +361,8 @@ def layout_names(device, model, modules):
 def complete(model, modules):
     if not model.consistent or '' in model.builtin_names:
         return False
-    for default in model.defaults:
-        if default and (default not in modules or '' in modules[default].names):
-            return False
+    if any(default and default not in model.verified for default in model.defaults):
+        return False
     for d in model.devices:  # every version 9 device must be explained by the emitted data
         if d.major >= 9 and not d.port_evidence() <= set(layout_names(d, model, modules)):
             return False
@@ -349,17 +387,20 @@ def emit(models, modules, out):
     for model in models.values():
         slots = '{' + ', '.join(f'{{{quote(t)}, {quote(label)}}}' for t, label in model.slots) + '}'
         defaults = '{' + ', '.join(quote(d) for d in model.defaults) + '}'
+        verified = '{' + ', '.join(quote(d) for d in model.verified) + '}'
         out.write(f'        {{{quote(model.id)}, {quote(model.pt_type)},\n'
                   f'         {ports_cpp(model.builtin_names, model.builtin_types)},\n'
                   f'         {slots},\n'
-                  f'         {defaults}, {"true" if model.names_complete else "false"}}},\n')
+                  f'         {defaults},\n'
+                  f'         {verified}, {"true" if model.names_complete else "false"}, {model.evidence_version}}},\n')
     out.write('    };\n    return layouts;\n}\n\n'
               'const std::vector<PtModuleLayout> &ptModuleLayouts()\n{\n'
               '    static const std::vector<PtModuleLayout> layouts = {\n')
     for module in modules.values():
         slot_types = '{' + ', '.join(quote(t) for t in module.slot_types) + '}'
         out.write(f'        {{{quote(module.id)}, {quote(module.pt_type)}, '
-                  f'{ports_cpp(module.names, module.types)}, {slot_types}}},\n')
+                  f'{ports_cpp(module.names, module.types)}, {slot_types}, '
+                  f'{"true" if module.ports_known else "false"}}},\n')
     out.write('    };\n    return layouts;\n}\n\n'
               'const PtModelLayout *findPtModel(const QString &id)\n{\n'
               '    for (const PtModelLayout &layout : ptModelLayouts()) {\n'

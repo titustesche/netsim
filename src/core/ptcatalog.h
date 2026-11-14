@@ -25,7 +25,12 @@ struct PtModelLayout {
     std::vector<PtPortLayout> builtIn;     // in document order of the MODULE tree
     std::vector<PtSlotLayout> moduleSlots; // removable slots, document order ("slots" is a Qt macro)
     std::vector<QString> defaultModules;   // per slot, "" if empty by default
-    bool namesComplete = false;            // every built-in port and default card port has its name
+    // Modules whose port names were seen in files fitted in this model; only their ports can be
+    // named in it (a module's names are never borrowed from another model).
+    std::vector<QString> verifiedModules;
+    // Every built-in port name and every default module's port names were seen in this model.
+    bool namesComplete = false;
+    int evidenceVersion = 0; // highest Packet Tracer major version of the files the names come from
 };
 
 struct PtModuleLayout {
@@ -33,6 +38,9 @@ struct PtModuleLayout {
     QString ptType;                 // MODULE/TYPE, e.g. "eInterfaceCard"
     std::vector<PtPortLayout> ports;
     std::vector<QString> slotTypes; // slot types it has been seen in
+    // Its PORTs are known: seen fitted with PORT elements, or with none in a version 9 file.
+    // False for modules seen only in templates, which carry no PORTs.
+    bool portsKnown = false;
 };
 
 const std::vector<PtModelLayout> &ptModelLayouts();

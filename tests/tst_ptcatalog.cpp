@@ -7,6 +7,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QtTest>
+#include <algorithm>
 #include <functional>
 
 using namespace sim;
@@ -33,7 +34,8 @@ bool isPortName(const QString &name)
 
 // Names every PORT of a device's MODULE tree from the layouts. Built-in ports take the model's
 // built-in names in document order; a port of a module in a removable slot takes the module's
-// pattern with %1 = the slot's label. Replaced by Task 7's ptPortNames.
+// pattern with %1 = the slot's label, if the module's names are verified in that model.
+// Replaced by Task 7's ptPortNames.
 QStringList portNames(const ptxml::Element &engine, const PtModelLayout &model)
 {
     QStringList result;
@@ -52,8 +54,11 @@ QStringList portNames(const ptxml::Element &engine, const PtModelLayout &model)
                     if (inner)
                         walk(*inner, fixed);
                 } else if (type != "eTrs35") {
-                    const PtModuleLayout *fitted = inner ? findPtModule(inner->textOf(u"MODEL")) : nullptr;
-                    if (fitted && slot < int(model.moduleSlots.size())) {
+                    const QString id = inner ? inner->textOf(u"MODEL") : QString();
+                    const PtModuleLayout *fitted = findPtModule(id);
+                    const bool verified = std::find(model.verifiedModules.begin(), model.verifiedModules.end(), id)
+                                          != model.verifiedModules.end();
+                    if (fitted && verified && slot < int(model.moduleSlots.size())) {
                         for (const PtPortLayout &port : fitted->ports)
                             result << QString(port.name).replace("%1", model.moduleSlots[size_t(slot)].label);
                     }
@@ -87,10 +92,27 @@ private slots:
         QCOMPARE(router->moduleSlots[1].ptType, QString("eInterfaceCard"));
         QCOMPARE(router->moduleSlots[1].label, QString("0/1"));
         QCOMPARE(router->defaultModules, std::vector<QString>({"", ""}));
+        QCOMPARE(router->evidenceVersion, 9);
+        const auto verified = [](const PtModelLayout *model, const QString &module) {
+            return std::find(model->verifiedModules.begin(), model->verifiedModules.end(), module)
+                   != model->verifiedModules.end();
+        };
+        QVERIFY(verified(router, "WIC-2T"));
+        QVERIFY(verified(router, "WIC-1T"));
+        // No file shows a WIC-2T's ports named on a 2621XM, so the 1841's names are not borrowed.
+        const PtModelLayout *router2600 = findPtModel("2621XM");
+        QVERIFY(router2600);
+        QVERIFY(!verified(router2600, "WIC-2T"));
 
         const PtModuleLayout *serial = findPtModule("WIC-2T");
         QVERIFY(serial);
         QCOMPARE(names(serial->ports), QStringList({"Serial%1/0", "Serial%1/1"}));
+        QVERIFY(serial->portsKnown);
+        // Seen only in templates, which carry no PORTs: not the same as a portless cover.
+        const PtModuleLayout *switchModule = findPtModule("NM-ESW-161");
+        QVERIFY(switchModule);
+        QVERIFY(!switchModule->portsKnown);
+        QVERIFY(switchModule->ports.empty());
 
         const PtModelLayout *sw = findPtModel("2950-24");
         QVERIFY(sw);
