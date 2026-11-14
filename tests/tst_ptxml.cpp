@@ -211,6 +211,67 @@ private slots:
         QCOMPARE(diff(*a, *b).size(), 1);
     }
 
+    void alignsSeparatedEditsInALongList()
+    {
+        QStringList many;
+        for (int i = 0; i < 3000; ++i)
+            many << QString("line %1").arg(i);
+        QStringList edited = many;
+        edited.insert(10, "inserted");
+        edited.removeAt(2501); // index 2500 of the original
+        QString error;
+        const auto a = parse(lines(many), &error);
+        const auto b = parse(lines(edited), &error);
+        QElapsedTimer timer;
+        timer.start();
+        const QStringList d = diff(*a, *b);
+        QVERIFY2(timer.elapsed() < 5000, "diff too slow");
+        QCOMPARE(d.size(), 2);
+        QCOMPARE(d.filter("added").size(), 1);
+        QCOMPARE(d.filter("removed").size(), 1);
+    }
+
+    void alignsLargeFullyDifferentMiddle()
+    {
+        QStringList many;
+        for (int i = 0; i < 1500; ++i)
+            many << QString("line %1").arg(i);
+        QStringList edited;
+        for (int i = 0; i < 1500; ++i)
+            edited << (i % 2 ? QString("line %1").arg(i) : QString("other %1").arg(i));
+        edited.insert(700, "inserted");
+        QString error;
+        const auto a = parse(lines(many), &error);
+        const auto b = parse(lines(edited), &error);
+        QElapsedTimer timer;
+        timer.start();
+        const QStringList d = diff(*a, *b);
+        QVERIFY2(timer.elapsed() < 5000, "diff too slow");
+        QCOMPARE(d.filter("added").size(), 1);
+        QCOMPARE(d.filter("removed").size(), 0);
+        QCOMPARE(d.filter("text").size(), 750);
+    }
+
+    void fallsBackToInOrderPairingForHugeDifferentLists()
+    {
+        QStringList first;
+        QStringList second;
+        for (int i = 0; i < 6000; ++i) {
+            first << QString("a %1").arg(i);
+            second << QString("b %1").arg(i);
+        }
+        second.removeLast();
+        QString error;
+        const auto a = parse(lines(first), &error);
+        const auto b = parse(lines(second), &error);
+        QElapsedTimer timer;
+        timer.start();
+        const QStringList d = diff(*a, *b); // 36 million cells: over the table limit
+        QVERIFY2(timer.elapsed() < 5000, "diff too slow");
+        QCOMPARE(d.filter("text").size(), 5999);
+        QCOMPARE(d.filter("removed").size(), 1);
+    }
+
     void diffsEncodedFiles()
     {
         const QByteArray x = "<PACKETTRACER5><ENGINE><NAME>R1</NAME></ENGINE></PACKETTRACER5>";

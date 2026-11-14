@@ -279,7 +279,10 @@ std::vector<int> alignSiblings(const std::vector<const Element *> &as, const std
     const int rm = m - head - tail;
     std::vector<int> anchor; // partner for the middle part, in a-relative indices
     anchor.assign(rn, -1);
-    if (rn > 0 && rm > 0) {
+    // Above this many cells the table would cost too much memory; the middle is then paired in
+    // order (a coarser but still correct report).
+    constexpr qint64 kMaxLcsCells = 16 * 1000 * 1000;
+    if (rn > 0 && rm > 0 && qint64(rn) * rm <= kMaxLcsCells) {
         // lcs[i][j]: length of the LCS of the middle parts starting at i and j.
         std::vector<std::vector<int>> lcs(rn + 1, std::vector<int>(rm + 1, 0));
         for (int i = rn - 1; i >= 0; --i) {
