@@ -3,93 +3,18 @@
 #include "core/multilayerswitch.h"
 #include "core/pc.h"
 #include "core/pktfile.h"
+#include "core/ptxml.h"
 
 #include <QHash>
 #include <QRegularExpression>
 #include <QSet>
-#include <QXmlStreamReader>
 #include <memory>
 
 namespace sim {
 
 namespace {
 
-// ---- a minimal XML tree (QtCore has a stream reader but no DOM) ----
-struct Node {
-    QString name;
-    QHash<QString, QString> attributes;
-    QString text;
-    std::vector<std::unique_ptr<Node>> children;
-
-    const Node *child(const QString &childName) const
-    {
-        for (const auto &c : children) {
-            if (c->name == childName)
-                return c.get();
-        }
-        return nullptr;
-    }
-    std::vector<const Node *> all(const QString &childName) const
-    {
-        std::vector<const Node *> result;
-        for (const auto &c : children) {
-            if (c->name == childName)
-                result.push_back(c.get());
-        }
-        return result;
-    }
-    QString textOf(const QString &childName) const
-    {
-        const Node *c = child(childName);
-        return c ? c->text.trimmed() : QString();
-    }
-    // First descendant with this name, depth first.
-    const Node *find(const QString &descendant) const
-    {
-        for (const auto &c : children) {
-            if (c->name == descendant)
-                return c.get();
-            if (const Node *deeper = c->find(descendant))
-                return deeper;
-        }
-        return nullptr;
-    }
-};
-
-std::unique_ptr<Node> parseXml(const QByteArray &xml, QString *error)
-{
-    QXmlStreamReader reader(xml);
-    auto root = std::make_unique<Node>();
-    std::vector<Node *> stack{root.get()};
-    while (!reader.atEnd()) {
-        switch (reader.readNext()) {
-        case QXmlStreamReader::StartElement: {
-            auto node = std::make_unique<Node>();
-            node->name = reader.name().toString();
-            for (const QXmlStreamAttribute &a : reader.attributes())
-                node->attributes.insert(a.name().toString(), a.value().toString());
-            Node *raw = node.get();
-            stack.back()->children.push_back(std::move(node));
-            stack.push_back(raw);
-            break;
-        }
-        case QXmlStreamReader::EndElement:
-            if (stack.size() > 1)
-                stack.pop_back();
-            break;
-        case QXmlStreamReader::Characters:
-            stack.back()->text += reader.text();
-            break;
-        default:
-            break;
-        }
-    }
-    if (reader.hasError()) {
-        *error = reader.errorString();
-        return nullptr;
-    }
-    return root;
-}
+using ptxml::Element;
 
 // Packet Tracer draws devices smaller and closer together than we do; spreading the
 // layout out keeps the interface labels readable while preserving its shape.
@@ -149,11 +74,11 @@ struct Importer {
     }
 
     // Interface names a device must have: from its configuration and from the cables.
-    static QStringList configuredInterfaces(const Node &engine)
+    static QStringList configuredInterfaces(const Element &engine)
     {
         QStringList names;
-        if (const Node *config = engine.child("RUNNINGCONFIG")) {
-            for (const Node *line : config->all("LINE")) {
+        if (const Element *config = engine.child(u"RUNNINGCONFIG")) {
+            for (const Element *line : config->all(u"LINE")) {
                 if (line->text.startsWith("interface "))
                     names << line->text.mid(10).trimmed();
             }
@@ -203,16 +128,16 @@ struct Importer {
         return fallback;
     }
 
-    void importDevice(const Node &device, const QHash<QString, QStringList> &cabledPorts)
+    void importDevice(const Element &device, const QHash<QString, QStringList> &cabledPorts)
     {
-        const Node *engine = device.child("ENGINE");
+        const Element *engine = device.child(u"ENGINE");
         if (!engine)
             return;
-        const Node *typeNode = engine->child("TYPE");
+        const Element *typeNode = engine->child(u"TYPE");
         const QString type = typeNode ? typeNode->text.trimmed() : QString();
-        const QString modelName = typeNode ? typeNode->attributes.value("model") : QString();
-        const QString name = engine->textOf("NAME");
-        const QString reference = engine->textOf("SAVE_REF_ID");
+        const QString modelName = typeNode ? typeNode->attribute(u"model") : QString();
+        const QString name = engine->textOf(u"NAME");
+        const QString reference = engine->textOf(u"SAVE_REF_ID");
         if (type == "Power Distribution Device")
             return; // rack furniture Packet Tracer adds by itself
 
@@ -226,10 +151,10 @@ struct Importer {
             warn(QString("%1 is a %2, which is not in the catalog; imported as %3").arg(name, modelName, model->displayName));
 
         double x = 0, y = 0;
-        if (const Node *workspace = device.child("WORKSPACE")) {
-            if (const Node *logical = workspace->child("LOGICAL")) {
-                x = logical->textOf("X").toDouble() * kPositionScale;
-                y = logical->textOf("Y").toDouble() * kPositionScale;
+        if (const Element *workspace = device.child(u"WORKSPACE")) {
+            if (const Element *logical = workspace->child(u"LOGICAL")) {
+                x = logical->textOf(u"X").toDouble() * kPositionScale;
+                y = logical->textOf(u"Y").toDouble() * kPositionScale;
             }
         }
         Device *dev = t.addDevice(*model, x, y);
@@ -239,31 +164,31 @@ struct Importer {
 
         if (dev->kind() == DeviceKind::Pc)
             importHost(*static_cast<Pc *>(dev), *engine);
-        else if (engine->child("RUNNINGCONFIG"))
-            importConfig(*dev, *engine->child("RUNNINGCONFIG"), engine->child("VLANS"));
+        else if (engine->child(u"RUNNINGCONFIG"))
+            importConfig(*dev, *engine->child(u"RUNNINGCONFIG"), engine->child(u"VLANS"));
     }
 
-    void importHost(Pc &pc, const Node &engine)
+    void importHost(Pc &pc, const Element &engine)
     {
-        const Node *module = engine.child("MODULE");
-        const Node *portNode = module ? module->find("PORT") : nullptr;
+        const Element *module = engine.child(u"MODULE");
+        const Element *portNode = module ? module->find(u"PORT") : nullptr;
         if (!portNode)
             return;
-        if (portNode->textOf("PORT_DHCP_ENABLE") == "true") {
+        if (portNode->textOf(u"PORT_DHCP_ENABLE") == "true") {
             pc.setDhcpEnabled(true); // asks for its address once it is cabled
             return;
         }
-        const QString ipText = portNode->textOf("IP");
+        const QString ipText = portNode->textOf(u"IP");
         if (!ipText.isEmpty()) {
             const auto address = Ipv4Address::parse(ipText);
-            const auto mask = Ipv4Address::parse(portNode->textOf("SUBNET"));
+            const auto mask = Ipv4Address::parse(portNode->textOf(u"SUBNET"));
             const auto prefix = mask ? Ipv4Network::prefixFromMask(*mask) : std::nullopt;
             if (!address || !prefix || !pc.setAddress(*address, *prefix))
-                warn(QString("%1: address %2 %3 could not be applied").arg(pc.hostname, ipText, portNode->textOf("SUBNET")));
+                warn(QString("%1: address %2 %3 could not be applied").arg(pc.hostname, ipText, portNode->textOf(u"SUBNET")));
         }
-        QString gateway = engine.textOf("GATEWAY");
+        QString gateway = engine.textOf(u"GATEWAY");
         if (gateway.isEmpty())
-            gateway = portNode->textOf("PORT_GATEWAY");
+            gateway = portNode->textOf(u"PORT_GATEWAY");
         if (!gateway.isEmpty() && gateway != "0.0.0.0") {
             const auto address = Ipv4Address::parse(gateway);
             if (!address || !pc.setGateway(*address))
@@ -315,7 +240,7 @@ struct Importer {
         return vlans;
     }
 
-    void importConfig(Device &dev, const Node &config, const Node *vlanDatabase)
+    void importConfig(Device &dev, const Element &config, const Element *vlanDatabase)
     {
         Router *router = dynamic_cast<Router *>(&dev);          // routers and switches
         auto *sw = dynamic_cast<MultilayerSwitch *>(&dev);      // layer 2 and layer 3 switches
@@ -323,10 +248,10 @@ struct Importer {
 
         // VLAN database (kept outside the running-config on real switches).
         if (sw && vlanDatabase) {
-            for (const Node *vlan : vlanDatabase->all("VLAN")) {
-                const int number = vlan->attributes.value("number").toInt();
+            for (const Element *vlan : vlanDatabase->all(u"VLAN")) {
+                const int number = vlan->attribute(u"number").toInt();
                 if (number >= 2 && number <= 1001) // 1002-1005 are legacy defaults nobody uses
-                    sw->createVlan(number, vlan->attributes.value("name"));
+                    sw->createVlan(number, vlan->attribute(u"name"));
             }
         }
 
@@ -338,7 +263,7 @@ struct Importer {
         QStringList globals;
         Block *current = nullptr;
         int vlanBlock = 0;
-        for (const Node *lineNode : config.all("LINE")) {
+        for (const Element *lineNode : config.all(u"LINE")) {
             const QString &line = lineNode->text;
             if (line.startsWith("interface ")) {
                 blocks.push_back({line.mid(10).trimmed(), {}});
@@ -515,18 +440,18 @@ struct Importer {
         }
     }
 
-    void importLink(const Node &link)
+    void importLink(const Element &link)
     {
-        const Node *cable = link.child("CABLE");
+        const Element *cable = link.child(u"CABLE");
         if (!cable)
             return;
-        Device *from = byReference.value(cable->textOf("FROM"));
-        Device *to = byReference.value(cable->textOf("TO"));
-        const auto ports = cable->all("PORT");
+        Device *from = byReference.value(cable->textOf(u"FROM"));
+        Device *to = byReference.value(cable->textOf(u"TO"));
+        const auto ports = cable->all(u"PORT");
         if (!from || !to || ports.size() != 2)
             return; // an end is a device we skipped (already reported)
-        const QString medium = link.textOf("TYPE");
-        const QString kind = cable->textOf("TYPE");
+        const QString medium = link.textOf(u"TYPE");
+        const QString kind = cable->textOf(u"TYPE");
         const QString where = QString("%1 %2 and %3 %4").arg(from->hostname, ports[0]->text.trimmed(), to->hostname, ports[1]->text.trimmed());
 
         std::optional<CableType> type;
@@ -554,37 +479,36 @@ struct Importer {
             warn(QString("The cable between %1 was not imported: %2").arg(where, fallback.error));
     }
 
-    Result run(const Node &root)
+    Result run(const Element &document)
     {
-        const Node *document = root.child("PACKETTRACER5");
-        const Node *network = document ? document->child("NETWORK") : nullptr;
-        const Node *devices = network ? network->child("DEVICES") : nullptr;
+        const Element *network = document.name == u"PACKETTRACER5" ? document.child(u"NETWORK") : nullptr;
+        const Element *devices = network ? network->child(u"DEVICES") : nullptr;
         if (!devices)
             return Result::fail("The file does not contain a Packet Tracer network");
 
         // Ports that cables plug into, per device, so unknown models can be matched.
         QHash<QString, QStringList> cabledPorts;
-        const Node *links = network->child("LINKS");
+        const Element *links = network->child(u"LINKS");
         if (links) {
-            for (const Node *link : links->all("LINK")) {
-                const Node *cable = link->child("CABLE");
-                const auto ports = cable ? cable->all("PORT") : std::vector<const Node *>();
+            for (const Element *link : links->all(u"LINK")) {
+                const Element *cable = link->child(u"CABLE");
+                const auto ports = cable ? cable->all(u"PORT") : std::vector<Element *>();
                 if (ports.size() == 2) {
-                    cabledPorts[cable->textOf("FROM")] << ports[0]->text.trimmed();
-                    cabledPorts[cable->textOf("TO")] << ports[1]->text.trimmed();
+                    cabledPorts[cable->textOf(u"FROM")] << ports[0]->text.trimmed();
+                    cabledPorts[cable->textOf(u"TO")] << ports[1]->text.trimmed();
                 }
             }
         }
-        for (const Node *device : devices->all("DEVICE"))
+        for (const Element *device : devices->all(u"DEVICE"))
             importDevice(*device, cabledPorts);
         if (links) {
-            for (const Node *link : links->all("LINK"))
+            for (const Element *link : links->all(u"LINK"))
                 importLink(*link);
         }
 
         int drawings = 0;
         for (const char *shapes : {"LINES", "RECTANGLES", "ELLIPSES", "POLYGONS"}) {
-            if (const Node *group = document->child(shapes))
+            if (const Element *group = document.child(QString::fromLatin1(shapes)))
                 drawings += int(group->children.size());
         }
         if (drawings > 0)
@@ -599,13 +523,13 @@ PktImport importPacketTracerXml(const QByteArray &xml, Topology &target)
 {
     PktImport outcome;
     QString parseError;
-    const std::unique_ptr<Node> root = parseXml(xml, &parseError);
+    const std::unique_ptr<Element> root = ptxml::parse(xml, &parseError);
     if (!root) {
         outcome.result = Result::fail("The Packet Tracer file is damaged: " + parseError);
         return outcome;
     }
-    if (const Node *document = root->child("PACKETTRACER5"))
-        outcome.packetTracerVersion = document->textOf("VERSION");
+    if (root->name == u"PACKETTRACER5")
+        outcome.packetTracerVersion = root->textOf(u"VERSION");
     {
         // Dry run, so that a file we cannot use leaves the open network alone.
         Topology scratch;
