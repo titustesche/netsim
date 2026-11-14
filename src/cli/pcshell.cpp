@@ -9,8 +9,11 @@ static QString ms(Time rtt)
     return rtt < kMs ? QString("<1ms") : QString("=%1ms").arg(rtt / kMs);
 }
 
-PcShell::PcShell(Pc &pc) : m_pc(pc) {}
-PcShell::~PcShell() = default;
+PcShell::PcShell(Pc &pc) : m_pc(pc), m_owner(pc.sim().newOwner()) {}
+PcShell::~PcShell()
+{
+    m_pc.sim().cancelOwner(m_owner);
+}
 
 void PcShell::setBusy(bool busy)
 {
@@ -46,7 +49,29 @@ void PcShell::execute(const QString &line)
         else
             tracert(words[1]);
     } else if (command == "ipconfig") {
-        ipconfig();
+        const QString option = words.value(1).toLower();
+        if (words.size() == 1) {
+            ipconfig();
+        } else if (words.size() == 2 && option == "/all") {
+            ipconfig(true);
+        } else if (words.size() == 2 && (option == "/release" || option == "/renew")) {
+            if (!m_pc.dhcpEnabled()) {
+                out("The operation failed as no adapter is in the state permissible for this operation.\n"
+                    "This PC uses a static address. Switch it to DHCP in the Config tab.\n");
+            } else if (option == "/release") {
+                // The address is given up once the server has been told.
+                m_pc.releaseDhcp();
+                setBusy(true);
+                m_pc.sim().schedule(DhcpClient::kReleaseDelay, m_owner, [this] {
+                    ipconfig();
+                    setBusy(false);
+                });
+            } else {
+                renew();
+            }
+        } else {
+            out("Usage: ipconfig [/all | /release | /renew]\n");
+        }
     } else if (command == "arp") {
         if (words.size() == 2 && words[1].toLower() == "-a")
             arp();
@@ -60,6 +85,9 @@ void PcShell::execute(const QString &line)
             "  ping <address>      Send echo requests to a host\n"
             "  tracert <address>   Trace the route to a host\n"
             "  ipconfig            Show this PC's IP configuration\n"
+            "  ipconfig /all       ... with the DHCP and DNS servers\n"
+            "  ipconfig /release   Give the DHCP address back\n"
+            "  ipconfig /renew     Ask the DHCP server for an address\n"
             "  arp -a              Show the ARP cache\n"
             "  cls                 Clear the screen\n");
     } else {
@@ -186,21 +214,63 @@ void PcShell::interrupt()
         m_trace->onFinished = nullptr;
         m_trace->cancel();
         setBusy(false);
+    } else {
+        m_pc.sim().cancelOwner(m_owner); // waiting for DHCP; the client itself carries on
+        setBusy(false);
     }
 }
 
-void PcShell::ipconfig()
+void PcShell::renew()
+{
+    m_pc.renewDhcp();
+    setBusy(true);
+    waitForDhcp();
+}
+
+void PcShell::waitForDhcp()
+{
+    const DhcpClient::State state = m_pc.dhcp().state();
+    if (state == DhcpClient::Discovering || state == DhcpClient::Requesting) {
+        m_pc.sim().schedule(100 * kMs, m_owner, [this] { waitForDhcp(); });
+        return;
+    }
+    if (state == DhcpClient::Failed)
+        out("An error occurred while renewing the interface: unable to contact your DHCP server. Request has timed out.\n");
+    else if (state == DhcpClient::Idle)
+        out("An error occurred while renewing the interface: the network cable is unplugged.\n");
+    ipconfig();
+    setBusy(false);
+}
+
+void PcShell::ipconfig(bool all)
 {
     const Interface &nic = m_pc.nic();
-    out(QString("\n%5 Connection:\n\n"
-                "   Physical Address. . . . . . . . : %1\n"
-                "   IPv4 Address. . . . . . . . . . : %2\n"
-                "   Subnet Mask . . . . . . . . . . : %3\n"
-                "   Default Gateway . . . . . . . . : %4\n\n")
-            .arg(nic.mac.toString(),
-                 nic.hasAddress ? nic.address.toString() : QString(),
-                 nic.hasAddress ? nic.network().mask().toString() : QString(),
-                 m_pc.hasGateway ? m_pc.gateway.toString() : QString(), nic.name));
+    const DhcpClient &dhcp = m_pc.dhcp();
+    const auto shown = [](Ipv4Address a) { return a.isNull() ? QString() : a.toString(); };
+    QString text = QString("\n%1 Connection:\n\n").arg(nic.name);
+    if (all) {
+        text += QString("   Physical Address. . . . . . . . : %1\n"
+                        "   DHCP Enabled. . . . . . . . . . : %2\n")
+                    .arg(nic.mac.toString(), m_pc.dhcpEnabled() ? "Yes" : "No");
+    } else {
+        text += QString("   Physical Address. . . . . . . . : %1\n").arg(nic.mac.toString());
+    }
+    if (dhcp.state() == DhcpClient::Failed)
+        text += QString("   Autoconfiguration IPv4 Address. : %1\n").arg(nic.address.toString());
+    else
+        text += QString("   IPv4 Address. . . . . . . . . . : %1\n").arg(nic.hasAddress ? nic.address.toString() : QString());
+    text += QString("   Subnet Mask . . . . . . . . . . : %1\n"
+                    "   Default Gateway . . . . . . . . : %2\n")
+                .arg(nic.hasAddress ? nic.network().mask().toString() : QString(),
+                     m_pc.hasGateway ? m_pc.gateway.toString() : QString());
+    if (all) {
+        text += QString("   DHCP Server . . . . . . . . . . : %1\n"
+                        "   DNS Servers . . . . . . . . . . : %2\n")
+                    .arg(shown(dhcp.server()), shown(dhcp.dnsServer()));
+    }
+    if (dhcp.state() == DhcpClient::Failed)
+        text += "\nNo DHCP server answered, so the PC gave itself a 169.254.x.x address.\n";
+    out(text + "\n");
 }
 
 void PcShell::arp()

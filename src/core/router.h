@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/dhcp.h"
 #include "core/ipstack.h"
 
 namespace sim {
@@ -20,6 +21,10 @@ public:
 
     IpStack &ip() { return m_ip; }
     IpStack *ipStack() override { return &m_ip; }
+    DhcpServer &dhcpServer() { return m_dhcp; }
+    const DhcpServer &dhcpServer() const { return m_dhcp; }
+    // DHCP relay: client broadcasts arriving on `iface` are passed on to `server`.
+    void setHelperAddress(Interface &iface, std::optional<Ipv4Address> server);
     // False on a multilayer switch until "ip routing" is enabled: it then only
     // answers for its own addresses and forwards nothing.
     bool ipRouting = true;
@@ -58,7 +63,10 @@ private:
     void forward(Interface &in, const EthernetFrame &frame, Ipv4Packet packet);
     void sendIcmpError(Interface &in, const Ipv4Packet &offending, IcmpMessage::Type type);
 
+    void handleDhcp(Interface *in, const Ipv4Packet &packet);
+
     IpStack m_ip;
+    DhcpServer m_dhcp;
     std::vector<Route> m_static;
 };
 

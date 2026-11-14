@@ -65,6 +65,10 @@ public:
     // Fired when structure or configuration changes (not on packet activity).
     std::function<void()> onChanged;
     void notifyChanged();
+    // Fired when a device changed its own state (a DHCP lease arriving): something to
+    // show, but not an edit of the network. Falls back to onChanged when unset.
+    std::function<void()> onRuntimeChanged;
+    void notifyQuietly();
 
     MacAddress allocateMac();
 

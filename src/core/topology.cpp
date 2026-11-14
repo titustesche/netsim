@@ -27,8 +27,20 @@ void Topology::notifyChanged()
         return; // a change made while re-associating wireless clients
     m_notifying = true;
     updateWireless();
+    for (const auto &dev : m_devices)
+        dev->topologyChanged();
     m_notifying = false;
     if (onChanged)
+        onChanged();
+}
+
+void Topology::notifyQuietly()
+{
+    if (m_notifying)
+        return;
+    if (onRuntimeChanged)
+        onRuntimeChanged();
+    else if (onChanged)
         onChanged();
 }
 
@@ -416,6 +428,31 @@ std::vector<Diagnostic> Topology::diagnostics() const
                                                   .arg(iface->address.toString(), other->device->hostname)});
                 }
             }
+        }
+        // DHCP server: pools that cannot work as configured.
+        const DhcpServer *dhcp = nullptr;
+        if (dev->kind() == DeviceKind::Pc)
+            dhcp = static_cast<const Pc *>(dev.get())->dhcpServer();
+        else if (const auto *router = dynamic_cast<const Router *>(dev.get()))
+            dhcp = &router->dhcpServer();
+        if (dhcp) {
+            for (const DhcpPool &pool : dhcp->pools()) {
+                if (!pool.hasNetwork) {
+                    out.push_back({dev->id(), QString("DHCP pool %1 has no network: it hands out nothing").arg(pool.name)});
+                } else if (!pool.defaultRouter.isNull() && !pool.network.contains(pool.defaultRouter)) {
+                    out.push_back({dev->id(), QString("DHCP pool %1: default gateway %2 is outside the pool's network %3")
+                                                  .arg(pool.name, pool.defaultRouter.toString(), pool.network.toString())});
+                }
+            }
+        }
+        if (dev->kind() == DeviceKind::Pc && static_cast<const Pc *>(dev.get())->dhcpEnabled()) {
+            const Pc *pc = static_cast<const Pc *>(dev.get());
+            if (pc->dhcp().state() == DhcpClient::Failed && pc->nic().link) {
+                out.push_back({dev->id(), QString("%1 got no answer from a DHCP server and gave itself %2. Its network needs "
+                                                  "a DHCP pool, or a relay (helper address) on its router")
+                                              .arg(dev->hostname, pc->nic().address.toString())});
+            }
+            continue; // gateway hints are about static settings
         }
         if (dev->kind() == DeviceKind::Pc) {
             const Pc *pc = static_cast<const Pc *>(dev.get());

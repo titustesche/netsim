@@ -161,23 +161,52 @@ bool IpStack::handleFrame(Interface &in, const EthernetFrame &frame)
         return true;
     }
     const Ipv4Packet &packet = *frame.ip();
-    if (!isLocalAddress(packet.dst))
+    // Broadcasts are for everyone on the network and are never forwarded.
+    const bool broadcast = packet.isLimitedBroadcast()
+        || (in.hasAddress && in.prefix < 31 && packet.dst == in.network().broadcast());
+    if (!broadcast && !isLocalAddress(packet.dst))
         return false;
     m_device.traceEvent(&in, TraceAction::Received, frame);
-    deliverLocal(packet);
+    if (!broadcast || packet.protocol == Ipv4Packet::Udp) // nobody answers a broadcast ping
+        deliverLocal(&in, packet);
     return true;
+}
+
+void IpStack::sendBroadcast(Interface &out, const Ipv4Packet &packet)
+{
+    EthernetFrame frame;
+    frame.src = out.mac;
+    frame.dst = MacAddress::broadcast();
+    frame.payload = packet;
+    m_device.send(out, frame); // reports "interface down" itself
+}
+
+void IpStack::setUdpHandler(quint16 port, UdpHandler handler)
+{
+    if (handler)
+        m_udp.insert(port, std::move(handler));
+    else
+        m_udp.remove(port);
 }
 
 bool IpStack::loopbackIfLocal(const Ipv4Packet &packet)
 {
     if (!isLocalAddress(packet.dst))
         return false;
-    m_device.sim().schedule(0, m_device.owner(), [this, packet] { deliverLocal(packet); });
+    m_device.sim().schedule(0, m_device.owner(), [this, packet] { deliverLocal(nullptr, packet); });
     return true;
 }
 
-void IpStack::deliverLocal(const Ipv4Packet &packet)
+void IpStack::deliverLocal(Interface *in, const Ipv4Packet &packet)
 {
+    if (packet.protocol == Ipv4Packet::Udp) {
+        const auto handler = m_udp.constFind(packet.dstPort);
+        if (handler != m_udp.constEnd()) {
+            const UdpHandler call = *handler; // the handler may replace itself
+            call(in, packet);
+        }
+        return;
+    }
     if (packet.icmp.type == IcmpMessage::EchoRequest) {
         Ipv4Packet reply;
         reply.src = packet.dst;

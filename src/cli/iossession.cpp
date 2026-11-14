@@ -31,6 +31,7 @@ QString IosSession::prompt() const
     case Mode::Config: return m_device.hostname + "(config)#";
     case Mode::ConfigIf: return m_device.hostname + (m_interface && m_interface->parent ? "(config-subif)#" : "(config-if)#");
     case Mode::ConfigVlan: return m_device.hostname + "(config-vlan)#";
+    case Mode::ConfigDhcp: return m_device.hostname + "(dhcp-config)#";
     }
     return {};
 }
@@ -43,6 +44,7 @@ const std::vector<CommandSpec> &IosSession::tree(Mode mode) const
     case Mode::Config: return m_config;
     case Mode::ConfigIf: return m_configIf;
     case Mode::ConfigVlan: return m_configVlan;
+    case Mode::ConfigDhcp: return m_configDhcp;
     }
     return m_user;
 }
@@ -74,6 +76,8 @@ void IosSession::addExecCommands(std::vector<CommandSpec> &specs, bool privilege
     specs.push_back({"show arp", "ARP table", [this](const QStringList &) { showArp(); }});
     if (m_layer3)
         specs.push_back({"show ip route", "IP routing table", [this](const QStringList &) { showIpRoute(); }});
+    specs.push_back({"show ip dhcp binding", "DHCP address bindings", [this](const QStringList &) { showDhcpBinding(); }});
+    specs.push_back({"show ip dhcp pool", "DHCP pools information", [this](const QStringList &) { showDhcpPool(); }});
     if (m_sw) {
         specs.push_back({"show mac address-table", "MAC forwarding table",
                          [this](const QStringList &) { showMacTable(); }});
@@ -88,6 +92,8 @@ void IosSession::addExecCommands(std::vector<CommandSpec> &specs, bool privilege
                      [this](const QStringList &) { showRunningConfig(); }});
     specs.push_back({"clear arp-cache", "Delete all ARP table entries",
                      [this](const QStringList &) { m_router->ip().clearArp(); }});
+    specs.push_back({"clear ip dhcp binding *", "Forget all DHCP address bindings",
+                     [this](const QStringList &) { m_router->dhcpServer().clearBindings(); }});
     if (m_sw) {
         specs.push_back({"clear mac address-table", "Delete all MAC table entries",
                          [this](const QStringList &) { m_sw->bridge().clear(); }});
@@ -159,6 +165,25 @@ void IosSession::buildTrees()
         m_config.push_back({"no ip route <ip> <mask> <ip>", "Remove a static route",
                             [this](const QStringList &a) { ipRoute(a, true); }});
     }
+    // ---- DHCP server ----
+    m_config.push_back({"ip dhcp pool <word>", "Configure a DHCP address pool", [this](const QStringList &a) {
+                            m_poolName = m_router->dhcpServer().addPool(a[0]).name;
+                            m_mode = Mode::ConfigDhcp;
+                            m_interface = nullptr;
+                            stateChanged();
+                        }});
+    m_config.push_back({"no ip dhcp pool <word>", "Remove a DHCP address pool", [this](const QStringList &a) {
+                            if (!m_router->dhcpServer().removePool(a[0]))
+                                out(QString("% %1 is not in the database.\n").arg(a[0]));
+                        }});
+    m_config.push_back({"ip dhcp excluded-address <ip>", "Prevent DHCP from assigning an address",
+                        [this](const QStringList &a) { dhcpExcluded(a[0], a[0], false); }});
+    m_config.push_back({"ip dhcp excluded-address <ip> <ip>", "Prevent DHCP from assigning a range of addresses",
+                        [this](const QStringList &a) { dhcpExcluded(a[0], a[1], false); }});
+    m_config.push_back({"no ip dhcp excluded-address <ip>", "Let DHCP assign the address again",
+                        [this](const QStringList &a) { dhcpExcluded(a[0], a[0], true); }});
+    m_config.push_back({"no ip dhcp excluded-address <ip> <ip>", "Let DHCP assign the range again",
+                        [this](const QStringList &a) { dhcpExcluded(a[0], a[1], true); }});
     if (m_sw) {
         m_config.push_back({"vlan <word>", "VLAN commands", [this](const QStringList &a) { enterVlan(a[0]); }});
         m_config.push_back({"no vlan <word>", "Delete a VLAN", [this](const QStringList &a) {
@@ -195,6 +220,30 @@ void IosSession::buildTrees()
     m_configVlan.push_back({"vlan <word>", "VLAN commands", [this](const QStringList &a) { enterVlan(a[0]); }});
     m_configVlan.push_back({"exit", "Apply changes and exit", [this](const QStringList &) { setMode(Mode::Config); }});
     addCommon(m_configVlan);
+
+    // ---- DHCP pool configuration ----
+    m_configDhcp.push_back({"network <ip> <mask>", "Network number and mask of the pool", [this](const QStringList &a) {
+                                const Ipv4Address network = *Ipv4Address::parse(a[0]);
+                                const auto prefix = Ipv4Network::prefixFromMask(*Ipv4Address::parse(a[1]));
+                                if (!prefix)
+                                    out("% Bad mask\n");
+                                else
+                                    report(m_router->dhcpServer().setPoolNetwork(m_poolName, Ipv4Network(network, *prefix)));
+                            }});
+    m_configDhcp.push_back({"default-router <ip>", "Default gateway handed to clients", [this](const QStringList &a) {
+                                report(m_router->dhcpServer().setPoolRouter(m_poolName, Ipv4Address::parse(a[0])));
+                            }});
+    m_configDhcp.push_back({"no default-router", "Hand out no default gateway", [this](const QStringList &) {
+                                report(m_router->dhcpServer().setPoolRouter(m_poolName, std::nullopt));
+                            }});
+    m_configDhcp.push_back({"dns-server <ip>", "DNS server handed to clients", [this](const QStringList &a) {
+                                report(m_router->dhcpServer().setPoolDns(m_poolName, Ipv4Address::parse(a[0])));
+                            }});
+    m_configDhcp.push_back({"no dns-server", "Hand out no DNS server", [this](const QStringList &) {
+                                report(m_router->dhcpServer().setPoolDns(m_poolName, std::nullopt));
+                            }});
+    m_configDhcp.push_back({"exit", "Exit from DHCP pool configuration mode", [this](const QStringList &) { setMode(Mode::Config); }});
+    addCommon(m_configDhcp);
 
     // ---- interface configuration ----
     m_configIf.push_back({"ip address <ip> <mask>", "Set the IP address of the interface",
@@ -283,6 +332,17 @@ void IosSession::buildTrees()
                                   const Result r = m_router->setEncapsulation(*m_interface, *vlan, true);
                                   if (!r)
                                       out(QString("% %1\n").arg(r.error));
+                              }});
+    }
+    if (m_layer3) {
+        m_configIf.push_back({"ip helper-address <ip>", "Pass DHCP broadcasts on to this server", [this](const QStringList &a) {
+                                  if (m_interface->switchport)
+                                      out("% This command applies only to routed interfaces\n");
+                                  else
+                                      m_router->setHelperAddress(*m_interface, Ipv4Address::parse(a[0]));
+                              }});
+        m_configIf.push_back({"no ip helper-address", "Stop passing DHCP broadcasts on", [this](const QStringList &) {
+                                  m_router->setHelperAddress(*m_interface, std::nullopt);
                               }});
     }
     if (m_isRouter) {
@@ -381,7 +441,7 @@ bool IosSession::run(Mode mode, const QString &line, int promptOffset, bool quie
         break;
     }
     // A global configuration command typed in interface mode leaves interface mode, as on IOS.
-    if ((mode == Mode::ConfigIf || mode == Mode::ConfigVlan) && matchCommand(m_config, line).status == MatchResult::Ok) {
+    if ((mode == Mode::ConfigIf || mode == Mode::ConfigVlan || mode == Mode::ConfigDhcp) && matchCommand(m_config, line).status == MatchResult::Ok) {
         setMode(Mode::Config);
         return run(Mode::Config, line, promptOffset);
     }
@@ -539,6 +599,23 @@ void IosSession::showRunningConfig()
     text += QString("hostname %1\n!\n").arg(m_device.hostname);
     if (m_sw && m_sw->ipRouting)
         text += "ip routing\n!\n";
+    const DhcpServer &dhcp = m_router->dhcpServer();
+    for (const DhcpServer::Range &range : dhcp.excluded()) {
+        text += QString("ip dhcp excluded-address %1%2\n")
+                    .arg(range.low.toString(), range.high == range.low ? QString() : " " + range.high.toString());
+    }
+    if (!dhcp.excluded().empty())
+        text += "!\n";
+    for (const DhcpPool &pool : dhcp.pools()) {
+        text += QString("ip dhcp pool %1\n").arg(pool.name);
+        if (pool.hasNetwork)
+            text += QString(" network %1 %2\n").arg(pool.network.address().toString(), pool.network.mask().toString());
+        if (!pool.defaultRouter.isNull())
+            text += QString(" default-router %1\n").arg(pool.defaultRouter.toString());
+        if (!pool.dnsServer.isNull())
+            text += QString(" dns-server %1\n").arg(pool.dnsServer.toString());
+        text += "!\n";
+    }
     if (m_sw) {
         for (auto it = m_sw->vlans().begin(); it != m_sw->vlans().end(); ++it) {
             if (it.key() != 1)
@@ -567,6 +644,8 @@ void IosSession::showRunningConfig()
                 text += QString(" ip address %1 %2\n").arg(iface->address.toString(), iface->network().mask().toString());
             else
                 text += " no ip address\n";
+            if (iface->hasHelper)
+                text += QString(" ip helper-address %1\n").arg(iface->helperAddress.toString());
         }
         if (iface->clockRate != 0)
             text += QString(" clock rate %1\n").arg(iface->clockRate);
@@ -587,6 +666,58 @@ void IosSession::showRunningConfig()
     if (!m_router->staticRoutes().empty())
         text += "!\n";
     out(text + "end\n");
+}
+
+void IosSession::report(const Result &result)
+{
+    if (!result)
+        out(QString("% %1\n").arg(result.error));
+}
+
+void IosSession::dhcpExcluded(const QString &low, const QString &high, bool remove)
+{
+    const Ipv4Address first = *Ipv4Address::parse(low), last = *Ipv4Address::parse(high);
+    if (!remove)
+        report(m_router->dhcpServer().addExcluded(first, last));
+    else if (!m_router->dhcpServer().removeExcluded(first, last))
+        out("% Range is not in the database.\n");
+}
+
+void IosSession::showDhcpBinding()
+{
+    QString text = "IP address       Client-ID/              Lease expiration        Type\n"
+                   "                 Hardware address\n";
+    std::vector<DhcpBinding> bindings = m_router->dhcpServer().bindings();
+    std::sort(bindings.begin(), bindings.end(), [](const DhcpBinding &a, const DhcpBinding &b) { return a.address < b.address; });
+    for (const DhcpBinding &b : bindings)
+        text += QString("%1 %2 --                      Automatic\n").arg(b.address.toString(), -16).arg(b.mac.toCiscoString(), -23);
+    out(text);
+}
+
+void IosSession::showDhcpPool()
+{
+    const DhcpServer &dhcp = m_router->dhcpServer();
+    QString text;
+    for (const DhcpPool &pool : dhcp.pools()) {
+        const auto leased = std::count_if(dhcp.bindings().begin(), dhcp.bindings().end(),
+                                          [&](const DhcpBinding &b) { return b.pool == pool.name; });
+        text += QString("\nPool %1 :\n").arg(pool.name);
+        if (!pool.hasNetwork) {
+            text += " No network configured\n";
+            continue;
+        }
+        const quint32 total = pool.network.lastHost().value() - pool.network.firstHost().value() + 1;
+        text += QString(" Total addresses                : %1\n"
+                        " Leased addresses               : %2\n"
+                        " Default router                 : %3\n"
+                        " DNS server                     : %4\n"
+                        " IP address range               : %5 - %6\n")
+                    .arg(total).arg(leased)
+                    .arg(pool.defaultRouter.isNull() ? QString("none") : pool.defaultRouter.toString(),
+                         pool.dnsServer.isNull() ? QString("none") : pool.dnsServer.toString(),
+                         pool.network.firstHost().toString(), pool.network.lastHost().toString());
+    }
+    out(text.isEmpty() ? QString("\n") : text);
 }
 
 void IosSession::showVlanBrief()

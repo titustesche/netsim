@@ -25,7 +25,7 @@ public:
     bool busy() const override { return m_busy; }
 
 private:
-    enum class Mode { UserExec, PrivExec, Config, ConfigIf, ConfigVlan };
+    enum class Mode { UserExec, PrivExec, Config, ConfigIf, ConfigVlan, ConfigDhcp };
 
     const std::vector<CommandSpec> &tree(Mode mode) const;
     void buildTrees();
@@ -45,6 +45,11 @@ private:
     void showInterfaces();
     void showVlanBrief();
     void showInterfacesTrunk();
+    void showDhcpBinding();
+    void showDhcpPool();
+    void dhcpExcluded(const QString &low, const QString &high, bool remove);
+    // Reports a failed configuration change the way IOS does.
+    void report(const Result &result);
     void removeInterfaceCommand(const QString &name);
     void enterVlan(const QString &id);
     // Parses a VLAN number, printing the IOS error if it is not one.
@@ -64,9 +69,10 @@ private:
     bool hasMacTable() const { return m_sw != nullptr; }
     std::vector<Bridge::Entry> macEntries() const;
     int m_vlanId = 0;                     // VLAN being configured in config-vlan mode
+    QString m_poolName;                   // DHCP pool being configured in dhcp-config mode
     Mode m_mode = Mode::UserExec;
     Interface *m_interface = nullptr;
-    std::vector<CommandSpec> m_user, m_priv, m_config, m_configIf, m_configVlan;
+    std::vector<CommandSpec> m_user, m_priv, m_config, m_configIf, m_configVlan, m_configDhcp;
     std::unique_ptr<PingProcess> m_ping;
     std::unique_ptr<TracerouteProcess> m_trace;
     bool m_busy = false;

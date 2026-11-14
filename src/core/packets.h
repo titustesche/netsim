@@ -21,12 +21,39 @@ struct IcmpMessage {
     bool isError() const { return type == TimeExceeded || type == DestinationUnreachable; }
 };
 
+// DHCP message (carried in UDP, client port 68, server port 67).
+struct DhcpMessage {
+    enum Type { Discover, Offer, Request, Ack, Nak, Release };
+    Type type = Discover;
+    quint32 transactionId = 0;
+    MacAddress clientMac;
+    Ipv4Address yourAddress;      // offered / assigned
+    int prefix = 0;
+    Ipv4Address gateway;
+    Ipv4Address dnsServer;
+    Ipv4Address serverAddress;    // which server the client chose / who is answering
+    Ipv4Address requestedAddress; // in a Request
+    Ipv4Address relayAddress;     // giaddr: set by a relay agent to its interface address
+
+    bool fromClient() const { return type == Discover || type == Request || type == Release; }
+};
+constexpr quint16 kDhcpServerPort = 67;
+constexpr quint16 kDhcpClientPort = 68;
+
 struct Ipv4Packet {
+    enum Protocol { Icmp, Udp };
     Ipv4Address src;
     Ipv4Address dst;
     int ttl = 64;
     quint16 id = 0;
-    IcmpMessage icmp;
+    Protocol protocol = Icmp;
+    IcmpMessage icmp; // when protocol == Icmp
+    // UDP
+    quint16 srcPort = 0;
+    quint16 dstPort = 0;
+    std::optional<DhcpMessage> dhcp;
+
+    bool isLimitedBroadcast() const { return dst.value() == 0xFFFFFFFFu; }
 };
 
 struct ArpPacket {
@@ -49,9 +76,10 @@ struct EthernetFrame {
     const Ipv4Packet *ip() const { return std::get_if<Ipv4Packet>(&payload); }
 };
 
-enum class PacketKind { Arp, IcmpEcho, IcmpError };
+enum class PacketKind { Arp, IcmpEcho, IcmpError, Dhcp };
 PacketKind kindOf(const EthernetFrame &frame);
 QString icmpTypeName(IcmpMessage::Type type);
+QString dhcpTypeName(DhcpMessage::Type type);
 // One-line human readable description, e.g. "ICMP Echo Request 10.0.0.1 → 10.0.0.2 ttl=128 seq=1".
 QString summary(const EthernetFrame &frame);
 

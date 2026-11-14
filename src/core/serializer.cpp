@@ -34,6 +34,67 @@ static std::optional<DeviceKind> kindFromName(const QString &name)
     return std::nullopt;
 }
 
+static QJsonObject dhcpToJson(const DhcpServer &server)
+{
+    QJsonArray pools;
+    for (const DhcpPool &pool : server.pools()) {
+        QJsonObject p{{"name", pool.name}};
+        if (pool.hasNetwork) {
+            p["network"] = pool.network.address().toString();
+            p["prefix"] = pool.network.prefix();
+        }
+        if (!pool.defaultRouter.isNull())
+            p["router"] = pool.defaultRouter.toString();
+        if (!pool.dnsServer.isNull())
+            p["dns"] = pool.dnsServer.toString();
+        pools.append(p);
+    }
+    QJsonArray excluded;
+    for (const DhcpServer::Range &range : server.excluded())
+        excluded.append(QJsonObject{{"low", range.low.toString()}, {"high", range.high.toString()}});
+    QJsonObject out;
+    if (!pools.isEmpty())
+        out["pools"] = pools;
+    if (!excluded.isEmpty())
+        out["excluded"] = excluded;
+    return out;
+}
+
+static bool dhcpFromJson(const QJsonObject &json, DhcpServer &server)
+{
+    for (const QJsonValue &value : json["excluded"].toArray()) {
+        const auto low = Ipv4Address::parse(value["low"].toString());
+        const auto high = Ipv4Address::parse(value["high"].toString());
+        if (!low || !high || !server.addExcluded(*low, *high))
+            return false;
+    }
+    for (const QJsonValue &value : json["pools"].toArray()) {
+        const QJsonObject p = value.toObject();
+        const QString name = p["name"].toString();
+        if (name.isEmpty())
+            return false;
+        server.addPool(name);
+        if (p.contains("network")) {
+            const auto network = Ipv4Address::parse(p["network"].toString());
+            const int prefix = p["prefix"].toInt(-1);
+            if (!network || prefix < 0 || prefix > 32 || !server.setPoolNetwork(name, Ipv4Network(*network, prefix)))
+                return false;
+        }
+        for (const char *key : {"router", "dns"}) {
+            if (!p.contains(key))
+                continue;
+            const auto address = Ipv4Address::parse(p[key].toString());
+            if (!address)
+                return false;
+            if (key == QLatin1String("router"))
+                server.setPoolRouter(name, *address);
+            else
+                server.setPoolDns(name, *address);
+        }
+    }
+    return true;
+}
+
 QJsonObject toJson(const Topology &topology)
 {
     QJsonArray devices;
@@ -115,18 +176,27 @@ QJsonObject toJson(const Topology &topology)
                 i["ssid"] = iface->ssid;
                 i["wirelessKey"] = iface->wirelessKey;
             }
-            if (iface->hasAddress) {
+            if (iface->hasHelper)
+                i["helper"] = iface->helperAddress.toString();
+            // An address obtained by DHCP is not configuration: the computer asks again after loading.
+            const bool leased = dev->kind() == DeviceKind::Pc && static_cast<const Pc *>(dev.get())->dhcpEnabled();
+            if (iface->hasAddress && !leased) {
                 i["address"] = iface->address.toString();
                 i["prefix"] = iface->prefix;
             }
             interfaces.append(i);
         }
         d["interfaces"] = interfaces;
+        const DhcpServer *dhcp = nullptr;
         if (dev->kind() == DeviceKind::Pc) {
             const Pc *pc = static_cast<const Pc *>(dev.get());
-            if (pc->hasGateway)
+            if (pc->dhcpEnabled())
+                d["dhcpClient"] = true;
+            else if (pc->hasGateway)
                 d["gateway"] = pc->gateway.toString();
+            dhcp = pc->dhcpServer();
         } else if (const Router *router = dynamic_cast<const Router *>(dev.get())) {
+            dhcp = &router->dhcpServer();
             QJsonArray routes;
             for (const Route &route : router->staticRoutes()) {
                 QJsonObject r;
@@ -136,6 +206,11 @@ QJsonObject toJson(const Topology &topology)
                 routes.append(r);
             }
             d["routes"] = routes;
+        }
+        if (dhcp) {
+            const QJsonObject server = dhcpToJson(*dhcp);
+            if (!server.isEmpty())
+                d["dhcp"] = server;
         }
         devices.append(d);
     }
@@ -248,6 +323,12 @@ static Result build(const QJsonObject &json, Topology &t)
                 if (!MultilayerSwitch::validVlanId(iface->accessVlan) || !MultilayerSwitch::validVlanId(iface->nativeVlan))
                     return Result::fail(QString("Invalid VLAN in device %1").arg(dev->hostname));
             }
+            if (i.contains("helper")) {
+                const auto helper = Ipv4Address::parse(i["helper"].toString());
+                if (!helper || !router)
+                    return badAddress;
+                router->setHelperAddress(*iface, *helper);
+            }
             if (!i.contains("address"))
                 continue;
             const auto address = Ipv4Address::parse(i["address"].toString());
@@ -267,6 +348,14 @@ static Result build(const QJsonObject &json, Topology &t)
             const auto gateway = Ipv4Address::parse(d["gateway"].toString());
             if (!gateway || !static_cast<Pc *>(dev)->setGateway(*gateway))
                 return badAddress;
+        }
+        if (dev->kind() == DeviceKind::Pc && d["dhcpClient"].toBool(false))
+            static_cast<Pc *>(dev)->setDhcpEnabled(true); // asks once its cable is connected
+        if (d.contains("dhcp")) {
+            DhcpServer *server = router ? &router->dhcpServer()
+                : dev->kind() == DeviceKind::Pc ? static_cast<Pc *>(dev)->dhcpServer() : nullptr;
+            if (!server || !dhcpFromJson(d["dhcp"].toObject(), *server))
+                return Result::fail(QString("Invalid DHCP configuration in device %1").arg(dev->hostname));
         }
         if (router) {
             for (const QJsonValue &routeValue : d["routes"].toArray()) {

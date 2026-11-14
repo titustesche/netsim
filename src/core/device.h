@@ -80,6 +80,10 @@ public:
     // Module slot this port belongs to, or -1 for a built-in port.
     int slot = -1;
     quint32 clockRate = 0; // serial ports; informational
+    // DHCP relay ("ip helper-address"): broadcasts from clients on this interface are
+    // passed on to this server.
+    bool hasHelper = false;
+    Ipv4Address helperAddress;
     // Wireless ports: the network to join (client) or offered (access point).
     QString ssid;
     QString wirelessKey;
@@ -121,6 +125,8 @@ public:
 
     // The IP side of the device, if it has one (PCs, routers, multilayer switches).
     virtual IpStack *ipStack() { return nullptr; }
+    // Called after anything in the topology changed (not for packet activity).
+    virtual void topologyChanged() {}
     // Operational state of a VLAN interface (decided by the switch that owns it).
     virtual bool vlanInterfaceUp(const Interface &) const { return false; }
 

@@ -6,8 +6,10 @@
 
 namespace sim {
 
-Router::Router(Topology &topology, int id, const DeviceModel &model) : Device(topology, id, model), m_ip(*this, kDefaultTtl)
+Router::Router(Topology &topology, int id, const DeviceModel &model)
+    : Device(topology, id, model), m_ip(*this, kDefaultTtl), m_dhcp(*this, m_ip)
 {
+    m_ip.setUdpHandler(kDhcpServerPort, [this](Interface *in, const Ipv4Packet &packet) { handleDhcp(in, packet); });
     if (model.kind == DeviceKind::Router)
         createModelPorts(false, false);
     m_ip.originate = [this](Ipv4Packet packet) { return sendPacket(std::move(packet)); };
@@ -171,6 +173,49 @@ void Router::forward(Interface &in, const EthernetFrame &frame, Ipv4Packet packe
     traceEvent(&in, TraceAction::Received, frame);
     packet.ttl -= 1;
     m_ip.sendVia(*route->iface, route->connected ? packet.dst : route->nextHop, packet, TraceAction::Forwarded);
+}
+
+void Router::setHelperAddress(Interface &iface, std::optional<Ipv4Address> server)
+{
+    iface.hasHelper = server.has_value();
+    iface.helperAddress = server.value_or(Ipv4Address());
+    topology().notifyChanged();
+}
+
+// Port 67: we may be the server, or a relay agent between a client network and a server.
+void Router::handleDhcp(Interface *in, const Ipv4Packet &packet)
+{
+    if (!packet.dhcp)
+        return;
+    const DhcpMessage &message = *packet.dhcp;
+
+    if (!message.fromClient()) {
+        // A server's answer to a request we relayed: broadcast it on the client's network.
+        for (const auto &iface : interfaces()) {
+            if (iface->hasAddress && iface->address == message.relayAddress) {
+                Ipv4Packet down = packet;
+                down.src = iface->address;
+                down.dst = Ipv4Address(0xFFFFFFFFu);
+                down.dstPort = kDhcpClientPort;
+                down.ttl = kDefaultTtl;
+                m_ip.sendBroadcast(*iface, down);
+                return;
+            }
+        }
+        return;
+    }
+    if (in && in->hasHelper && in->hasAddress && packet.isLimitedBroadcast()) {
+        // Relay the client's broadcast to the configured server, noting which network it came from.
+        Ipv4Packet up = packet;
+        if (up.dhcp->relayAddress.isNull())
+            up.dhcp->relayAddress = in->address;
+        up.src = in->address;
+        up.dst = in->helperAddress;
+        up.ttl = kDefaultTtl;
+        sendPacket(up);
+        return;
+    }
+    m_dhcp.handle(in, packet);
 }
 
 Result Router::addSubinterface(Interface &parent, int number, Interface **created)

@@ -34,6 +34,15 @@ public:
     // packet addressed elsewhere, which the caller forwards (router) or drops (PC).
     bool handleFrame(Interface &in, const EthernetFrame &frame);
 
+    // Sends to everyone on the interface's network (layer 2 broadcast, no ARP). Works
+    // without an address on the interface, which is what a DHCP client needs.
+    void sendBroadcast(Interface &out, const Ipv4Packet &packet);
+
+    // UDP: `handler` gets packets for `port` that are addressed to this device or broadcast.
+    // `in` is the receiving interface (null for packets the device sent to itself).
+    using UdpHandler = std::function<void(Interface *in, const Ipv4Packet &)>;
+    void setUdpHandler(quint16 port, UdpHandler handler);
+
     // If `packet` is addressed to this device, delivers it locally (asynchronously,
     // without touching a cable) and returns true.
     bool loopbackIfLocal(const Ipv4Packet &packet);
@@ -70,7 +79,8 @@ private:
         std::vector<Pending> packets;
     };
 
-    void deliverLocal(const Ipv4Packet &packet);
+    void deliverLocal(Interface *in, const Ipv4Packet &packet);
+    QHash<quint16, UdpHandler> m_udp;
     void learn(Interface &iface, Ipv4Address ip, MacAddress mac);
     void handleArp(Interface &in, const EthernetFrame &frame, const ArpPacket &arp);
 
