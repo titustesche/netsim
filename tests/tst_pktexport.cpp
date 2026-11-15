@@ -4,10 +4,12 @@
 #include "core/multilayerswitch.h"
 #include "core/pktdocument.h"
 #include "core/pktexport.h"
+#include "core/pktfile.h"
 #include "core/pktimport.h"
 #include "core/ptxml.h"
 #include "core/runningconfig.h"
 
+#include <QDir>
 #include <QFile>
 
 using namespace sim;
@@ -376,6 +378,199 @@ static QStringList vlanNumbers(const ptxml::Element &device)
     for (const ptxml::Element *v : device.child(u"ENGINE")->child(u"VLANS")->all(u"VLAN"))
         numbers << v->attribute(u"number") + ":" + v->attribute(u"name");
     return numbers;
+}
+
+
+// ---- real files (PKT_SAMPLES_DIR, PKT_SAMPLE) ----
+static PktImport importAny(const QByteArray &data, Topology &t)
+{
+    return data.trimmed().startsWith('<') ? importPacketTracerXml(data, t) : importPacketTracerFile(data, t);
+}
+static bool readAll(const QString &path, QByteArray *data)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    *data = file.readAll();
+    return true;
+}
+// The decoded XML files of a directory that NetSim opens: version 9 and up, root PACKETTRACER5
+// (templates and activities have other roots).
+static QStringList importableSamples(const QString &dir)
+{
+    QStringList found;
+    for (const QString &name : QDir(dir).entryList({"*.xml"}, QDir::Files, QDir::Name)) {
+        QByteArray data;
+        if (!readAll(QDir(dir).filePath(name), &data))
+            continue;
+        const QByteArray head = data.left(4096);
+        int root = head.indexOf('<');
+        while (root >= 0 && root + 1 < head.size() && (head[root + 1] == '?' || head[root + 1] == '!'))
+            root = head.indexOf('<', root + 1);
+        if (root < 0 || !head.mid(root).startsWith("<PACKETTRACER5>"))
+            continue;
+        const int at = head.indexOf("<VERSION>");
+        const int major = at < 0 ? 0 : head.mid(at + 9, 4).split('.').value(0).toInt();
+        if (major >= 9 && data.contains("<DEVICES>"))
+            found << name;
+    }
+    return found;
+}
+// A saved copy of an unedited file differs from it in nothing; returns the first differences.
+static QStringList idempotenceDiff(const QByteArray &data)
+{
+    Topology t;
+    const PktImport import = importAny(data, t);
+    if (!import.result.ok)
+        return {"import failed: " + import.result.error};
+    t.sim().runUntilIdle();
+    const PktExport saved = exportPacketTracer(t, *import.document);
+    if (!saved.result.ok)
+        return {"export failed: " + saved.result.error};
+    QString error;
+    const auto written = ptxml::parse(saved.xml, &error);
+    if (!written)
+        return {"unreadable: " + error};
+    return ptxml::diff(*import.document->root, *written);
+}
+// What roundTripEdits changed, for the checks after the re-import.
+struct RoundTripEdits {
+    QString renamed, newName, addressed, port, address, removedCable;
+    double x = 0, y = 0;
+    int devices = 0, links = 0;
+};
+// Renames and moves the first device, readdresses the first suitable router interface or computer
+// and removes one cable; saves, re-imports the saved XML and returns the problems found ("" =
+// none). `edits` says what was done.
+static QStringList roundTrip(const QByteArray &data, RoundTripEdits *edits)
+{
+    Topology t;
+    const PktImport import = importAny(data, t);
+    if (!import.result.ok)
+        return {"import failed: " + import.result.error};
+    const PktDocument &doc = *import.document;
+    const auto inDocument = [&](const Device *d) { return doc.device(doc.deviceRef.value(d->id())) != nullptr; };
+    RoundTripEdits e;
+    Device *first = nullptr;
+    for (const auto &d : t.devices()) {
+        if (!first && inDocument(d.get()))
+            first = d.get();
+    }
+    if (!first)
+        return {"no device in the file"};
+    e.renamed = first->name;
+    e.newName = "Büro " + first->name + " (1)";
+    first->name = e.newName;
+    first->x += 30;
+    first->y += 45;
+    e.x = first->x;
+    e.y = first->y;
+    // One address: a router interface, else a computer's.
+    for (const auto &d : t.devices()) {
+        if (!e.addressed.isEmpty() || !inDocument(d.get()))
+            continue;
+        if (auto *router = dynamic_cast<Router *>(d.get())) {
+            for (const auto &iface : router->interfaces()) {
+                if (!iface->isVirtual() && iface->hasAddress && iface->network().prefix() <= 29) {
+                    const Ipv4Network net = iface->network();
+                    const Ipv4Address last(net.broadcast().value() - 1), firstHost(net.address().value() + 1);
+                    const Ipv4Address moved = iface->address == last ? firstHost : last;
+                    if (!router->setInterfaceAddress(*iface, moved, net.prefix()).ok)
+                        continue;
+                    e.addressed = d->name;
+                    e.port = iface->name;
+                    e.address = moved.toString();
+                    break;
+                }
+            }
+        }
+    }
+    if (e.addressed.isEmpty()) {
+        for (const auto &d : t.devices()) {
+            auto *pc = dynamic_cast<Pc *>(d.get());
+            if (!e.addressed.isEmpty() || !pc || !inDocument(pc) || pc->dhcpEnabled() || !pc->nic().hasAddress)
+                continue;
+            const Ipv4Network net = pc->nic().network();
+            const Ipv4Address last(net.broadcast().value() - 1), firstHost(net.address().value() + 1);
+            const Ipv4Address moved = pc->nic().address == last ? firstHost : last;
+            if (!pc->setAddress(moved, net.prefix()).ok)
+                continue;
+            e.addressed = pc->name;
+            e.port = pc->nic().name;
+            e.address = moved.toString();
+        }
+    }
+    int cable = 0;
+    for (const auto &l : t.links()) {
+        if (!cable && doc.linkKey.contains(l->id)) {
+            cable = l->id;
+            e.removedCable = l->a->device->name + " " + l->a->name + " - " + l->b->device->name + " " + l->b->name;
+        }
+    }
+    if (cable)
+        t.removeLink(cable);
+    t.sim().runUntilIdle();
+    e.devices = int(countAll(*doc.root, u"DEVICE"));
+    e.links = int(countAll(*doc.root, u"LINK")) - (cable ? 1 : 0);
+    const PktExport saved = exportPacketTracer(t, doc);
+    if (!saved.result.ok)
+        return {"export failed: " + saved.result.error};
+    Topology again;
+    const PktImport reopened = importPacketTracerXml(saved.xml, again);
+    if (!reopened.result.ok)
+        return {"re-import failed: " + reopened.result.error};
+    QStringList problems;
+    if (int(countAll(*saved.document->root, u"DEVICE")) != e.devices)
+        problems << "DEVICE count changed";
+    if (int(countAll(*saved.document->root, u"LINK")) != e.links)
+        problems << "LINK count is not the original's minus the removed cable";
+    Device *renamed = nullptr;
+    Device *addressed = nullptr;
+    for (const auto &d : again.devices()) {
+        if (d->name == e.newName)
+            renamed = d.get();
+        if (d->name == e.addressed)
+            addressed = d.get();
+    }
+    if (!renamed)
+        problems << "renamed device \"" + e.newName + "\" is missing";
+    else if (qAbs(renamed->x - e.x) > 0.01 || qAbs(renamed->y - e.y) > 0.01)
+        problems << QString("moved device is at %1,%2, not %3,%4").arg(renamed->x).arg(renamed->y).arg(e.x).arg(e.y);
+    if (!e.addressed.isEmpty()) {
+        const Interface *iface = addressed ? addressed->interface(e.port) : nullptr;
+        if (!iface || !iface->hasAddress || iface->address.toString() != e.address)
+            problems << QString("%1 %2 is not %3 after the save").arg(e.addressed, e.port, e.address);
+    }
+    if (edits)
+        *edits = e;
+    return problems;
+}
+
+// ---- Packet Tracer round 1 (developer): the files to open in Packet Tracer ----
+static QString pkt(double v) { return QString::number(v / kPositionScale, 'f', 2); } // Packet Tracer's coordinates
+// Opens `inputPath` and writes the saved copy to `outputPath`; `edit` changes the topology and
+// returns the lines describing it. The diff against the original goes to `<output>.diff.txt`.
+template <typename Edit>
+static QString writeRoundOneFile(const QString &inputPath, const QString &outputPath, Edit edit, QStringList *description)
+{
+    QByteArray data;
+    if (!readAll(inputPath, &data))
+        return "cannot read " + inputPath;
+    Topology t;
+    const PktImport import = importPacketTracerFile(data, t);
+    if (!import.result.ok)
+        return import.result.error;
+    t.sim().runUntilIdle();
+    *description = edit(t, *import.document);
+    const PktExport saved = exportPacketTracer(t, *import.document);
+    if (!saved.result.ok)
+        return saved.result.error;
+    for (const QString &w : saved.warnings)
+        *description << "warning: " + w;
+    QFile out(outputPath);
+    if (!out.open(QIODevice::WriteOnly) || out.write(encodePktFile(saved.xml)) < 0)
+        return "cannot write " + outputPath;
+    return {};
 }
 
 class TestPktExport : public QObject {
@@ -1157,6 +1352,175 @@ private slots:
         const PktExport saved = exportPacketTracer(o.t, *o.import.document, 2);
         QVERIFY(saved.result.ok);
         QCOMPARE(saved.warnings, QStringList({"Boxes and text notes are not saved in Packet Tracer files"}));
+    }
+    // Optional: PKT_SAMPLES_DIR holds decoded Packet Tracer XML files. Saving each version 9
+    // file unedited changes nothing.
+    void idempotentOnSamples()
+    {
+        const QString dir = qEnvironmentVariable("PKT_SAMPLES_DIR");
+        if (dir.isEmpty())
+            QSKIP("set PKT_SAMPLES_DIR to a directory of decoded Packet Tracer XML files");
+        const QStringList files = importableSamples(dir);
+        QVERIFY2(!files.isEmpty(), qPrintable("no importable *.xml in " + dir));
+        QStringList failures;
+        for (const QString &name : files) {
+            QByteArray data;
+            QVERIFY(readAll(QDir(dir).filePath(name), &data));
+            const QStringList diff = idempotenceDiff(data);
+            if (!diff.isEmpty())
+                failures << name + ": " + diff.mid(0, 3).join(" | ");
+        }
+        qInfo() << "files" << files.size() << "failing" << failures.size();
+        QVERIFY2(failures.isEmpty(), qPrintable(failures.mid(0, 5).join("\n")));
+    }
+    // Optional, with PKT_SAMPLES_DIR: an edited save re-imports with the edits and keeps every
+    // other device and cable.
+    void roundTripOnSamples()
+    {
+        const QString dir = qEnvironmentVariable("PKT_SAMPLES_DIR");
+        if (dir.isEmpty())
+            QSKIP("set PKT_SAMPLES_DIR to a directory of decoded Packet Tracer XML files");
+        const QStringList files = importableSamples(dir);
+        QVERIFY2(!files.isEmpty(), qPrintable("no importable *.xml in " + dir));
+        QStringList failures;
+        for (const QString &name : files) {
+            QByteArray data;
+            QVERIFY(readAll(QDir(dir).filePath(name), &data));
+            const QStringList problems = roundTrip(data, nullptr);
+            if (!problems.isEmpty())
+                failures << name + ": " + problems.join("; ");
+        }
+        qInfo() << "files" << files.size() << "failing" << failures.size();
+        QVERIFY2(failures.isEmpty(), qPrintable(failures.mid(0, 5).join("\n")));
+    }
+    // Optional: PKT_SAMPLE names a user's file (.pkt or decoded XML): both checks on it.
+    void userFile()
+    {
+        const QByteArray path = qgetenv("PKT_SAMPLE");
+        if (path.isEmpty())
+            QSKIP("PKT_SAMPLE not set");
+        QByteArray data;
+        QVERIFY(readAll(QString::fromLocal8Bit(path), &data));
+        const QStringList diff = idempotenceDiff(data);
+        for (const QString &line : diff.mid(0, 20))
+            qInfo().noquote() << " " << line;
+        QCOMPARE(diff, QStringList());
+        RoundTripEdits e;
+        const QStringList problems = roundTrip(data, &e);
+        qInfo().noquote() << "renamed" << e.renamed << "->" << e.newName << "| moved to" << e.x << e.y << "|" << e.addressed << e.port
+                          << "->" << e.address << "| removed cable" << e.removedCable;
+        QCOMPARE(problems, QStringList());
+    }
+    // Developer: PKT_ROUND1_OUT (a directory), PKT_REFERENCE and PKT_AB11 (the user's .pkt files)
+    // write the round-1 files for Packet Tracer and README.txt listing their edits.
+    void prepareRoundOne()
+    {
+        const QString out = qEnvironmentVariable("PKT_ROUND1_OUT");
+        const QString reference = qEnvironmentVariable("PKT_REFERENCE"), ab11 = qEnvironmentVariable("PKT_AB11");
+        if (out.isEmpty() || reference.isEmpty() || ab11.isEmpty())
+            QSKIP("set PKT_ROUND1_OUT, PKT_REFERENCE and PKT_AB11");
+        QStringList none, edits;
+        QCOMPARE(writeRoundOneFile(reference, QDir(out).filePath("reference-netsim.pkt"),
+                                   [](Topology &, const PktDocument &) { return QStringList(); }, &none),
+                 QString());
+        const auto edit = [](Topology &t, const PktDocument &doc) {
+            QStringList d;
+            const auto inDocument = [&](const Device *x) { return doc.device(doc.deviceRef.value(x->id())) != nullptr; };
+            const auto isSwitch = [](const Device *x) { return x->kind() == DeviceKind::Switch || x->kind() == DeviceKind::MultilayerSwitch; };
+            QSet<int> usedLinks, usedDevices, cabled;
+            // 1. a PC renamed and moved
+            for (const auto &x : t.devices()) {
+                if (x->kind() != DeviceKind::Pc || !inDocument(x.get()))
+                    continue;
+                d << QString("PC \"%1\": renamed to \"Büro PC\"; moved from (%2, %3) to (%4, %5) in Packet Tracer's logical view")
+                         .arg(x->name, pkt(x->x), pkt(x->y), pkt(x->x + 90), pkt(x->y + 60));
+                x->name = "Büro PC";
+                x->x += 90;
+                x->y += 60;
+                usedDevices.insert(x->id());
+                break;
+            }
+            // 2. a router interface readdressed, on a router with lines NetSim keeps verbatim
+            Router *chosen = nullptr;
+            Interface *iface = nullptr;
+            for (int pass = 0; pass < 2 && !iface; ++pass) {
+                for (const auto &x : t.devices()) {
+                    auto *router = dynamic_cast<Router *>(x.get());
+                    if (iface || !router || !inDocument(router) || (pass == 0 && router->extraConfig.isEmpty()))
+                        continue;
+                    for (const auto &candidate : router->interfaces()) {
+                        if (!iface && !candidate->isVirtual() && candidate->hasAddress && candidate->network().prefix() <= 29) {
+                            chosen = router;
+                            iface = candidate.get();
+                        }
+                    }
+                }
+            }
+            if (iface) {
+                const Ipv4Network net = iface->network();
+                const Ipv4Address last(net.broadcast().value() - 1), first(net.address().value() + 1);
+                const Ipv4Address moved = iface->address == last ? first : last;
+                d << QString("Router \"%1\" (%2 lines NetSim keeps verbatim): %3 address %4/%5 -> %6/%5")
+                         .arg(chosen->name).arg(chosen->extraConfig.size()).arg(iface->name, iface->address.toString()).arg(net.prefix()).arg(moved.toString());
+                chosen->setInterfaceAddress(*iface, moved, net.prefix());
+                usedDevices.insert(chosen->id());
+            }
+            // 3. one cable's type changed, 4. another removed (cables of the first PC are left alone)
+            Link *retyped = nullptr, *removed = nullptr;
+            for (const auto &l : t.links()) {
+                const bool copper = l->type == CableType::CopperStraight || l->type == CableType::CopperCross;
+                if (!doc.linkKey.contains(l->id) || usedDevices.contains(l->a->device->id()) || usedDevices.contains(l->b->device->id()))
+                    continue;
+                if (copper && !retyped)
+                    retyped = l.get();
+                else if (copper && !removed && l.get() != retyped)
+                    removed = l.get();
+            }
+            const auto ends = [](const Link *l) {
+                return QString("%1 %2 - %3 %4").arg(l->a->device->name, l->a->name, l->b->device->name, l->b->name);
+            };
+            if (retyped) {
+                const CableType now = retyped->type == CableType::CopperStraight ? CableType::CopperCross : CableType::CopperStraight;
+                d << QString("Cable %1: %2 -> %3 (Packet Tracer shows the link red when the type is wrong for the two ports)")
+                         .arg(ends(retyped), cableTypeDisplayName(retyped->type), cableTypeDisplayName(now));
+                t.setLinkCable(retyped->id, now);
+                usedLinks.insert(retyped->id);
+                cabled << retyped->a->device->id() << retyped->b->device->id();
+            }
+            if (removed) {
+                d << "Cable removed: " + ends(removed);
+                usedLinks.insert(removed->id);
+                cabled << removed->a->device->id() << removed->b->device->id();
+                t.removeLink(removed->id);
+            }
+            // 5. one switch deleted (not at a cable above)
+            Device *doomed = nullptr;
+            for (const auto &x : t.devices()) {
+                const bool touched = cabled.contains(x->id());
+                if (!doomed && isSwitch(x.get()) && inDocument(x.get()) && !touched)
+                    doomed = x.get();
+            }
+            if (doomed) {
+                QStringList cables;
+                for (const auto &p : doomed->interfaces()) {
+                    if (p->link)
+                        cables << QString("%1 - %2 %3").arg(p->name, p->peer()->device->name, p->peer()->name);
+                }
+                d << QString("Switch deleted: \"%1\" with its cables (%2)").arg(doomed->name, cables.join("; "));
+                t.removeDevice(doomed->id());
+            }
+            return d;
+        };
+        QCOMPARE(writeRoundOneFile(ab11, QDir(out).filePath("ab11-netsim.pkt"), edit, &edits), QString());
+        QFile readme(QDir(out).filePath("README.txt"));
+        QVERIFY(readme.open(QIODevice::WriteOnly));
+        readme.write("Packet Tracer round 1 -- written by NetSim's own save path\n\n"
+                     "reference-netsim.pkt\n  reference.pkt opened in NetSim and saved without any edit.\n\n"
+                     "ab11-netsim.pkt\n  AB11 Routing.pkt with these edits (and no others):\n");
+        for (const QString &line : edits)
+            readme.write("  - " + line.toUtf8() + "\n");
+        readme.write("\nPositions are Packet Tracer's logical-view coordinates.\n");
+        QVERIFY(edits.size() >= 5);
     }
     // Optional: PKT_SAMPLE names a real Packet Tracer file (or its decoded XML); a save without
     // edits must not change it.

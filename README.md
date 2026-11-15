@@ -57,11 +57,21 @@ configure it through forms or an IOS-style console, and check it with `ping` and
   removes, `Ctrl/Cmd+A` selects all. Dragging one selected item moves the whole selection.
 - **Annotations:** coloured boxes and text notes that always stay behind devices and
   cables. A box is grabbed by its border, so devices inside it remain easy to select.
-- **Packet Tracer import:** *Open* reads `.pkt` / `.pka` files (Packet Tracer 5 to 9):
+- **Packet Tracer files, both ways:** *Open* reads `.pkt` / `.pka` files (Packet Tracer 5 to 9):
   devices and models, layout, addresses, gateways, static routes, interface state,
-  modules, cable types, VLANs and DHCP (clients, router pools, relay). Anything the file
-  uses that is not supported yet (dynamic routing, NAT, ...) is listed after the import instead of silently lost.
-  The original file is never modified; there is no export to `.pkt`.
+  modules, cable types, VLANs, DHCP (clients, router pools, relay) and wireless settings.
+  Anything the file uses that is not supported yet (dynamic routing, NAT, ...) is listed
+  after the import instead of silently lost. A Packet Tracer 9 file can then be edited and
+  saved back as `.pkt` (the original is only replaced when you save to its name):
+  NetSim writes just what you changed (names, positions, addresses, routes, interface state,
+  VLANs, DHCP, wireless settings, cable types, removed cables and devices) into a copy of the
+  file's own XML. Everything else - physical workspace, scenarios, NAT, routing protocols,
+  lines NetSim does not know - stays as Packet Tracer saved it.
+  Limits of this first version: no new devices (a network built in NetSim cannot be saved as
+  `.pkt` yet), no module changes on imported devices, boxes and text notes are not saved
+  (a warning says so), and files from Packet Tracer before version 9 can be read but not
+  saved back. Devices NetSim does not simulate (cameras, sensors, ...) are shown as
+  placeholders: they can be moved, renamed, cabled and deleted, nothing more.
 - **Files:** save and open networks as `*.netsim.json`. `examples/three-routers.netsim.json`
   is a ready-made lab.
 
