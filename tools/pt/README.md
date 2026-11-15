@@ -67,3 +67,6 @@ Differences outside runtime fields (`*_MEM_ADDR`, `STARTTIME`, `MEM_ADDR`, `DEV_
 configuration, switches and cables), it saves the unedited copy and an edited copy (a PC
 renamed and moved, a router interface readdressed, a cable retyped, a cable removed, a switch
 deleted) and lists the edits in `README.txt`.
+
+`prepareRoundTwo` does the same for VLANs, a trunk, router-on-a-stick subinterfaces, a DHCP pool,
+a computer switched to DHCP and a re-cabled computer on one lab file (`PKT_ROUND2_OUT`, `PKT_AB11`).

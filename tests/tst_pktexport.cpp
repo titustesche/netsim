@@ -1522,6 +1522,145 @@ private slots:
         readme.write("\nPositions are Packet Tracer's logical-view coordinates.\n");
         QVERIFY(edits.size() >= 5);
     }
+    // Developer: PKT_ROUND2_OUT (a directory) and PKT_AB11 write the round-2 file for Packet Tracer
+    // (VLANs, a trunk, router-on-a-stick subinterfaces, a DHCP pool, a computer on DHCP) and its
+    // README.txt. Wireless is not part of it: it needs a version 9 file with an access point.
+    void prepareRoundTwo()
+    {
+        const QString out = qEnvironmentVariable("PKT_ROUND2_OUT"), ab11 = qEnvironmentVariable("PKT_AB11");
+        if (out.isEmpty() || ab11.isEmpty())
+            QSKIP("set PKT_ROUND2_OUT and PKT_AB11");
+        QStringList edits;
+        const auto edit = [](Topology &t, const PktDocument &doc) {
+            QStringList d;
+            const auto inDocument = [&](const Device *x) { return doc.device(doc.deviceRef.value(x->id())) != nullptr; };
+            // A 2950 with a port cabled to a 1841 and the most PCs on other ports.
+            Switch *sw = nullptr;
+            Router *router = nullptr;
+            Interface *trunk = nullptr, *parent = nullptr;
+            QList<Interface *> pcPorts;
+            for (const auto &x : t.devices()) {
+                auto *candidate = dynamic_cast<Switch *>(x.get());
+                if (!candidate || candidate->isLayer3() || !inDocument(candidate) || candidate->model().id != "2950-24")
+                    continue;
+                Interface *up = nullptr, *far = nullptr;
+                QList<Interface *> pcs;
+                for (const auto &p : candidate->interfaces()) {
+                    Interface *peer = p->link ? p->peer() : nullptr;
+                    if (!peer || p->isVirtual())
+                        continue;
+                    if (!up && peer->device->kind() == DeviceKind::Router && peer->device->model().id == "1841" && inDocument(peer->device)) {
+                        up = p.get();
+                        far = peer;
+                    } else if (peer->device->kind() == DeviceKind::Pc && inDocument(peer->device)) {
+                        pcs << p.get();
+                    }
+                }
+                if (up && !pcs.isEmpty() && pcs.size() > pcPorts.size()) {
+                    sw = candidate;
+                    trunk = up;
+                    parent = far;
+                    router = static_cast<Router *>(far->device);
+                    pcPorts = pcs;
+                }
+            }
+            if (!sw)
+                return QStringList{"no 2950 with a 1841 and a PC in the file"};
+            // The file's switches have one PC each: a second PC is cabled to a free port of this one.
+            QStringList moved;
+            if (pcPorts.size() < 2) {
+                Pc *other = nullptr;
+                for (const auto &x : t.devices()) {
+                    auto *pc = dynamic_cast<Pc *>(x.get());
+                    if (!other && pc && inDocument(pc) && pc->nic().link && pc->nic().peer()->device != sw
+                        && pc->nic().peer()->device->kind() == DeviceKind::Switch && pc != pcPorts[0]->peer()->device)
+                        other = pc;
+                }
+                Interface *free = nullptr;
+                for (const auto &p : sw->interfaces()) {
+                    if (!free && !p->link && !p->isVirtual() && p->name.startsWith("FastEthernet"))
+                        free = p.get();
+                }
+                if (!other || !free)
+                    return QStringList{"no second PC or free port for the second VLAN"};
+                const Interface *oldPeer = other->nic().peer();
+                moved << QString("PC \"%1\": cable moved from %2 %3 to %4 %5 (cable removed, new straight-through cable added)")
+                             .arg(other->name, oldPeer->device->name, oldPeer->name, sw->name, free->name);
+                t.removeLink(other->nic().link->id);
+                if (!t.connect(other->nic(), *free).ok)
+                    return QStringList{"cannot cable the second PC"};
+                pcPorts << free;
+            }
+            const auto mode = [](const Interface &p) {
+                return p.mode == SwitchportMode::Trunk ? QString("trunk") : QString("access VLAN %1").arg(p.accessVlan);
+            };
+            Interface *sales = pcPorts[0], *staff = pcPorts[1];
+            Pc *salesPc = static_cast<Pc *>(sales->peer()->device);
+            Pc *staffPc = static_cast<Pc *>(staff->peer()->device);
+            const QString oldSales = mode(*sales), oldStaff = mode(*staff), oldTrunk = mode(*trunk);
+            d << QString("Switch \"%1\" (2950-24): VLAN 10 \"Sales\" and VLAN 20 \"Staff\" created").arg(sw->name);
+            sw->createVlan(10, "Sales");
+            sw->createVlan(20, "Staff");
+            sw->setAccessVlan(*sales, 10);
+            sw->setAccessVlan(*staff, 20);
+            d << QString("  %1 (to PC \"%2\"): %3 -> access VLAN 10").arg(sales->name, salesPc->name, oldSales);
+            d << QString("  %1 (to PC \"%2\"): %3 -> access VLAN 20").arg(staff->name, staffPc->name, oldStaff);
+            sw->setTrunk(*trunk, true);
+            sw->setNativeVlan(*trunk, 1);
+            sw->setAllowedVlans(*trunk, {1, 10, 20});
+            d << QString("  %1 (to %2 %3): %4 -> trunk, native VLAN 1, allowed VLANs 1,10,20")
+                     .arg(trunk->name, router->name, parent->name, oldTrunk);
+            // The router: one subinterface per VLAN and a pool for VLAN 10.
+            const Ipv4Address gateway10 = Ipv4Address::parse("10.100.10.1").value(), gateway20 = Ipv4Address::parse("10.100.20.1").value();
+            for (const auto &x : t.devices()) {
+                for (const auto &p : x->interfaces()) {
+                    if (p->hasAddress && (p->network().contains(gateway10) || p->network().contains(gateway20)))
+                        return QStringList{"10.100.10.0/24 or 10.100.20.0/24 is already in use in the file"};
+                }
+            }
+            Interface *sub10 = nullptr, *sub20 = nullptr;
+            router->addSubinterface(*parent, 10, &sub10);
+            router->addSubinterface(*parent, 20, &sub20);
+            if (!sub10 || !sub20)
+                return QStringList{"cannot add subinterfaces"};
+            router->setEncapsulation(*sub10, 10);
+            router->setEncapsulation(*sub20, 20);
+            router->setInterfaceAddress(*sub10, gateway10, 24);
+            router->setInterfaceAddress(*sub20, gateway20, 24);
+            d << QString("Router \"%1\" (1841): new subinterfaces %2 (encapsulation dot1Q 10, ip address 10.100.10.1 255.255.255.0) and %3 "
+                         "(encapsulation dot1Q 20, ip address 10.100.20.1 255.255.255.0); %4 itself is unchanged")
+                     .arg(router->name, sub10->name, sub20->name, parent->name);
+            DhcpServer &dhcp = router->dhcpServer();
+            dhcp.addPool("VLAN10");
+            dhcp.setPoolNetwork("VLAN10", Ipv4Network(Ipv4Address::parse("10.100.10.0").value(), 24));
+            dhcp.setPoolRouter("VLAN10", gateway10);
+            dhcp.setPoolDns("VLAN10", Ipv4Address::parse("8.8.8.8").value());
+            dhcp.addExcluded(gateway10, Ipv4Address::parse("10.100.10.10").value());
+            d << QString("  ip dhcp excluded-address 10.100.10.1 10.100.10.10; ip dhcp pool VLAN10: network 10.100.10.0 255.255.255.0, "
+                         "default-router 10.100.10.1, dns-server 8.8.8.8");
+            if (!moved.isEmpty()) {
+                d << moved;
+                staffPc->setAddress(Ipv4Address::parse("10.100.20.2").value(), 24);
+                staffPc->setGateway(gateway20);
+                d << QString("PC \"%1\": address 10.100.20.2/24, default gateway 10.100.20.1 (was its old network)").arg(staffPc->name);
+            }
+            salesPc->setDhcpEnabled(true);
+            d << QString("PC \"%1\" (on %2 %3): static address -> DHCP").arg(salesPc->name, sw->name, sales->name);
+            t.sim().runUntilIdle();
+            return d;
+        };
+        QCOMPARE(writeRoundOneFile(ab11, QDir(out).filePath("ab11-vlan-dhcp-netsim.pkt"), edit, &edits), QString());
+        QFile readme(QDir(out).filePath("README.txt"));
+        QVERIFY(readme.open(QIODevice::WriteOnly));
+        readme.write("Packet Tracer round 2 -- written by NetSim's own save path\n\n"
+                     "ab11-vlan-dhcp-netsim.pkt\n  AB11 Routing.pkt with these edits (and no others):\n");
+        for (const QString &line : edits)
+            readme.write("  " + line.toUtf8() + "\n");
+        readme.write("\nwireless-netsim.pkt: not produced. NetSim cannot add devices, and the decoded Packet Tracer 9 samples have no\n"
+                     "AccessPoint-PT or wireless PC (only light-weight access points, tablets and phones, which NetSim keeps as\n"
+                     "placeholders). The wireless writer is covered by unit tests only.\n");
+        QVERIFY2(edits.size() >= 8, qPrintable(edits.join("; ")));
+    }
     // Optional: PKT_SAMPLE names a real Packet Tracer file (or its decoded XML); a save without
     // edits must not change it.
     void realFileSavesUnchanged()
