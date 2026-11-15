@@ -8,7 +8,6 @@
 #include "core/ptxml.h"
 
 #include <QHash>
-#include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
 #include <memory>
@@ -181,8 +180,21 @@ struct Importer {
         const DeviceModel *exact = findModel(modelName);
         if (exact && exact->ptType.compare(type, Qt::CaseInsensitive) != 0)
             exact = nullptr;
+        // A computer is its network card: one NetSim cannot simulate makes it a placeholder.
+        QString what = modelName.isEmpty() ? type : modelName;
+        bool cardMissing = false;
+        if (exact && exact->kind == DeviceKind::Pc && exact->slotCount() > 0 && engine->child(u"MODULE")) {
+            const std::vector<QString> fitted = ptFittedModules(*engine);
+            const ModuleSpec *card = fitted.empty() || fitted[0].isEmpty() ? nullptr : findModule(fitted[0]);
+            if (int(fitted.size()) == exact->slotCount() && !(card && moduleFits(*exact, 0, *card))) {
+                cardMissing = true;
+                what = fitted[0].isEmpty() ? QString("%1 without a network card").arg(modelName)
+                                           : QString("%1 with a %2 card").arg(modelName, fitted[0]);
+                exact = nullptr;
+            }
+        }
         const DeviceModel *model = exact;
-        if (!model && majorVersion < 9) {
+        if (!model && majorVersion < 9 && !cardMissing) {
             model = standIn(type, configuredInterfaces(*engine) + cabledPorts.value(reference));
             if (model && !modelName.isEmpty() && model->kind != DeviceKind::Pc)
                 warn(QString("%1 is a %2, which is not in the catalog; imported as %3").arg(name, modelName, model->displayName));
@@ -190,7 +202,7 @@ struct Importer {
 
         Device *dev = nullptr;
         if (!model) {
-            dev = importPlaceholder(*engine, type, modelName, name, ports);
+            dev = importPlaceholder(*engine, type, modelName, name, ports, what);
         } else {
             dev = t.addDevice(*model, 0, 0);
             dev->name = name.isEmpty() ? model->hostnamePrefix : name.left(64);
@@ -241,7 +253,7 @@ struct Importer {
     // A device NetSim does not simulate: its type, model, the named ports of its tree and
     // (on demand, when its cables are read) the ports its cables use.
     Device *importPlaceholder(const Element &engine, const QString &type, const QString &modelName, const QString &name,
-                              const std::vector<PtPortRef> &ports)
+                              const std::vector<PtPortRef> &ports, const QString &what)
     {
         PlaceholderDevice *dev = t.addPlaceholder(type, modelName);
         if (!name.isEmpty())
@@ -267,19 +279,22 @@ struct Importer {
             }
             dev->extraConfig = keptLines(lines, keep, std::vector<int>(size_t(lines.size()), -1));
         }
-        warn(QString("%1 is a %2, which NetSim keeps but does not simulate yet").arg(dev->name, modelName.isEmpty() ? type : modelName));
+        warn(QString("%1 is a %2, which NetSim keeps but does not simulate yet").arg(dev->name, what));
         return dev;
     }
 
     void importHost(Pc &pc, const Element &engine, const std::vector<PtPortRef> &ports)
     {
-        // The network card's PORT (a computer may list another port first); else the first one.
+        // The network card's PORT (a computer may list another port first). Only a tree whose
+        // ports have no names at all (files NetSim cannot lay out) falls back to the first PORT.
         const Element *portNode = nullptr;
+        bool named = false;
         for (const PtPortRef &ref : ports) {
+            named = named || !ref.name.isEmpty();
             if (!portNode && ref.name.compare(pc.nic().name, Qt::CaseInsensitive) == 0)
                 portNode = ref.port;
         }
-        if (!portNode) {
+        if (!portNode && !named) {
             const Element *module = engine.child(u"MODULE");
             portNode = module ? module->find(u"PORT") : nullptr;
         }
@@ -332,8 +347,8 @@ struct Importer {
         }
     }
 
-    // "10,20,30-35" -> set; "all" or anything unparsable -> empty (all VLANs).
-    static QSet<int> parseVlanList(const QString &text)
+    // "10,20,30-35" -> set; "all" -> empty (all VLANs); anything else ("add 10", "none") -> nullopt.
+    static std::optional<QSet<int>> parseVlanList(const QString &text)
     {
         QSet<int> vlans;
         if (text.compare("all", Qt::CaseInsensitive) == 0)
@@ -343,10 +358,12 @@ struct Importer {
             const int first = part.section('-', 0, 0).toInt(&okFirst);
             const int last = part.contains('-') ? part.section('-', 1, 1).toInt(&okLast) : first;
             if (!okFirst || !okLast || first < 1 || last > 4094 || last < first)
-                return {};
+                return std::nullopt;
             for (int v = first; v <= last; ++v)
                 vlans.insert(v);
         }
+        if (vlans.isEmpty())
+            return std::nullopt;
         return vlans;
     }
 
@@ -427,17 +444,17 @@ struct Importer {
             // The interface, creating virtual ones (and fitting modules) as needed.
             Interface *iface = nullptr;
             if (block.name.startsWith("Vlan", Qt::CaseInsensitive)) {
-                // Every switch lists an unconfigured, shut down Vlan1, and a router may list one
-                // too: only a configured one on a switch becomes an interface.
-                bool configured = false;
-                for (int i : block.lines)
-                    configured = configured || lines[i].contains(QRegularExpression("^ ip address \\d"));
-                if (sw && configured)
-                    sw->createVlanInterface(block.name.mid(4).toInt(), &iface);
-                if (!iface) {
+                // On a switch every VLAN interface is one of NetSim's, shut down or not as the
+                // file says. A router's (an EtherSwitch card's, which NetSim does not simulate)
+                // is kept as text.
+                if (!sw) {
                     keepBlock();
                     continue;
                 }
+                bool numbered = false;
+                const int vlan = block.name.mid(4).toInt(&numbered);
+                if (numbered)
+                    sw->createVlanInterface(vlan, &iface);
             } else if (block.name.contains('.')) {
                 Interface *base = port(dev, block.name.section('.', 0, 0));
                 if (base && base->media == PortMedia::Other) {
@@ -462,13 +479,15 @@ struct Importer {
             }
 
             // Packet Tracer lists "shutdown" for disabled interfaces; no line means enabled.
-            bool shutdown = false, routed = false, trunk = false;
+            bool shutdown = false, trunk = false;
             int addressLine = -1, helperLine = -1, dot1qLine = -1;
             QString description;
             quint32 clockRate = 0;
-            int accessVlan = 1, nativeVlan = 1, dot1q = 0;
+            int dot1q = 0;
             bool dot1qNative = false;
-            QSet<int> allowed;
+            // Switchport lines: applied only on a switchport, each where its value is valid.
+            int routedLine = -1, switchportLine = -1, accessLine = -1, nativeLine = -1, allowedLine = -1, encapsulationLine = -1;
+            int modeLine = -1;
             QList<int> extra; // lines kept on the interface
             for (int index : block.lines) {
                 const QString &line = lines[index];
@@ -477,7 +496,9 @@ struct Importer {
                 if (l == "shutdown")
                     shutdown = true;
                 else if (l == "no switchport")
-                    routed = true;
+                    routedLine = index;
+                else if (lower == "switchport")
+                    switchportLine = index;
                 else if (l.startsWith("ip address ") && !lower.endsWith(" secondary"))
                     addressLine = index;
                 else if (l.startsWith("description "))
@@ -487,21 +508,23 @@ struct Importer {
                 else if (lower.startsWith("ip helper-address "))
                     helperLine = index;
                 else if (lower.startsWith("switchport access vlan "))
-                    accessVlan = l.mid(23).toInt();
-                else if (lower == "switchport mode trunk")
-                    trunk = true;
-                else if (lower.startsWith("switchport trunk native vlan "))
-                    nativeVlan = l.mid(29).toInt();
+                    accessLine = index;
+                else if (lower == "switchport mode trunk" || lower == "switchport mode access") {
+                    trunk = lower.endsWith("trunk");
+                    modeLine = index;
+                } else if (lower.startsWith("switchport trunk native vlan "))
+                    nativeLine = index;
                 else if (lower.startsWith("switchport trunk allowed vlan "))
-                    allowed = parseVlanList(l.mid(30).trimmed());
+                    allowedLine = index;
+                else if (lower == "switchport trunk encapsulation dot1q")
+                    encapsulationLine = index;
                 else if (lower.startsWith("encapsulation dot1q ")) {
                     const QStringList parts = l.mid(20).split(' ', Qt::SkipEmptyParts);
                     dot1q = parts.value(0).toInt();
                     dot1qNative = parts.value(1).toLower() == "native";
                     dot1qLine = index;
-                } else if (lower == "no ip address" || lower == "no shutdown" || lower == "switchport mode access"
-                           || lower.startsWith("switchport trunk encapsulation") || lower == "switchport") {
-                    // the default, or implied by what NetSim simulates
+                } else if (lower == "no ip address" || lower == "no shutdown") {
+                    // the default: NetSim's running configuration says so by itself
                 } else {
                     extra << index;
                     noteUnsupported(dev, line);
@@ -520,17 +543,37 @@ struct Importer {
                     extra << helperLine;
                 }
             }
-            if (sw && !iface->isVirtual()) {
-                if (routed)
-                    sw->setSwitchport(*iface, false);
-                if (iface->switchport) {
-                    if (MultilayerSwitch::validVlanId(accessVlan))
-                        sw->setAccessVlan(*iface, accessVlan);
-                    if (MultilayerSwitch::validVlanId(nativeVlan))
-                        sw->setNativeVlan(*iface, nativeVlan);
-                    sw->setAllowedVlans(*iface, allowed);
-                    sw->setTrunk(*iface, trunk);
-                }
+            // Switchport lines; those that do not apply here (not a switch, a routed port, an
+            // invalid VLAN, "allowed vlan add ...") are kept.
+            const bool physicalSwitchPort = sw && !iface->isVirtual();
+            if (routedLine >= 0 && !(physicalSwitchPort && sw->setSwitchport(*iface, false)))
+                extra << routedLine;
+            if (switchportLine >= 0 && !(physicalSwitchPort && sw->isLayer3() && iface->switchport))
+                extra << switchportLine;
+            const bool layer2 = physicalSwitchPort && iface->switchport;
+            const auto vlanOf = [&](int line, int at) {
+                bool ok = false;
+                const int vlan = lines[line].trimmed().mid(at).trimmed().toInt(&ok);
+                return ok && MultilayerSwitch::validVlanId(vlan) ? vlan : 0;
+            };
+            if (accessLine >= 0 && !(layer2 && vlanOf(accessLine, 23) > 0 && sw->setAccessVlan(*iface, vlanOf(accessLine, 23))))
+                extra << accessLine;
+            if (nativeLine >= 0 && !(layer2 && vlanOf(nativeLine, 29) > 0 && sw->setNativeVlan(*iface, vlanOf(nativeLine, 29))))
+                extra << nativeLine;
+            const auto allowed = allowedLine >= 0 ? parseVlanList(lines[allowedLine].trimmed().mid(30).trimmed()) : std::nullopt;
+            if (layer2 && allowed)
+                sw->setAllowedVlans(*iface, *allowed);
+            else if (allowedLine >= 0)
+                extra << allowedLine;
+            if (layer2 && encapsulationLine >= 0)
+                iface->trunkEncapsulation = true;
+            else if (encapsulationLine >= 0)
+                extra << encapsulationLine;
+            if (layer2) {
+                sw->setTrunk(*iface, trunk);
+                iface->modeExplicit = modeLine >= 0;
+            } else if (modeLine >= 0) {
+                extra << modeLine;
             }
             if (dot1qLine >= 0 && !(iface->parent && dot1q > 0 && router && router->setEncapsulation(*iface, dot1q, dot1qNative))) {
                 warn(QString("%1: VLAN %2 on %3 could not be applied").arg(dev.name).arg(dot1q).arg(block.name));

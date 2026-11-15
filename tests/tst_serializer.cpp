@@ -1,5 +1,6 @@
 #include "testutil.h"
 
+#include "core/multilayerswitch.h"
 #include "core/placeholder.h"
 #include "core/serializer.h"
 
@@ -502,6 +503,29 @@ private slots:
         QVERIFY(again);
         QCOMPARE(again->id(), 7);
         QVERIFY(!l.t.addPlaceholder("IoT", "SBC-PT", 7));
+    }
+    void explicitSwitchportLinesRoundTrip()
+    {
+        Topology t;
+        auto *mls = static_cast<MultilayerSwitch *>(t.addDevice(*findModel("3560-24PS")));
+        mls->setTrunk(port(mls, 0), true);
+        port(mls, 0).modeExplicit = true;
+        port(mls, 0).trunkEncapsulation = true;
+        port(mls, 1).modeExplicit = true; // "switchport mode access"
+        const QJsonObject saved = toJson(t);
+        const QJsonArray interfaces = saved["devices"].toArray()[0].toObject()["interfaces"].toArray();
+        QVERIFY(!interfaces[2].toObject().contains("modeExplicit")); // only when set
+        QVERIFY(!interfaces[2].toObject().contains("trunkEncapsulation"));
+        Topology loaded;
+        QVERIFY(fromJson(saved, loaded).ok);
+        QCOMPARE(QJsonDocument(toJson(loaded)).toJson(), QJsonDocument(saved).toJson());
+        Device *again = loaded.devices()[0].get();
+        QVERIFY(port(again, 0).modeExplicit);
+        QVERIFY(port(again, 0).trunkEncapsulation);
+        QCOMPARE(port(again, 0).mode, SwitchportMode::Trunk);
+        QVERIFY(port(again, 1).modeExplicit);
+        QVERIFY(!port(again, 1).trunkEncapsulation);
+        QVERIFY(!port(again, 2).modeExplicit);
     }
     void placeholdersAndUnknownConfigRoundTrip()
     {

@@ -111,7 +111,7 @@ private slots:
         QCOMPARE(offered("2811", 4), QStringList({"NM-2E2W", "NM-4A/S"}));
         QCOMPARE(offered("ISR4331", 0), QStringList()); // SFP slots are not offered
         QCOMPARE(offered("ISR4331", 2), QStringList({"NIM-2T"}));
-        QCOMPARE(offered("PC-PT", 0), QStringList({"PT-HOST-NM-1CFE", "PT-HOST-NM-1W"}));
+        QCOMPARE(offered("PC-PT", 0), QStringList({"PT-HOST-NM-1CFE", "PT-HOST-NM-1CGE", "PT-HOST-NM-1W"}));
         QCOMPARE(offered("Server-PT", 0), QStringList({"PT-HOST-NM-1CFE", "PT-HOST-NM-1CGE", "PT-HOST-NM-1W"}));
         // A computer uses one network card: its second slot stays, but offers nothing.
         QCOMPARE(findModel("Server-PT")->slotCount(), 2);

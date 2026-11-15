@@ -2,6 +2,7 @@
 
 #include "cli/iossession.h"
 #include "core/multilayerswitch.h"
+#include "core/pktimport.h"
 
 using namespace sim;
 using namespace testutil;
@@ -434,6 +435,46 @@ private slots:
         for (const char *cmd : {"en", "conf t", "int g0/0", "switchport"})
             rs.execute(cmd);
         QVERIFY(rc.take().contains("% Invalid input"));
+    }
+    // An imported switch shows its configuration as the file had it, with NetSim's own Vlan1.
+    void importedSwitchShowsItsSwitchportLines()
+    {
+        QString xml = "<PACKETTRACER5><VERSION>9.0.1.0858</VERSION><NETWORK><DEVICES><DEVICE><ENGINE>"
+                      "<TYPE model=\"3560-24PS\">MultiLayerSwitch</TYPE><NAME>Core</NAME><SAVE_REF_ID>c</SAVE_REF_ID><RUNNINGCONFIG>";
+        for (const char *line : {"hostname Core", "interface FastEthernet0/1", " switchport trunk encapsulation dot1q",
+                                 " switchport mode trunk", "!", "interface FastEthernet0/2", " switchport access vlan 10",
+                                 " switchport mode access", "!", "interface FastEthernet0/3", "!", "interface Vlan1",
+                                 " no ip address", " shutdown", "!", "end"})
+            xml += QString("<LINE>%1</LINE>").arg(line);
+        xml += "</RUNNINGCONFIG></ENGINE></DEVICE></DEVICES><LINKS/></NETWORK></PACKETTRACER5>";
+        Topology t;
+        const PktImport imported = importPacketTracerXml(xml.toUtf8(), t);
+        QVERIFY2(imported.result.ok, qPrintable(imported.result.error));
+        auto *core = static_cast<MultilayerSwitch *>(t.devices()[0].get());
+        IosSession s(*core);
+        Console c;
+        c.attach(s);
+        s.execute("en");
+        c.take();
+        s.execute("show running-config");
+        QString run = c.take();
+        QVERIFY2(run.contains("interface FastEthernet0/1\n switchport trunk encapsulation dot1q\n switchport mode trunk\n!\n"),
+                 qPrintable(run));
+        QVERIFY(run.contains("interface FastEthernet0/2\n switchport access vlan 10\n switchport mode access\n!\n"));
+        QVERIFY(run.contains("interface FastEthernet0/3\n!\n"));
+        QVERIFY(run.contains("interface Vlan1\n no ip address\n shutdown\n!\n"));
+        QCOMPARE(run.count("interface Vlan1"), 1);
+        // Configured in NetSim: still one Vlan1 block.
+        for (const char *cmd : {"conf t", "int vlan 1", "ip address 10.0.0.2 255.255.255.0", "no shutdown", "exit",
+                                "int fa0/4", "switchport mode access", "int fa0/5", "switchport trunk encapsulation dot1q", "end"})
+            s.execute(cmd);
+        c.take();
+        s.execute("show running-config");
+        run = c.take();
+        QCOMPARE(run.count("interface Vlan1"), 1);
+        QVERIFY2(run.contains("interface Vlan1\n ip address 10.0.0.2 255.255.255.0\n!\n"), qPrintable(run));
+        QVERIFY(run.contains("interface FastEthernet0/4\n switchport mode access\n!\n"));
+        QVERIFY(run.contains("interface FastEthernet0/5\n switchport trunk encapsulation dot1q\n!\n"));
     }
     void runningConfigKeepsUnknownLines()
     {

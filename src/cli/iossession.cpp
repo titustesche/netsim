@@ -265,15 +265,22 @@ void IosSession::buildTrees()
                                           out(QString("% %1\n").arg(r.error));
                                   }});
             m_configIf.push_back({"switchport trunk encapsulation dot1q", "Use 802.1Q tagging on the trunk",
-                                  [](const QStringList &) {}}); // the only encapsulation there is
+                                  [this](const QStringList &) { // the only encapsulation there is
+                                      if (requireSwitchport())
+                                          m_interface->trunkEncapsulation = true;
+                                  }});
         }
         m_configIf.push_back({"switchport mode access", "Carry a single VLAN, untagged", [this](const QStringList &) {
-                                  if (requireSwitchport())
+                                  if (requireSwitchport()) {
                                       m_sw->setTrunk(*m_interface, false);
+                                      m_interface->modeExplicit = true;
+                                  }
                               }});
         m_configIf.push_back({"switchport mode trunk", "Carry several VLANs, 802.1Q tagged", [this](const QStringList &) {
-                                  if (requireSwitchport())
+                                  if (requireSwitchport()) {
                                       m_sw->setTrunk(*m_interface, true);
+                                      m_interface->modeExplicit = true;
+                                  }
                               }});
         m_configIf.push_back({"switchport access vlan <word>", "Set the VLAN of an access port", [this](const QStringList &a) {
                                   const auto vlan = vlanNumber(a[0]);
@@ -646,8 +653,12 @@ void IosSession::showRunningConfig()
                 text += QString(" switchport trunk native vlan %1\n").arg(iface->nativeVlan);
             if (!iface->allowedVlans.isEmpty())
                 text += QString(" switchport trunk allowed vlan %1\n").arg(vlanList(iface->allowedVlans));
+            if (iface->trunkEncapsulation)
+                text += " switchport trunk encapsulation dot1q\n";
             if (iface->mode == SwitchportMode::Trunk)
                 text += " switchport mode trunk\n";
+            else if (iface->modeExplicit)
+                text += " switchport mode access\n";
         } else {
             if (m_sw && !iface->isVirtual())
                 text += " no switchport\n";

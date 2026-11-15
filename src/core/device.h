@@ -75,6 +75,10 @@ public:
     int accessVlan = 1;
     int nativeVlan = 1;
     QSet<int> allowedVlans; // trunks; empty = all VLANs
+    // The configuration says "switchport mode access|trunk" (an access port need not) and
+    // "switchport trunk encapsulation dot1q" (the only encapsulation NetSim has): shown as set.
+    bool modeExplicit = false;
+    bool trunkEncapsulation = false;
     bool carriesVlan(int vlan) const;
 
     // Virtual interfaces have no cable of their own:

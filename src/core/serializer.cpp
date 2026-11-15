@@ -192,6 +192,10 @@ QJsonObject toJson(const Topology &topology)
                 // Only what differs from a default access port in VLAN 1.
                 if (iface->mode == SwitchportMode::Trunk)
                     i["mode"] = "trunk";
+                if (iface->modeExplicit)
+                    i["modeExplicit"] = true;
+                if (iface->trunkEncapsulation)
+                    i["trunkEncapsulation"] = true;
                 if (iface->accessVlan != 1)
                     i["accessVlan"] = iface->accessVlan;
                 if (iface->nativeVlan != 1)
@@ -675,6 +679,8 @@ static Result build(const QJsonObject &json, Topology &t)
                 iface->switchport = i["switchport"].toBool(true);
             if (iface->switchport) {
                 iface->mode = i["mode"].toString() == "trunk" ? SwitchportMode::Trunk : SwitchportMode::Access;
+                iface->modeExplicit = i["modeExplicit"].toBool(false);
+                iface->trunkEncapsulation = i["trunkEncapsulation"].toBool(false);
                 iface->accessVlan = i["accessVlan"].toInt(1);
                 iface->nativeVlan = i["nativeVlan"].toInt(1);
                 iface->allowedVlans.clear();

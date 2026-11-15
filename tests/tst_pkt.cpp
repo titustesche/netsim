@@ -593,6 +593,66 @@ private slots:
         QCOMPARE(old->interface("GigabitEthernet0/0")->address, ip("10.0.0.1"));
         QCOMPARE(pings(t, named(t, "PC0"), "10.0.0.1"), 4);
     }
+    // A computer is its network card.
+    void computersKeepTheirCard()
+    {
+        const QString gigabitPort = "<PORT><TYPE>eCopperGigabitEthernet</TYPE><IP>10.0.0.5</IP><SUBNET>255.255.255.0</SUBNET>"
+                                    "<PORT_GATEWAY></PORT_GATEWAY><PORT_DHCP_ENABLE>false</PORT_DHCP_ENABLE></PORT>";
+        const QByteArray xml = documentXml(
+            {deviceXml("Pc", "PC-PT", "Fast", "g", 0, 0, moduleTreeXml(slotXml("ePtHostModule", "PT-HOST-NM-1CGE", gigabitPort))),
+             deviceXml("Pc", "PC-PT", "Odd", "o", 0, 0,
+                       moduleTreeXml(slotXml("ePtHostModule", "PT-HOST-NM-1W-A", portsXml("eHostWirelessA", 1)))),
+             deviceXml("Switch", "2960-24TT", "S", "s", 0, 0, {})},
+            {linkXml("eCopper", "eStraightThrough", "g", "GigabitEthernet0", "s", "GigabitEthernet0/1")});
+        Topology t;
+        const PktImport result = importPacketTracerXml(xml, t);
+        QVERIFY2(result.result.ok, qPrintable(result.result.error));
+        QCOMPARE(result.warnings,
+                 QStringList({"Odd is a PC-PT with a PT-HOST-NM-1W-A card, which NetSim keeps but does not simulate yet"}));
+        auto *fast = dynamic_cast<Pc *>(named(t, "Fast"));
+        QVERIFY(fast);
+        QCOMPARE(fast->moduleInSlot(0), QString("PT-HOST-NM-1CGE"));
+        QCOMPARE(fast->interfaces().size(), size_t(1));
+        QCOMPARE(fast->nic().name, QString("GigabitEthernet0"));
+        QCOMPARE(fast->nic().address, ip("10.0.0.5"));
+        QCOMPARE(fast->nic().link->type, CableType::CopperStraight);
+        QVERIFY(fast->nic().isUp());
+        auto *odd = dynamic_cast<PlaceholderDevice *>(named(t, "Odd"));
+        QVERIFY(odd);
+        QCOMPARE(odd->ptModel, QString("PC-PT"));
+        QVERIFY(odd->interfaces().empty()); // its radio has no name NetSim knows
+    }
+    void switchportLinesThatDoNotApplyAreKept()
+    {
+        const QStringList l2 = {"interface FastEthernet0/1", " switchport access vlan 5000", " switchport trunk allowed vlan add 30",
+                                " switchport mode trunk", "!",
+                                "interface FastEthernet0/2", " no switchport", " switchport trunk native vlan 0", "!", "end"};
+        const QStringList l3 = {"interface FastEthernet0/1", " no switchport", " switchport access vlan 10", " switchport mode access",
+                                " switchport trunk encapsulation dot1q", " ip address 10.0.0.1 255.255.255.0", "!", "end"};
+        const QStringList rt = {"interface GigabitEthernet0/0", " switchport mode access", " switchport", "!", "end"};
+        Topology t;
+        const PktImport result = importPacketTracerXml(
+            documentXml({deviceXml("Switch", "2960-24TT", "S", "s", 0, 0, configXml(l2)),
+                         deviceXml("MultiLayerSwitch", "3560-24PS", "M", "m", 0, 0, configXml(l3)),
+                         deviceXml("Router", "2911", "R", "r", 0, 0, configXml(rt))},
+                        {}),
+            t);
+        QVERIFY2(result.result.ok, qPrintable(result.result.error));
+        Interface *s1 = named(t, "S")->interface("FastEthernet0/1");
+        QCOMPARE(s1->mode, SwitchportMode::Trunk);
+        QCOMPARE(s1->accessVlan, 1);
+        QVERIFY(s1->allowedVlans.isEmpty());
+        QCOMPARE(s1->extraConfig, QStringList({" switchport access vlan 5000", " switchport trunk allowed vlan add 30"}));
+        QCOMPARE(named(t, "S")->interface("FastEthernet0/2")->extraConfig,
+                 QStringList({" no switchport", " switchport trunk native vlan 0"}));
+        Interface *m1 = named(t, "M")->interface("FastEthernet0/1");
+        QVERIFY(!m1->switchport);
+        QCOMPARE(m1->address, ip("10.0.0.1"));
+        QCOMPARE(m1->extraConfig, QStringList({" switchport access vlan 10", " switchport mode access",
+                                                " switchport trunk encapsulation dot1q"}));
+        QCOMPARE(named(t, "R")->interface("GigabitEthernet0/0")->extraConfig,
+                 QStringList({" switchport mode access", " switchport"}));
+    }
     void vlanConfiguration()
     {
         const QStringList sw = {"hostname S", "vlan 30", " name Lab", "interface FastEthernet0/1", " switchport access vlan 10",
@@ -628,7 +688,15 @@ private slots:
         QCOMPARE(trunk->mode, SwitchportMode::Trunk);
         QCOMPARE(trunk->nativeVlan, 99);
         QCOMPARE(trunk->allowedVlans, QSet<int>({10, 20, 30, 31}));
-        QVERIFY(!s->vlanInterfaceFor(1)); // the unconfigured default Vlan1 is not cluttering the device
+        // Vlan1 is the switch's own, shut down and without an address as the file says; not kept as text.
+        Interface *vlan1 = s->vlanInterfaceFor(1);
+        QVERIFY(vlan1);
+        QVERIFY(!vlan1->adminUp);
+        QVERIFY(!vlan1->hasAddress);
+        QVERIFY(!s->extraConfig.join("\n").contains("Vlan"));
+        QVERIFY(s->interface("FastEthernet0/1")->modeExplicit); // "switchport mode access" is kept as said
+        QVERIFY(!s->interface("FastEthernet0/2")->modeExplicit);
+        QVERIFY(trunk->modeExplicit);
         QCOMPARE(s->vlanInterfaceFor(10)->address, ip("10.0.10.2"));
         QCOMPARE(s->staticRoutes()[0].nextHop, ip("10.0.10.254"));
         QVERIFY(named(t, "R")->interface("GigabitEthernet0/0.99")->dot1qNative);

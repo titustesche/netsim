@@ -486,7 +486,7 @@ private slots:
         const QString config = c.take();
         QVERIFY(config.contains("ip routing\n"));
         QVERIFY(config.contains("interface Vlan20\n ip address 10.0.20.254 255.255.255.0\n!\n"));
-        QVERIFY(config.contains("interface FastEthernet0/24\n switchport mode trunk\n!\n"));
+        QVERIFY(config.contains("interface FastEthernet0/24\n switchport trunk encapsulation dot1q\n switchport mode trunk\n!\n"));
     }
 };
 

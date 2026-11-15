@@ -90,6 +90,7 @@ const std::pair<const char *, const char *> kVouched[] = {
     {"1941", "HWIC-2T"},          {"1941", "HWIC-1GE-SFP"},
     {"ISR4331", "NIM-2T"},                                      // NIM slot 0/n: Serial0/n/0, Serial0/n/1
     {"PC-PT", "PT-HOST-NM-1W"},   {"Server-PT", "PT-HOST-NM-1W"}, // wireless cards
+    {"PC-PT", "PT-HOST-NM-1CGE"},                               // Server-PT verifies it in the same slot type
     {"Laptop-PT", "PT-LAPTOP-NM-1W"},
 };
 
