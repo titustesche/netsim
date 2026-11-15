@@ -2,6 +2,7 @@
 
 #include "core/multilayerswitch.h"
 #include "core/pc.h"
+#include "core/switch.h"
 
 namespace sim {
 
@@ -65,6 +66,14 @@ OwnedPort ownedPort(const Interface &iface)
     return port;
 }
 
+// NetSim's open network is Packet Tracer's AUTHEN_TYPE 0, a network with a key is WPA2-PSK (4).
+void setWirelessState(OwnedState &state, const QString &ssid, const QString &key)
+{
+    state.ssid = ssid;
+    state.wirelessKey = key;
+    state.wirelessAuth = key.isEmpty() ? QStringLiteral("0") : QStringLiteral("4");
+}
+
 } // namespace
 
 OwnedState ownedState(const Device &device)
@@ -92,6 +101,8 @@ OwnedState ownedState(const Device &device)
                 nic.gateway = pc->gateway.toString();
         }
         state.ports.push_back(nic);
+        if (pc->nic().media == PortMedia::Wireless)
+            setWirelessState(state, pc->nic().ssid, pc->nic().wirelessKey);
     } else if (dynamic_cast<const Router *>(&device)) {
         // Routers and switches: the hostname, the ports NetSim simulates and the configuration.
         state.hostname = device.hostname;
@@ -107,7 +118,9 @@ OwnedState ownedState(const Device &device)
             }
         }
     }
-    // Placeholders, hubs and access points: name and position (wireless settings come later).
+    if (const auto *ap = dynamic_cast<const AccessPoint *>(&device))
+        setWirelessState(state, ap->ssid, ap->wirelessKey);
+    // Placeholders and hubs: name and position.
     return state;
 }
 

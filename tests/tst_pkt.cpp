@@ -107,6 +107,40 @@ static int pings(Topology &t, Device *from, const char *target)
     return received;
 }
 
+// ---- wireless settings as Packet Tracer saves them: ENGINE/WIRELESS_SERVER (access point) and
+// ENGINE/WIRELESS_CLIENT (a computer's card), settings in WIRELESS_COMMON ----
+static QString wirelessCommon(const QString &ssid, const QString &auth, const QString &key = {})
+{
+    // WPA2-PSK = AUTHEN_TYPE 4 / ENCRYPT_TYPE 4 (AES), key in WEP_PROCESS/KEY; open = 0 / 0, no WEP_PROCESS.
+    const QString encrypt = auth == "0" ? "0" : "4";
+    const QString keys = key.isEmpty() ? QString()
+                                       : QString("<WEP_PROCESS><KEY>%1</KEY><USERID></USERID><PASSWORD></PASSWORD>"
+                                                 "<ENCRYPTION>%2</ENCRYPTION></WEP_PROCESS>").arg(key, encrypt);
+    return QString("<WIRELESS_COMMON><NETWORK_MODE>7</NETWORK_MODE><SSID>%1</SSID><ENCRYPT_TYPE>%3</ENCRYPT_TYPE>"
+                   "<AUTHEN_TYPE>%2</AUTHEN_TYPE><RADIO_BAND>0</RADIO_BAND><STANDARD_CHANNEL>0</STANDARD_CHANNEL>%4"
+                   "<STANDARD_CHANNEL5G>112</STANDARD_CHANNEL5G></WIRELESS_COMMON>")
+        .arg(ssid, auth, encrypt, keys);
+}
+static QString accessPointXml(const QString &name, const QString &ref, const QString &ssid, const QString &auth, const QString &key = {})
+{
+    return deviceXml("AccessPoint", "AccessPoint-PT", name, ref, 0, 0,
+                     moduleTreeXml(slotXml("ePtRepeaterModule", "PT-REPEATER-NM-1CFE", portsXml("eCopperFastEthernet", 1))
+                                   + slotXml("eNonRemovableModule", "", "")
+                                   + portsXml("eAccessPointWirelessG", 1))
+                         + "<WIRELESS_SERVER>" + wirelessCommon(ssid, auth, key) + "<SSID_BROADCAST_ENABLED>1</SSID_BROADCAST_ENABLED>"
+                           "</WIRELESS_SERVER>");
+}
+static QString laptopXml(const QString &name, const QString &ref, const QString &ssid, const QString &auth, const QString &key = {})
+{
+    const QString profile = QString("<WIRELESS_PROFILE><NAME>Default</NAME><SSID>%1</SSID><AUTHEN_TYPE>%2</AUTHEN_TYPE>"
+                                    "<ENCRYPT_TYPE>%3</ENCRYPT_TYPE><WEP_KEY>%4</WEP_KEY></WIRELESS_PROFILE>")
+                                .arg(ssid, auth, auth == "0" ? "0" : "4", key);
+    return deviceXml("Laptop", "Laptop-PT", name, ref, 0, 0,
+                     moduleTreeXml(slotXml("ePtLaptopModule", "PT-LAPTOP-NM-1W", portsXml("eHostWirelessG", 1)))
+                         + "<WIRELESS_CLIENT>" + wirelessCommon(ssid, auth, key) + "<PROFILES>" + profile + "</PROFILES><CURRENT_PROFILE>"
+                         + profile + "</CURRENT_PROFILE></WIRELESS_CLIENT>");
+}
+
 // The network from the bug report: two LANs behind two 8200 routers.
 static QByteArray twoLanDocument()
 {
@@ -621,6 +655,47 @@ private slots:
         QVERIFY(odd);
         QCOMPARE(odd->ptModel, QString("PC-PT"));
         QVERIFY(odd->interfaces().empty()); // its radio has no name NetSim knows
+    }
+    void wirelessSettingsImport()
+    {
+        const QByteArray xml = documentXml({accessPointXml("AP", "a", "Lab", "4", "secret123"), laptopXml("Lap", "l", "Lab", "4", "secret123"),
+                                            accessPointXml("Open", "o", "Cafe", "0")},
+                                           {});
+        Topology t;
+        const PktImport result = importPacketTracerXml(xml, t);
+        QVERIFY2(result.result.ok, qPrintable(result.result.error));
+        QCOMPARE(result.warnings, QStringList());
+        auto *ap = dynamic_cast<AccessPoint *>(named(t, "AP"));
+        QVERIFY(ap);
+        QCOMPARE(ap->ssid, QString("Lab"));
+        QCOMPARE(ap->wirelessKey, QString("secret123"));
+        auto *open = dynamic_cast<AccessPoint *>(named(t, "Open"));
+        QCOMPARE(open->ssid, QString("Cafe"));
+        QCOMPARE(open->wirelessKey, QString());
+        auto *laptop = dynamic_cast<Pc *>(named(t, "Lap"));
+        QVERIFY(laptop);
+        QCOMPARE(laptop->nic().name, QString("Wireless0"));
+        QCOMPARE(laptop->nic().ssid, QString("Lab"));
+        QCOMPARE(laptop->nic().wirelessKey, QString("secret123"));
+        // Same network and key: the laptop associates by itself.
+        QVERIFY(laptop->nic().link);
+        const OwnedState owned = result.document->snapshot.value(ap->id());
+        QCOMPARE(owned.ssid, QString("Lab"));
+        QCOMPARE(owned.wirelessKey, QString("secret123"));
+    }
+    void unsupportedWirelessSecurityImportsOnlyTheName()
+    {
+        // WEP (1) and WPA2-Enterprise (5): NetSim cannot represent them.
+        const QByteArray xml = documentXml({accessPointXml("Wep", "w", "Old", "1", "1234567890"), accessPointXml("Corp", "c", "Corp", "5", "x")}, {});
+        Topology t;
+        const PktImport result = importPacketTracerXml(xml, t);
+        QVERIFY2(result.result.ok, qPrintable(result.result.error));
+        QCOMPARE(result.warnings.size(), 2);
+        QVERIFY2(result.warnings[0].startsWith("Wep: "), qPrintable(result.warnings[0]));
+        QVERIFY(result.warnings[0].contains("security"));
+        auto *wep = dynamic_cast<AccessPoint *>(named(t, "Wep"));
+        QCOMPARE(wep->ssid, QString("Old"));
+        QCOMPARE(wep->wirelessKey, QString());
     }
     void switchportLinesThatDoNotApplyAreKept()
     {

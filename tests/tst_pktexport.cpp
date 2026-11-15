@@ -190,6 +190,58 @@ static Extras moreAroundTheRouter()
     return e;
 }
 
+// ---- wireless: ENGINE/WIRELESS_SERVER (access point) and WIRELESS_CLIENT (a computer's card) ----
+static QString wirelessCommon(const QString &ssid, const QString &auth, const QString &key = {})
+{
+    const QString encrypt = auth == "0" ? "0" : "4";
+    const QString keys = key.isEmpty() ? QString()
+                                       : QString("<WEP_PROCESS><KEY>%1</KEY><USERID/><PASSWORD/><ENCRYPTION>%2</ENCRYPTION></WEP_PROCESS>")
+                                             .arg(key, encrypt);
+    return QString("<WIRELESS_COMMON><NETWORK_MODE>7</NETWORK_MODE><SSID>%1</SSID><ENCRYPT_TYPE>%3</ENCRYPT_TYPE>"
+                   "<AUTHEN_TYPE>%2</AUTHEN_TYPE><RADIO_BAND>0</RADIO_BAND><WIDE_CHANNEL>0</WIDE_CHANNEL>"
+                   "<STANDARD_CHANNEL>0</STANDARD_CHANNEL>%4<STANDARD_CHANNEL5G>112</STANDARD_CHANNEL5G></WIRELESS_COMMON>")
+        .arg(ssid, auth, encrypt, keys);
+}
+static Extras wirelessDevices(const QString &auth = "4", const QString &key = "secret123")
+{
+    Extras e;
+    const QString profile = QString("<WIRELESS_PROFILE><NAME>Default</NAME><SSID>Lab</SSID><AUTHEN_TYPE>%1</AUTHEN_TYPE>"
+                                    "<ENCRYPT_TYPE>%2</ENCRYPT_TYPE><WEP_KEY>%3</WEP_KEY></WIRELESS_PROFILE>")
+                                .arg(auth, auth == "0" ? "0" : "4", key);
+    const QString radio = slotXml("ePtRepeaterModule", "PT-REPEATER-NM-1CFE", portXml("eCopperFastEthernet"))
+                          + "<SLOT><TYPE>eNonRemovableModule</TYPE><MODULE><TYPE>eNonRemovableModule</TYPE><MODEL/><PORT><TYPE>"
+                            "eAccessPointWirelessG</TYPE><POWER>true</POWER></PORT></MODULE></SLOT>";
+    e.devices = deviceXml("AccessPoint", "AccessPoint-PT", "Radio", "ap", "{ap}", "700", "300",
+                          moduleTreeXml(radio) + "<WIRELESS_SERVER>" + wirelessCommon("Lab", auth, key)
+                              + "<SSID_BROADCAST_ENABLED>1</SSID_BROADCAST_ENABLED></WIRELESS_SERVER>")
+                + deviceXml("Laptop", "Laptop-PT", "Lap", "lp", "{lp}", "720", "300",
+                            moduleTreeXml(slotXml("ePtLaptopModule", "PT-LAPTOP-NM-1W", portXml("eHostWirelessG")))
+                                + "<WIRELESS_CLIENT>" + wirelessCommon("Lab", auth, key) + "<PROFILES>" + profile
+                                + "</PROFILES><CURRENT_PROFILE>" + profile + "</CURRENT_PROFILE></WIRELESS_CLIENT>");
+    e.nodes = nodeXml("Radio", "{ap}") + nodeXml("Lap", "{lp}");
+    return e;
+}
+static AccessPoint *accessPointOf(Topology &t)
+{
+    for (const auto &d : t.devices()) {
+        if (d->kind() == DeviceKind::AccessPoint)
+            return static_cast<AccessPoint *>(d.get());
+    }
+    return nullptr;
+}
+static Pc *laptopOf(Topology &t)
+{
+    for (const auto &d : t.devices()) {
+        if (d->name == "Lap")
+            return dynamic_cast<Pc *>(d.get());
+    }
+    return nullptr;
+}
+static ptxml::Element *wirelessCommonOf(const PktExport &saved, const QString &ref, QStringView section)
+{
+    return saved.document->device(ref)->child(u"ENGINE")->child(section)->child(u"WIRELESS_COMMON");
+}
+
 // The fixture imported, ready to be edited and exported.
 struct Opened {
     Topology t;
@@ -387,6 +439,100 @@ private slots:
         QCOMPARE(saved.warnings, QStringList());
         QCOMPARE(ptxml::diff(*o.original, *saved.document->root), QStringList());
         QCOMPARE(saved.document->snapshot.size(), o.import.document->snapshot.size());
+    }
+    void wirelessImportsIntoOwnedState()
+    {
+        Opened o(fixture(plainRouter(), wirelessDevices()));
+        QVERIFY2(o.import.result.ok, qPrintable(o.import.result.error));
+        QCOMPARE(o.import.warnings, QStringList());
+        AccessPoint *ap = accessPointOf(o.t);
+        Pc *lap = laptopOf(o.t);
+        QVERIFY(ap && lap);
+        QCOMPARE(ap->ssid, QString("Lab"));
+        QCOMPARE(ap->wirelessKey, QString("secret123"));
+        QCOMPARE(lap->nic().ssid, QString("Lab"));
+        QCOMPARE(lap->nic().wirelessKey, QString("secret123"));
+        const OwnedState owned = o.import.document->snapshot.value(ap->id());
+        QCOMPARE(owned.ssid, QString("Lab"));
+        QCOMPARE(owned.wirelessKey, QString("secret123"));
+        QCOMPARE(owned.wirelessAuth, QString("4"));
+        QCOMPARE(o.import.document->snapshot.value(lap->id()).ssid, QString("Lab"));
+        PktExport saved;
+        QCOMPARE(o.save(&saved), QStringList()); // no edit: identical
+        QCOMPARE(saved.warnings, QStringList());
+    }
+    void changingTheAccessPointSsidWritesOnlyTheSsid()
+    {
+        Opened o(fixture(plainRouter(), wirelessDevices()));
+        accessPointOf(o.t)->setWireless("Office", "secret123");
+        PktExport saved;
+        const QStringList diff = o.save(&saved);
+        QCOMPARE(diff.size(), 1);
+        QVERIFY2(diff[0].contains("WIRELESS_SERVER/WIRELESS_COMMON/SSID"), qPrintable(diff[0]));
+        QCOMPARE(saved.warnings, QStringList());
+        QCOMPARE(wirelessCommonOf(saved, "ap", u"WIRELESS_SERVER")->textOf(u"SSID"), QString("Office"));
+        // Saving what was saved changes nothing more.
+        PktExport again = exportPacketTracer(o.t, *saved.document);
+        QCOMPARE(ptxml::diff(*saved.document->root, *again.document->root), QStringList());
+    }
+    void changingTheKeyWritesTheKeyAndTheLaptopProfile()
+    {
+        Opened o(fixture(plainRouter(), wirelessDevices()));
+        laptopOf(o.t)->nic().ssid = "Office";
+        laptopOf(o.t)->nic().wirelessKey = "newpass456";
+        PktExport saved;
+        const QStringList diff = o.save(&saved);
+        QCOMPARE(saved.warnings, QStringList());
+        const ptxml::Element *common = wirelessCommonOf(saved, "lp", u"WIRELESS_CLIENT");
+        QCOMPARE(common->textOf(u"SSID"), QString("Office"));
+        QCOMPARE(common->child(u"WEP_PROCESS")->textOf(u"KEY"), QString("newpass456"));
+        const ptxml::Element *profile = deviceElement(saved, "lp")->child(u"ENGINE")->child(u"WIRELESS_CLIENT")
+                                            ->child(u"CURRENT_PROFILE")->child(u"WIRELESS_PROFILE");
+        QCOMPARE(profile->textOf(u"SSID"), QString("Office"));
+        QCOMPARE(profile->textOf(u"WEP_KEY"), QString("newpass456"));
+        QCOMPARE(profile->textOf(u"AUTHEN_TYPE"), QString("4"));
+        QCOMPARE(diff.size(), 4); // SSID, KEY (common); SSID, WEP_KEY (current profile)
+    }
+    void openingAndSecuringANetwork()
+    {
+        Opened o(fixture(plainRouter(), wirelessDevices("0", "")));
+        QCOMPARE(accessPointOf(o.t)->wirelessKey, QString());
+        accessPointOf(o.t)->setWireless("Lab", "secret123");
+        PktExport saved;
+        o.save(&saved);
+        QCOMPARE(saved.warnings, QStringList());
+        const ptxml::Element *common = wirelessCommonOf(saved, "ap", u"WIRELESS_SERVER");
+        QCOMPARE(common->textOf(u"AUTHEN_TYPE"), QString("4"));
+        QCOMPARE(common->textOf(u"ENCRYPT_TYPE"), QString("4"));
+        QCOMPARE(common->child(u"WEP_PROCESS")->textOf(u"KEY"), QString("secret123"));
+        QCOMPARE(common->child(u"WEP_PROCESS")->textOf(u"ENCRYPTION"), QString("4"));
+        // The key goes between the channel and the 5 GHz channel, where Packet Tracer keeps it.
+        QCOMPARE(common->children[common->indexOf(common->child(u"WEP_PROCESS")) + 1]->name, QString("STANDARD_CHANNEL5G"));
+        // And back to open.
+        accessPointOf(o.t)->setWireless("Lab", "");
+        PktExport reopened = exportPacketTracer(o.t, *saved.document);
+        const ptxml::Element *open = wirelessCommonOf(reopened, "ap", u"WIRELESS_SERVER");
+        QCOMPARE(open->textOf(u"AUTHEN_TYPE"), QString("0"));
+        QCOMPARE(open->textOf(u"ENCRYPT_TYPE"), QString("0"));
+        QCOMPARE(open->child(u"WEP_PROCESS")->textOf(u"KEY"), QString());
+    }
+    void unsupportedSecurityIsNeverWritten()
+    {
+        Opened o(fixture(plainRouter(), wirelessDevices("1", "1234567890"))); // WEP
+        QVERIFY(!o.import.warnings.isEmpty());
+        AccessPoint *ap = accessPointOf(o.t);
+        QCOMPARE(ap->ssid, QString("Lab"));
+        QCOMPARE(ap->wirelessKey, QString());
+        PktExport saved;
+        QCOMPARE(o.save(&saved), QStringList()); // no edit: identical
+        ap->setWireless("Office", "newpass456");
+        const QStringList diff = o.save(&saved);
+        QCOMPARE(diff.size(), 1); // only the SSID
+        QVERIFY(diff[0].contains("/SSID"));
+        const ptxml::Element *common = wirelessCommonOf(saved, "ap", u"WIRELESS_SERVER");
+        QCOMPARE(common->textOf(u"AUTHEN_TYPE"), QString("1"));
+        QCOMPARE(common->child(u"WEP_PROCESS")->textOf(u"KEY"), QString("1234567890"));
+        QVERIFY(!saved.warnings.isEmpty());
     }
     void writesRenamesAndMoves()
     {

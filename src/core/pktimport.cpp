@@ -5,6 +5,7 @@
 #include "core/pktfile.h"
 #include "core/pktports.h"
 #include "core/placeholder.h"
+#include "core/switch.h"
 #include "core/ptxml.h"
 
 #include <QHash>
@@ -209,6 +210,7 @@ struct Importer {
                 importHost(*static_cast<Pc *>(dev), *engine, ports);
             else if (engine->child(u"RUNNINGCONFIG"))
                 importConfig(*dev, *engine->child(u"RUNNINGCONFIG"), engine->child(u"VLANS"));
+            importWireless(*dev, *engine);
         }
         dev->x = x;
         dev->y = y;
@@ -315,6 +317,49 @@ struct Importer {
             const auto address = Ipv4Address::parse(gateway);
             if (!address || !pc.setGateway(*address))
                 warn(QString("%1: gateway %2 could not be applied").arg(pc.name, gateway));
+        }
+    }
+
+    // Wireless settings, as Packet Tracer 9 saves them (decoded samples): an access point's are
+    // ENGINE/WIRELESS_SERVER, a computer's card's ENGINE/WIRELESS_CLIENT, both holding a
+    // WIRELESS_COMMON with SSID, AUTHEN_TYPE, ENCRYPT_TYPE and, for a key, WEP_PROCESS/KEY.
+    // (The radio PORT of an access point holds none of them.) AUTHEN_TYPE 0 is an open network;
+    // AUTHEN_TYPE 4 with ENCRYPT_TYPE 4 (AES) is WPA2-PSK; others are WEP (1), WPA-PSK (2),
+    // WPA (3, 5 enterprise) and TKIP variants, which NetSim cannot represent: the SSID is
+    // imported, the security stays the file's (the writer leaves it alone).
+    void importWireless(Device &dev, const Element &engine)
+    {
+        QString *ssid = nullptr, *key = nullptr;
+        QStringView section;
+        if (dev.kind() == DeviceKind::AccessPoint) {
+            auto &ap = static_cast<AccessPoint &>(dev);
+            ssid = &ap.ssid;
+            key = &ap.wirelessKey;
+            section = u"WIRELESS_SERVER";
+        } else if (dev.kind() == DeviceKind::Pc && !dev.interfaces().empty() && dev.interfaces().front()->media == PortMedia::Wireless) {
+            ssid = &dev.interfaces().front()->ssid;
+            key = &dev.interfaces().front()->wirelessKey;
+            section = u"WIRELESS_CLIENT";
+        } else {
+            return;
+        }
+        const Element *wireless = engine.child(section);
+        const Element *common = wireless ? wireless->child(u"WIRELESS_COMMON") : nullptr;
+        if (!common)
+            return;
+        *ssid = common->textOf(u"SSID");
+        const QString auth = common->textOf(u"AUTHEN_TYPE"), encrypt = common->textOf(u"ENCRYPT_TYPE");
+        const Element *keyNode = common->find(u"KEY");
+        const QString passphrase = keyNode ? keyNode->text : QString();
+        if (auth == "0" || auth.isEmpty()) {
+            key->clear();
+        } else if (auth == "4" && encrypt == "4" && !passphrase.isEmpty()) {
+            *key = passphrase;
+        } else {
+            key->clear();
+            warn(QString("%1: its wireless security (authentication type %2) is not supported by NetSim; only the network name is "
+                         "imported and the security is not saved")
+                     .arg(dev.name, auth));
         }
     }
 

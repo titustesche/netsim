@@ -78,6 +78,72 @@ struct DeviceWriter {
         writePorts(*engine);
         writeVlans(*engine);
         writeConfig(*engine);
+        writeWireless(*engine);
+    }
+
+    // The network name and the key (see Importer::importWireless for where they live). A file
+    // whose security NetSim cannot represent keeps its security fields: only the name is
+    // written. A computer also keeps its CURRENT_PROFILE in step with WIRELESS_COMMON.
+    void writeWireless(Element &engine)
+    {
+        if (after.ssid == before.ssid && after.wirelessKey == before.wirelessKey)
+            return;
+        const bool accessPoint = dev.kind() == DeviceKind::AccessPoint;
+        Element *wireless = engine.child(accessPoint ? u"WIRELESS_SERVER" : u"WIRELESS_CLIENT");
+        Element *common = wireless ? wireless->child(u"WIRELESS_COMMON") : nullptr;
+        Element *profile = nullptr;
+        if (Element *current = wireless && !accessPoint ? wireless->child(u"CURRENT_PROFILE") : nullptr)
+            profile = current->child(u"WIRELESS_PROFILE");
+        if (!common) {
+            warn(QString("%1: the file has no wireless settings; wireless changes are not saved").arg(dev.name));
+            stored.ssid = before.ssid;
+            stored.wirelessKey = before.wirelessKey;
+            stored.wirelessAuth = before.wirelessAuth;
+            return;
+        }
+        if (after.ssid != before.ssid) {
+            const bool written = set(common, u"SSID", after.ssid, "the network name");
+            if (written && profile)
+                set(profile, u"SSID", after.ssid, "the network name");
+            if (!written)
+                stored.ssid = before.ssid;
+        }
+        if (after.wirelessKey == before.wirelessKey)
+            return;
+        const QString auth = common->textOf(u"AUTHEN_TYPE"), encrypt = common->textOf(u"ENCRYPT_TYPE");
+        if (!(auth == "0" || (auth == "4" && encrypt == "4"))) {
+            warn(QString("%1: its wireless security is one NetSim cannot represent; the key change is not saved").arg(dev.name));
+            stored.wirelessKey = before.wirelessKey;
+            stored.wirelessAuth = before.wirelessAuth;
+            return;
+        }
+        const bool secured = !after.wirelessKey.isEmpty();
+        const QString authValue = secured ? "4" : "0";
+        Element *keys = common->child(u"WEP_PROCESS");
+        if (!keys && secured) {
+            auto made = std::make_unique<Element>();
+            made->name = "WEP_PROCESS";
+            made->append("KEY");
+            made->append("USERID");
+            made->append("PASSWORD");
+            made->append("ENCRYPTION");
+            const int channel = common->indexOf(common->child(u"STANDARD_CHANNEL"));
+            keys = &common->insert(channel >= 0 ? channel + 1 : int(common->children.size()), std::move(made));
+        }
+        const bool written = set(common, u"AUTHEN_TYPE", authValue, "the key") && set(common, u"ENCRYPT_TYPE", authValue, "the key");
+        if (keys) {
+            keys->setChildText("KEY", after.wirelessKey);
+            keys->setChildText("ENCRYPTION", authValue);
+        }
+        if (profile) {
+            set(profile, u"AUTHEN_TYPE", authValue, "the key");
+            set(profile, u"ENCRYPT_TYPE", authValue, "the key");
+            set(profile, u"WEP_KEY", after.wirelessKey, "the key");
+        }
+        if (!written) {
+            stored.wirelessKey = before.wirelessKey;
+            stored.wirelessAuth = before.wirelessAuth;
+        }
     }
 
     // Only the owned lines that changed; STARTUPCONFIG is the user's to save in Packet Tracer.
