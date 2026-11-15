@@ -671,7 +671,8 @@ private slots:
         QCOMPARE(l.topo.annotations().size(), 0);
         QVERIFY(l.topo.imported());
         QVERIFY(!l.topo.dirty());
-        QCOMPARE(l.topo.fileName(), QString("lab (imported)"));
+        QCOMPARE(l.topo.fileName(), QString("lab.pkt"));
+        QCOMPARE(l.topo.fileFormat(), QString("pkt"));
         QCOMPARE(l.topo.importWarnings().size(), 1);
         QCOMPARE(l.topo.importWarnings()[0], QString("Net is a Cloud-PT, which NetSim keeps but does not simulate yet"));
         DeviceObject *alice = qobject_cast<DeviceObject *>(l.topo.devices()[0]);
@@ -683,10 +684,11 @@ private slots:
             l.simulation.tick(16);
         QVERIFY(t->text().contains("Received = 4"));
 
-        // Saving writes our own format and clears the imported state.
+        // Saving as .netsim.json writes our own format and clears the imported state.
         const QUrl saved = QUrl::fromLocalFile(dir.filePath("lab.netsim.json"));
         QCOMPARE(l.topo.save(saved), QString());
         QVERIFY(!l.topo.imported());
+        QCOMPARE(l.topo.fileFormat(), QString("netsim"));
         QCOMPARE(l.topo.load(saved), QString());
         QCOMPARE(l.topo.devices().size(), 3);
         QVERIFY(l.topo.importWarnings().isEmpty());
@@ -699,6 +701,116 @@ private slots:
         QVERIFY(!l.topo.load(QUrl::fromLocalFile(bad.fileName())).isEmpty());
         QCOMPARE(l.topo.devices().size(), 3);
         QCOMPARE(l.topo.fileName(), QString("lab.netsim.json"));
+    }
+    // ---- saving Packet Tracer files ----
+    static QByteArray pktXml(const QString &version = "9.0.1.0858")
+    {
+        return ("<PACKETTRACER5><VERSION>" + version + "</VERSION><NETWORK><DEVICES>"
+            "<DEVICE><ENGINE><TYPE model=\"PC-PT\">Pc</TYPE><NAME>Alice</NAME><SAVE_REF_ID>a</SAVE_REF_ID>"
+            "<MODULE><PORT><IP>10.0.0.1</IP><SUBNET>255.255.255.0</SUBNET><PORT_DHCP_ENABLE>false</PORT_DHCP_ENABLE></PORT></MODULE>"
+            "</ENGINE><WORKSPACE><LOGICAL><X>100</X><Y>120</Y></LOGICAL></WORKSPACE></DEVICE>"
+            "<DEVICE><ENGINE><TYPE model=\"PC-PT\">Pc</TYPE><NAME>Bob</NAME><SAVE_REF_ID>b</SAVE_REF_ID>"
+            "<MODULE><PORT><IP>10.0.0.2</IP><SUBNET>255.255.255.0</SUBNET><PORT_DHCP_ENABLE>false</PORT_DHCP_ENABLE></PORT></MODULE>"
+            "</ENGINE><WORKSPACE><LOGICAL><X>300</X><Y>120</Y></LOGICAL></WORKSPACE></DEVICE>"
+            "</DEVICES><LINKS><LINK><TYPE>eCopper</TYPE><CABLE><FROM>a</FROM><PORT>FastEthernet0</PORT><TO>b</TO>"
+            "<PORT>FastEthernet0</PORT><TYPE>eCrossOver</TYPE></CABLE></LINK></LINKS></NETWORK></PACKETTRACER5>").toUtf8();
+    }
+    static QString writePkt(const QTemporaryDir &dir, const QString &name, const QByteArray &xml)
+    {
+        QFile f(dir.filePath(name));
+        if (!f.open(QIODevice::WriteOnly))
+            return {};
+        f.write(sim::encodePktFile(xml));
+        return f.fileName();
+    }
+    static QByteArray bytesOf(const QString &path)
+    {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    }
+    static QByteArray xmlOf(const QString &path)
+    {
+        QByteArray xml;
+        sim::decodePktFile(bytesOf(path), &xml);
+        return xml;
+    }
+    void savesPacketTracerFilesBack()
+    {
+        QTemporaryDir dir;
+        const QString path = writePkt(dir, "lab.pkt", pktXml());
+        const QUrl url = QUrl::fromLocalFile(path);
+        Lab l;
+        QCOMPARE(l.topo.load(url), QString());
+        QCOMPARE(l.topo.fileFormat(), QString("pkt"));
+        QCOMPARE(qobject_cast<DeviceObject *>(l.topo.devices()[0])->setName("Carol"), QString());
+        QVERIFY(l.topo.dirty());
+        QCOMPARE(l.topo.save(url), QString());
+        QVERIFY(!l.topo.dirty());
+        QCOMPARE(l.topo.fileName(), QString("lab.pkt"));
+        const QByteArray first = xmlOf(path);
+        QVERIFY(first.contains("Carol"));
+
+        Lab m;
+        QCOMPARE(m.topo.load(url), QString());
+        QCOMPARE(qobject_cast<DeviceObject *>(m.topo.devices()[0])->name(), QString("Carol"));
+        QVERIFY(!m.topo.dirty());
+
+        // A second save without edits changes nothing.
+        QCOMPARE(l.topo.save(url), QString());
+        QCOMPARE(xmlOf(path), first);
+    }
+    void saveAsJsonDropsThePacketTracerDocument()
+    {
+        QTemporaryDir dir;
+        const QString path = writePkt(dir, "lab.pkt", pktXml());
+        Lab l;
+        QCOMPARE(l.topo.load(QUrl::fromLocalFile(path)), QString());
+        QCOMPARE(l.topo.save(QUrl::fromLocalFile(dir.filePath("lab.netsim.json"))), QString());
+        QCOMPARE(l.topo.fileFormat(), QString("netsim"));
+        QCOMPARE(l.topo.saveWarnings(),
+                 QStringList{"Packet Tracer content not kept in .netsim.json: physical workspace, scenarios, clusters, options"});
+        QCOMPARE(l.topo.fileName(), QString("lab.netsim.json"));
+        // Without a source document, .pkt is refused.
+        const QString error = l.topo.save(QUrl::fromLocalFile(dir.filePath("again.pkt")));
+        QVERIFY2(error.contains("later version"), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(dir.filePath("again.pkt")));
+    }
+    void failedPacketTracerSavesLeaveTheFileAlone()
+    {
+        QTemporaryDir dir;
+        const QString path = writePkt(dir, "lab.pkt", pktXml());
+        const QByteArray original = bytesOf(path);
+        Lab l;
+        QCOMPARE(l.topo.load(QUrl::fromLocalFile(path)), QString());
+        // A device added in NetSim cannot be written yet.
+        l.topo.addDevice("pc", 0, 0);
+        const QString error = l.topo.save(QUrl::fromLocalFile(path));
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(bytesOf(path), original);
+        QVERIFY(l.topo.dirty());
+        // A directory that cannot be written to.
+        QTemporaryDir ro;
+        QFile::setPermissions(ro.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+        Lab m;
+        QCOMPARE(m.topo.load(QUrl::fromLocalFile(path)), QString());
+        const QString denied = m.topo.save(QUrl::fromLocalFile(ro.filePath("x.pkt")));
+        QFile::setPermissions(ro.path(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        QVERIFY(!denied.isEmpty());
+        QVERIFY(!QFileInfo::exists(ro.filePath("x.pkt")));
+        QCOMPARE(bytesOf(path), original);
+    }
+    void olderPacketTracerFilesAreNotSavedBack()
+    {
+        QTemporaryDir dir;
+        const QString path = writePkt(dir, "old.pkt", pktXml("7.3.1.0000"));
+        const QByteArray original = bytesOf(path);
+        Lab l;
+        QCOMPARE(l.topo.load(QUrl::fromLocalFile(path)), QString());
+        QCOMPARE(l.topo.fileFormat(), QString("netsim"));
+        QVERIFY(l.topo.importWarnings().join("\n").contains(
+            "can be opened but not saved back; use Save As .netsim.json"));
+        QVERIFY(!l.topo.save(QUrl::fromLocalFile(path)).isEmpty());
+        QCOMPARE(bytesOf(path), original);
     }
     void terminalHistoryAndHelp()
     {

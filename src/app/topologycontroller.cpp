@@ -2,6 +2,8 @@
 
 #include "app/annotationobject.h"
 #include "app/deviceobject.h"
+#include "core/pktexport.h"
+#include "core/pktfile.h"
 #include "core/pktimport.h"
 #include "core/serializer.h"
 
@@ -9,6 +11,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QSaveFile>
 #include <QSet>
 
 using namespace sim;
@@ -361,14 +364,42 @@ void TopologyController::newFile()
     refresh();
     m_imported = false;
     m_importWarnings.clear();
+    m_saveWarnings.clear();
+    m_source.reset();
     setFile({}, false);
+}
+
+static QString commit(QSaveFile &file, const QByteArray &data, const QString &path)
+{
+    if (file.write(data) != data.size() || !file.commit())
+        return QString("Cannot write %1: %2").arg(path, file.errorString());
+    return {};
 }
 
 QString TopologyController::save(const QUrl &url)
 {
     const QString path = url.isLocalFile() ? url.toLocalFile() : url.toString();
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    const bool pkt = QFileInfo(path).suffix().toLower() == "pkt";
+    QSaveFile file(path);
+    if (pkt) {
+        if (!m_source)
+            return "Exporting networks built in NetSim comes in a later version";
+        PktExport out = exportPacketTracer(m_topology, *m_source, int(m_annotations.size()));
+        if (!out.result)
+            return out.result.error;
+        if (!file.open(QIODevice::WriteOnly))
+            return QString("Cannot write %1: %2").arg(path, file.errorString());
+        const QString error = commit(file, encodePktFile(out.xml), path);
+        if (!error.isEmpty())
+            return error;
+        m_source = std::move(out.document); // the next save compares against what is on disk
+        m_saveWarnings = out.warnings;
+        m_imported = false;
+        m_importWarnings.clear();
+        setFile(QFileInfo(path).fileName(), false);
+        return {};
+    }
+    if (!file.open(QIODevice::WriteOnly))
         return QString("Cannot write %1: %2").arg(path, file.errorString());
     QJsonObject root = toJson(m_topology);
     QJsonArray notes;
@@ -376,9 +407,13 @@ QString TopologyController::save(const QUrl &url)
         notes.append(static_cast<AnnotationObject *>(object)->toJson());
     if (!notes.isEmpty())
         root["annotations"] = notes;
-    const QByteArray data = QJsonDocument(root).toJson();
-    if (file.write(data) != data.size())
-        return QString("Cannot write %1: %2").arg(path, file.errorString());
+    const QString error = commit(file, QJsonDocument(root).toJson(), path);
+    if (!error.isEmpty())
+        return error;
+    m_saveWarnings.clear();
+    if (m_source)
+        m_saveWarnings << "Packet Tracer content not kept in .netsim.json: physical workspace, scenarios, clusters, options";
+    m_source.reset();
     m_imported = false;
     m_importWarnings.clear();
     setFile(QFileInfo(path).fileName(), false);
@@ -423,6 +458,8 @@ QString TopologyController::load(const QUrl &url)
     emit annotationsChanged();
     refresh();
     m_imported = false;
+    m_source.reset();
+    m_saveWarnings.clear();
     m_importWarnings = migrationWarnings;
     setFile(QFileInfo(path).fileName(), false);
     return result.error;
@@ -441,12 +478,20 @@ QString TopologyController::importPacketTracer(const QByteArray &data, const QSt
     dropAllObjects();
     clearAnnotations();
     m_loading = true;
-    const PktImport result = importPacketTracerFile(data, m_topology);
+    PktImport result = importPacketTracerFile(data, m_topology);
     m_loading = false;
     refresh();
     m_imported = true;
     m_importWarnings = result.warnings;
-    // The original stays untouched: the import is an unsaved network of its own.
-    setFile(QFileInfo(path).completeBaseName() + " (imported)", false);
+    m_saveWarnings.clear();
+    m_source.reset();
+    if (result.document && result.document->majorVersion >= 9) {
+        m_source = std::move(result.document);
+        setFile(QFileInfo(path).fileName(), false);
+    } else {
+        m_importWarnings.prepend(QString("Packet Tracer %1 files can be opened but not saved back; use Save As .netsim.json")
+                                     .arg(result.packetTracerVersion));
+        setFile(QFileInfo(path).completeBaseName() + " (imported)", false);
+    }
     return result.result.error;
 }

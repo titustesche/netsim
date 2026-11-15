@@ -1,8 +1,10 @@
 #pragma once
 
+#include "core/pktdocument.h"
 #include "core/topology.h"
 
 #include <QHash>
+#include <memory>
 #include <QObject>
 #include <QUrl>
 #include <QVariantList>
@@ -27,8 +29,12 @@ class TopologyController : public QObject {
     // Set by load(): what an imported Packet Tracer file, or an older network file, contained
     // that we cannot represent.
     Q_PROPERTY(QStringList importWarnings READ importWarnings NOTIFY fileChanged)
-    // True when the open network came from a Packet Tracer file (saving needs a new name).
+    // True when the open network came from a Packet Tracer file.
     Q_PROPERTY(bool imported READ imported NOTIFY fileChanged)
+    // "pkt" while editing a Packet Tracer 9 file (Save writes it back), else "netsim".
+    Q_PROPERTY(QString fileFormat READ fileFormat NOTIFY fileChanged)
+    // What the last save could not keep or write, shown like importWarnings.
+    Q_PROPERTY(QStringList saveWarnings READ saveWarnings NOTIFY fileChanged)
 
 public:
     explicit TopologyController(QObject *parent = nullptr);
@@ -46,6 +52,8 @@ public:
     bool dirty() const { return m_dirty; }
     QStringList importWarnings() const { return m_importWarnings; }
     bool imported() const { return m_imported; }
+    QString fileFormat() const { return m_source ? QStringLiteral("pkt") : QStringLiteral("netsim"); }
+    QStringList saveWarnings() const { return m_saveWarnings; }
 
     // `model` is a catalog id ("2911", "Laptop-PT", ...); "pc", "switch" and "router"
     // pick the usual model of that family. Returns the new device id, or -1.
@@ -69,6 +77,7 @@ public:
     Q_INVOKABLE QObject *annotation(int id) const;
 
     Q_INVOKABLE void newFile();
+    // Writes Packet Tracer format for a .pkt name (only for a network opened from one), else JSON.
     Q_INVOKABLE QString save(const QUrl &url);
     // Opens a network file, or imports a Packet Tracer file (.pkt / .pka).
     Q_INVOKABLE QString load(const QUrl &url);
@@ -98,6 +107,8 @@ private:
     bool m_dirty = false;
     bool m_imported = false;
     QStringList m_importWarnings;
+    QStringList m_saveWarnings;
+    std::unique_ptr<sim::PktDocument> m_source; // the Packet Tracer file being edited
     QString importPacketTracer(const QByteArray &data, const QString &path);
     bool m_loading = false;
 };

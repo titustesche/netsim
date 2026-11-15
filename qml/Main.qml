@@ -307,11 +307,13 @@ ApplicationWindow {
             saveDialog.open()
     }
     function saveFileAs() { saveDialog.then = null; saveDialog.open() }
+    function pickSaveFormat() { saveDialog.selectedNameFilter.index = topology.fileFormat === "pkt" ? 1 : 0 }
     property url currentFile: ""
     function doSave(url) {
         let target = url
-        if (!target.toString().toLowerCase().endsWith(".json"))
-            target = Qt.url(target.toString() + ".netsim.json")
+        const lower = target.toString().toLowerCase()
+        if (!lower.endsWith(".json") && !lower.endsWith(".pkt"))
+            target = Qt.url(target.toString() + (saveDialog.selectedNameFilter.index === 1 ? ".pkt" : ".netsim.json"))
         const error = topology.save(target)
         if (error !== "") {
             errorDialog.text = error
@@ -319,6 +321,8 @@ ApplicationWindow {
             return
         }
         currentFile = target
+        if (topology.saveWarnings.length > 0)
+            saveWarningsDialog.open()
         if (saveDialog.then) {
             const then = saveDialog.then
             saveDialog.then = null
@@ -333,8 +337,8 @@ ApplicationWindow {
             errorDialog.open()
             return
         }
-        // An imported Packet Tracer file is never overwritten: Save asks for a new name.
-        currentFile = topology.imported ? "" : url
+        // A Packet Tracer 9 file is saved back; an older one needs a new name.
+        currentFile = (topology.imported && topology.fileFormat !== "pkt") ? "" : url
         Qt.callLater(canvas.fitToContent)
         if (topology.imported || topology.importWarnings.length > 0)
             importDialog.open()
@@ -363,7 +367,8 @@ ApplicationWindow {
         property var then: null
         title: "Save network"
         fileMode: FileDialog.SaveFile
-        nameFilters: ["Network files (*.netsim.json)"]
+        nameFilters: ["NetSim network (*.netsim.json)", "Packet Tracer (*.pkt)"]
+        onVisibleChanged: if (visible) app.pickSaveFormat()
         onAccepted: app.doSave(selectedFile)
     }
     // Result of importing a Packet Tracer file
@@ -383,8 +388,9 @@ ApplicationWindow {
                 color: Theme.text
                 font.pixelSize: Theme.fontSize
                 text: topology.imported
-                      ? topology.devices.length + " devices and " + topology.links.length + " cables were imported. "
-                        + "The original file is not changed; Save stores this network as a new file."
+                      ? topology.devices.length + " devices and " + topology.links.length + " cables were opened. "
+                        + (topology.fileFormat === "pkt" ? "Save writes your changes back to the Packet Tracer file."
+                                                         : "Save stores this network as a new file.")
                       : "This file was saved by an older version of NetSim, whose models are now Packet Tracer's. "
                         + "Save writes it in the new format."
             }
@@ -421,6 +427,13 @@ ApplicationWindow {
                 }
             }
         }
+    }
+    MessageDialog {
+        id: saveWarningsDialog
+        title: "Saved"
+        text: "Not everything was kept in the saved file."
+        informativeText: topology.saveWarnings.join("\n")
+        buttons: MessageDialog.Ok
     }
     MessageDialog {
         id: aboutDialog
