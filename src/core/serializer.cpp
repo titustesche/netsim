@@ -645,7 +645,8 @@ static Result build(const QJsonObject &json, Topology &t)
             const QJsonObject i = ifaceValue.toObject();
             Interface *iface = dev->interface(i["name"].toString());
             // Ports NetSim does not simulate, and virtual interfaces, are created from their description.
-            if (!iface && i["media"].toString() == portMediaName(PortMedia::Other) && !i["name"].toString().isEmpty())
+            if (!iface && i["media"].toString() == portMediaName(PortMedia::Other) && !i.contains("parent")
+                && !i.contains("svi") && !i["name"].toString().isEmpty())
                 iface = &dev->addOtherPort(i["name"].toString(), i["ptType"].toString());
             if (!iface && i.contains("svi") && mls)
                 mls->createVlanInterface(i["svi"].toInt(-1), &iface);

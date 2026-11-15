@@ -113,7 +113,8 @@ static std::unique_ptr<Device> makeDevice(Topology &topology, const DeviceModel 
 
 Device *Topology::addDevice(DeviceKind kind, double x, double y)
 {
-    return addDevice(*defaultModel(kind), x, y);
+    const DeviceModel *model = defaultModel(kind);
+    return model ? addDevice(*model, x, y) : nullptr; // a placeholder needs addPlaceholder()
 }
 
 Device *Topology::addDevice(const DeviceModel &model, double x, double y)

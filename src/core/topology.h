@@ -27,7 +27,7 @@ public:
 
     // Hostname is the model's prefix ("PC", "Router", ...) plus the lowest unused number.
     Device *addDevice(const DeviceModel &model, double x = 0, double y = 0);
-    // Convenience: the default model of a kind.
+    // Convenience: the default model of a kind; nullptr for Placeholder (use addPlaceholder).
     Device *addDevice(DeviceKind kind, double x = 0, double y = 0);
     // Used when loading a file. Returns nullptr if the id is taken.
     Device *addDeviceWithId(const DeviceModel &model, int id);

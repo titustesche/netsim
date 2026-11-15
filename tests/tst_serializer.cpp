@@ -554,6 +554,23 @@ private slots:
         QCOMPARE(ethernet->ptCableType, QString("eStraightThrough"));
         QCOMPARE(loaded.links().size(), size_t(2));
     }
+    void otherPortEntryWithParentIsNoPhysicalPort()
+    {
+        PlaceholderLab l;
+        QJsonObject saved = toJson(l.t);
+        QJsonArray devices = saved["devices"].toArray();
+        QJsonObject router = devices[0].toObject();
+        QJsonArray interfaces = router["interfaces"].toArray();
+        interfaces.append(QJsonObject{{"name", "Console.1"}, {"adminUp", true}, {"media", "other"},
+                                      {"ptType", "eConsole"}, {"parent", "Console"}, {"dot1q", 10}});
+        router["interfaces"] = interfaces;
+        devices[0] = router;
+        saved["devices"] = devices;
+        Topology loaded;
+        QVERIFY(!fromJson(saved, loaded).ok); // a subinterface of a port NetSim does not simulate cannot exist
+        QVERIFY(loaded.devices().empty());
+        QVERIFY(!l.t.addDevice(DeviceKind::Placeholder)); // placeholders come from addPlaceholder only
+    }
 };
 
 QTEST_APPLESS_MAIN(TestSerializer)

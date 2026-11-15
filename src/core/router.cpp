@@ -220,6 +220,8 @@ void Router::handleDhcp(Interface *in, const Ipv4Packet &packet)
 
 Result Router::addSubinterface(Interface &parent, int number, Interface **created)
 {
+    if (parent.media == PortMedia::Other)
+        return Result::fail(QString("%1 is not simulated yet").arg(parent.name));
     if (parent.isVirtual() || parent.switchport)
         return Result::fail("Subinterfaces belong to a routed physical port");
     if (number < 1 || number > 4094)

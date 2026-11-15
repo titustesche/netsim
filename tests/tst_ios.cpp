@@ -461,6 +461,21 @@ private slots:
         QVERIFY(!text.contains("Console"));
         s.execute("show ip interface brief");
         QVERIFY(!c.take().contains("Console"));
+        // Nothing can be configured on such a port, not even a subinterface (a port of a module
+        // NetSim does not simulate has an IOS name).
+        r->addOtherPort("FastEthernet0/1/0", "eCopperFastEthernet");
+        const size_t ports = r->interfaces().size();
+        s.execute("conf t");
+        c.take();
+        for (const char *cmd : {"interface fa0/1/0", "interface fa0/1/0.10"}) {
+            s.execute(cmd);
+            const QString refused = c.take();
+            QVERIFY2(refused.startsWith("% FastEthernet0/1/0 is not simulated yet\n"), qPrintable(refused));
+            QCOMPARE(s.prompt(), QString("Router1(config)#"));
+        }
+        QCOMPARE(r->interfaces().size(), ports);
+        QVERIFY(!r->interface("FastEthernet0/1/0.10"));
+        QVERIFY(!r->addSubinterface(*r->interface("Console"), 1).ok);
     }
 };
 
