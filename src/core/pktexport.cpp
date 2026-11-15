@@ -41,16 +41,21 @@ struct DeviceWriter {
     const OwnedState &before;
     const OwnedState &after;
     QStringList &warnings;
+    QHash<QString, QString> &renamed; // old ENGINE/NAME -> new, for EXT_PORT_MGR
+    // What the file holds afterwards: `after`, except items that could not be written keep their
+    // old value, so the next save tries (and reports) them again.
+    OwnedState stored = after;
 
     // An element NetSim owns is written where the file has it; a file without it gets nothing
-    // made up, and the user is told.
-    void set(Element *parent, QStringView child, const QString &value, const QString &what)
+    // made up, and the user is told. Returns whether it was written.
+    bool set(Element *parent, QStringView child, const QString &value, const QString &what)
     {
         Element *leaf = parent ? parent->child(child) : nullptr;
         if (leaf)
             leaf->text = value;
         else
             warn(QString("%1: the file has no place for %2; that change is not saved").arg(dev.name, what));
+        return leaf != nullptr;
     }
     void warn(const QString &message)
     {
@@ -64,8 +69,9 @@ struct DeviceWriter {
         if (!engine)
             return;
         writeName(*engine);
-        if (after.hostname != before.hostname && !after.hostname.isEmpty())
-            set(engine, u"SYS_NAME", after.hostname, "the hostname");
+        if (after.hostname != before.hostname && !after.hostname.isEmpty()
+            && !set(engine, u"SYS_NAME", after.hostname, "the hostname"))
+            stored.hostname = before.hostname;
         writePosition();
         writePorts(*engine);
         writeVlans(*engine);
@@ -76,7 +82,10 @@ struct DeviceWriter {
         if (after.name == before.name)
             return;
         const QString old = engine.textOf(u"NAME");
-        set(&engine, u"NAME", after.name, "the name");
+        if (!set(&engine, u"NAME", after.name, "the name")) {
+            stored.name = before.name;
+            return;
+        }
         // The device's place in the physical workspace carries its name too.
         const Element *workspace = device.child(u"WORKSPACE");
         const QString path = workspace ? workspace->textOf(u"PHYSICAL") : QString();
@@ -85,12 +94,9 @@ struct DeviceWriter {
             if (Element *node = nodeWithUuid(*physical, path.section(',', -1).trimmed()))
                 set(node, u"NAME", after.name, "the name");
         }
-        if (Element *ports = root.child(u"EXT_PORT_MGR"); ports && !old.isEmpty()) {
-            for (Element *context : ports->all(u"CONTEXT")) {
-                if (Element *name = context->child(u"DEV_NAME"); name && name->text.trimmed() == old)
-                    name->text = after.name;
-            }
-        }
+        // EXT_PORT_MGR names devices too; renamed once all devices are known (names may swap).
+        if (!old.isEmpty())
+            renamed.insert(old, after.name);
     }
 
     void writePosition()
@@ -108,10 +114,10 @@ struct DeviceWriter {
         const QString cluster = logical->textOf(u"DEVCLUSTERID");
         if (!cluster.isEmpty() && (!rootCluster || cluster != rootCluster->textOf(u"CLUSTERID")))
             return;
-        if (after.x != before.x)
-            set(logical, u"X", positionText(after.x), "the position");
-        if (after.y != before.y)
-            set(logical, u"Y", positionText(after.y), "the position");
+        if (after.x != before.x && !set(logical, u"X", positionText(after.x), "the position"))
+            stored.x = before.x;
+        if (after.y != before.y && !set(logical, u"Y", positionText(after.y), "the position"))
+            stored.y = before.y;
     }
 
     void writePorts(Element &engine)
@@ -127,35 +133,53 @@ struct DeviceWriter {
                 elements.insert(ref.name, ref.port);
         }
         const bool computer = dev.kind() == DeviceKind::Pc;
-        for (const OwnedPort &now : after.ports) {
+        for (size_t i = 0; i < after.ports.size(); ++i) {
+            const OwnedPort &now = after.ports[i];
+            OwnedPort &kept = stored.ports[i];
             const OwnedPort *was = previous.value(now.name);
             if (!was)
                 continue; // a port the file did not have (module changes are refused elsewhere)
             Element *port = elements.value(now.name);
             const QString what = now.name + "'s settings";
-            const auto field = [&](QStringView name, const QString &value) { set(port, name, value, what); };
-            if (now.dhcp != was->dhcp)
-                field(u"PORT_DHCP_ENABLE", boolText(now.dhcp));
-            // A DHCP computer keeps whatever address fields the file had.
+            const auto field = [&](QStringView name, const QString &value) { return set(port, name, value, what); };
+            if (now.dhcp != was->dhcp && !field(u"PORT_DHCP_ENABLE", boolText(now.dhcp)))
+                kept.dhcp = was->dhcp;
+            // A DHCP computer keeps whatever address fields the file had. One that stops using
+            // DHCP gets all of them written: the file's are the old lease's, not configuration.
             if (!now.dhcp) {
-                if (now.ip != was->ip)
-                    field(u"IP", now.ip);
-                if (now.subnet != was->subnet)
-                    field(u"SUBNET", now.subnet);
-                if (now.gateway != was->gateway) {
-                    field(u"PORT_GATEWAY", now.gateway);
-                    if (computer)
-                        set(&engine, u"GATEWAY", now.gateway, "the gateway");
+                const bool leftDhcp = was->dhcp;
+                bool addressWritten = true;
+                if ((leftDhcp || now.ip != was->ip) && !field(u"IP", now.ip)) {
+                    kept.ip = was->ip;
+                    addressWritten = false;
                 }
+                if ((leftDhcp || now.subnet != was->subnet) && !field(u"SUBNET", now.subnet)) {
+                    kept.subnet = was->subnet;
+                    addressWritten = false;
+                }
+                if (leftDhcp || now.gateway != was->gateway) {
+                    bool written = field(u"PORT_GATEWAY", now.gateway);
+                    if (computer)
+                        written = set(&engine, u"GATEWAY", now.gateway, "the gateway") && written;
+                    if (!written) {
+                        kept.gateway = was->gateway;
+                        addressWritten = false;
+                    }
+                }
+                if (leftDhcp && !addressWritten)
+                    kept.dhcp = was->dhcp; // still leaving DHCP next time: everything is written again
             }
-            if (now.power != was->power)
-                field(u"POWER", boolText(now.power));
-            if (now.description != was->description)
-                field(u"DESCRIPTION", now.description);
-            if (now.clockRateSet != was->clockRateSet)
-                field(u"CLOCKRATEFLAG", boolText(now.clockRateSet));
-            if (now.clockRateSet && (!was->clockRateSet || now.clockRate != was->clockRate))
-                field(u"CLOCKRATE", QString::number(now.clockRate));
+            if (now.power != was->power && !field(u"POWER", boolText(now.power)))
+                kept.power = was->power;
+            if (now.description != was->description && !field(u"DESCRIPTION", now.description))
+                kept.description = was->description;
+            if (now.clockRateSet != was->clockRateSet && !field(u"CLOCKRATEFLAG", boolText(now.clockRateSet)))
+                kept.clockRateSet = was->clockRateSet;
+            if (now.clockRateSet && (!was->clockRateSet || now.clockRate != was->clockRate)
+                && !field(u"CLOCKRATE", QString::number(now.clockRate))) {
+                kept.clockRateSet = was->clockRateSet;
+                kept.clockRate = was->clockRate;
+            }
         }
     }
 
@@ -166,6 +190,7 @@ struct DeviceWriter {
         Element *database = engine.child(u"VLANS");
         if (!database) {
             warn(QString("%1: the file has no VLAN database; VLAN changes are not saved").arg(dev.name));
+            stored.vlans = before.vlans;
             return;
         }
         const auto find = [&](int number) -> Element * {
@@ -218,14 +243,24 @@ PktExport exportPacketTracer(const Topology &topology, const PktDocument &source
         out.result = Result::fail("There is no Packet Tracer document to save into");
         return out;
     }
+    QHash<QString, QString> renamed;
     for (const auto &dev : topology.devices()) {
         const auto snapshot = document.snapshot.constFind(dev->id());
         Element *device = document.device(document.deviceRef.value(dev->id()));
         if (snapshot == document.snapshot.constEnd() || !device)
             continue; // a device the file does not have: nothing to update
         const OwnedState after = ownedState(*dev);
-        DeviceWriter{*document.root, *device, *dev, *snapshot, after, out.warnings}.write();
-        document.snapshot.insert(dev->id(), after);
+        DeviceWriter writer{*document.root, *device, *dev, *snapshot, after, out.warnings, renamed};
+        writer.write();
+        document.snapshot.insert(dev->id(), writer.stored);
+    }
+    // In one pass, so that two devices that swapped names swap here too.
+    if (Element *ports = document.root->child(u"EXT_PORT_MGR"); ports && !renamed.isEmpty()) {
+        for (Element *context : ports->all(u"CONTEXT")) {
+            Element *name = context->child(u"DEV_NAME");
+            if (name && renamed.contains(name->text.trimmed()))
+                name->text = renamed.value(name->text.trimmed());
+        }
     }
     out.xml = ptxml::write(*document.root);
     return out;

@@ -68,12 +68,12 @@ static QString deviceXml(const QString &type, const QString &model, const QStrin
         .arg(type, model, name, ref, uuid, x, y, engine, cluster);
 }
 static QString pcXml(const QString &name, const QString &ref, const QString &uuid, const QString &x, const QString &address,
-                     const QString &cluster = "1-1")
+                     const QString &cluster = "1-1", const QString &gateway = "10.0.0.1", bool dhcp = false)
 {
     const QString card = slotXml("ePtHostModule", "PT-HOST-NM-1CFE",
-                                 portXml("eCopperFastEthernet", address, "255.255.255.0", "10.0.0.1"));
+                                 portXml("eCopperFastEthernet", address, "255.255.255.0", gateway, dhcp));
     return deviceXml("Pc", "PC-PT", name, ref, uuid, x, "200",
-                     moduleTreeXml(card) + "<SYS_NAME>PC</SYS_NAME><GATEWAY>10.0.0.1</GATEWAY>", cluster);
+                     moduleTreeXml(card) + QString("<SYS_NAME>PC</SYS_NAME><GATEWAY>%1</GATEWAY>").arg(gateway), cluster);
 }
 static QString nodeXml(const QString &name, const QString &uuid, const QString &children = {})
 {
@@ -106,19 +106,23 @@ static QByteArray fixture()
         + deviceXml("Switch", "2950-24", "Floor", "s", "{switch}", "300", "150",
                     "<SYS_NAME>Switch</SYS_NAME>" + configXml(sw) + vlansXml("<VLAN number=\"30\" rspan=\"0\" name=\"Lab\"/>"))
         + pcXml("PC0", "p0", "{pc0}", "100", "10.0.0.5")
-        + pcXml("PC1", "p1", "{pc1}", "413.5", "10.0.0.6", "2-{cluster}#2");
+        + pcXml("PC1", "p1", "{pc1}", "413.5", "10.0.0.6", "2-{cluster}#2")
+        // A DHCP computer: the file holds what its last lease gave it.
+        + pcXml("Lease", "p2", "{pc2}", "500", "169.254.20.141", "1-1", "192.168.0.1", true);
     const QString links = linkXml("r", "FastEthernet0/0", "s", "FastEthernet0/1") + linkXml("p0", "FastEthernet0", "s", "FastEthernet0/2")
                           + linkXml("p1", "FastEthernet0", "s", "FastEthernet0/3");
     const QString physical = "<PHYSICALWORKSPACE>"
                              + nodeXml("Intercity", "{city}",
                                        nodeXml("Home City", "{office}",
                                                nodeXml("Gateway", "{router}") + nodeXml("Floor", "{switch}")
-                                                   + nodeXml("PC0", "{pc0}") + nodeXml("PC1", "{pc1}")))
+                                                   + nodeXml("PC0", "{pc0}") + nodeXml("PC1", "{pc1}")
+                                                   + nodeXml("Lease", "{pc2}")))
                              + "</PHYSICALWORKSPACE>";
     return QString("<PACKETTRACER5><VERSION>9.0.1.0858</VERSION><NETWORK><DEVICES>%1</DEVICES><LINKS>%2</LINKS></NETWORK>%3"
                    "<CLUSTERS><ROOTCLUSTER><NAME translate=\"true\">Root</NAME><CLUSTERID>1-1</CLUSTERID></ROOTCLUSTER>"
                    "</CLUSTERS><EXT_PORT_MGR><CONTEXT><PORT_TYPE>NETCON</PORT_TYPE><DEV_NAME>Gateway</DEV_NAME>"
-                   "<PORT>58000</PORT><ENABLED>NO</ENABLED></CONTEXT></EXT_PORT_MGR></PACKETTRACER5>")
+                   "<PORT>58000</PORT><ENABLED>NO</ENABLED></CONTEXT><CONTEXT><PORT_TYPE>NETCON</PORT_TYPE>"
+                   "<DEV_NAME>Floor</DEV_NAME><PORT>58001</PORT><ENABLED>NO</ENABLED></CONTEXT></EXT_PORT_MGR></PACKETTRACER5>")
         .arg(devices, links, physical)
         .toUtf8();
 }
@@ -132,6 +136,7 @@ struct Opened {
     Switch *sw = nullptr;
     Pc *pc0 = nullptr;
     Pc *pc1 = nullptr;
+    Pc *lease = nullptr;
     explicit Opened(const QByteArray &xml = fixture())
     {
         import = importPacketTracerXml(xml, t);
@@ -146,6 +151,8 @@ struct Opened {
                 pc0 = dynamic_cast<Pc *>(d.get());
             else if (d->name == "PC1")
                 pc1 = dynamic_cast<Pc *>(d.get());
+            else if (d->name == "Lease")
+                lease = dynamic_cast<Pc *>(d.get());
         }
     }
     // Exports and returns the diff to the original document.
@@ -377,6 +384,70 @@ private slots:
                      QStringList({"1:default", "1002:fddi-default", "1003:token-ring-default", "1004:fddinet-default",
                                   "1005:trnet-default"}));
         }
+    }
+    // A computer that stops using DHCP: the file's address and gateway were the lease's.
+    void leavingDhcpClearsTheLease()
+    {
+        Opened o;
+        QVERIFY(o.lease && o.lease->dhcpEnabled());
+        QVERIFY(ownedState(*o.lease).ports[0].dhcp);
+        o.lease->setDhcpEnabled(false);
+        PktExport saved;
+        QCOMPARE(o.save(&saved).size(), 5);
+        const ptxml::Element *port = pcPort(saved, "p2");
+        QCOMPARE(port->textOf(u"PORT_DHCP_ENABLE"), QString("false"));
+        QCOMPARE(port->textOf(u"IP"), QString());
+        QCOMPARE(port->textOf(u"SUBNET"), QString());
+        QCOMPARE(port->textOf(u"PORT_GATEWAY"), QString());
+        QCOMPARE(deviceElement(saved, "p2")->child(u"ENGINE")->textOf(u"GATEWAY"), QString());
+
+        Topology again;
+        QVERIFY(importPacketTracerXml(saved.xml, again).result.ok);
+        Pc *reopened = nullptr;
+        for (const auto &d : again.devices()) {
+            if (d->name == "Lease")
+                reopened = dynamic_cast<Pc *>(d.get());
+        }
+        QVERIFY(reopened);
+        QVERIFY(!reopened->dhcpEnabled());
+        QVERIFY(!reopened->nic().hasAddress);
+        QVERIFY(!reopened->hasGateway);
+    }
+    void leavingDhcpWritesTheNewAddress()
+    {
+        Opened o;
+        o.lease->setDhcpEnabled(false);
+        QVERIFY(o.lease->setAddress(ip("10.0.0.7"), 24).ok);
+        PktExport saved;
+        QCOMPARE(o.save(&saved).size(), 4); // DHCP flag, IP, PORT_GATEWAY, GATEWAY (the mask is the same)
+        QCOMPARE(pcPort(saved, "p2")->textOf(u"IP"), QString("10.0.0.7"));
+        QCOMPARE(pcPort(saved, "p2")->textOf(u"SUBNET"), QString("255.255.255.0"));
+    }
+    // An edit the file has no place for is reported on every save, not only the first.
+    void unsavedChangesAreReportedAgain()
+    {
+        Opened o;
+        o.sw->interface("FastEthernet0/1")->description = "uplink"; // the 2950 has no module tree: no PORT to name
+        PktExport saved;
+        QCOMPARE(o.save(&saved), QStringList());
+        const QStringList expected = {"Floor: the file has no place for FastEthernet0/1's settings; that change is not saved"};
+        QCOMPARE(saved.warnings, expected);
+        const PktExport again = exportPacketTracer(o.t, *saved.document);
+        QCOMPARE(again.warnings, expected);
+    }
+    void swappedNamesSwapEverywhere()
+    {
+        Opened o;
+        o.router->name = "Floor";
+        o.sw->name = "Gateway";
+        PktExport saved;
+        QCOMPARE(o.save(&saved).size(), 6);
+        QStringList contexts;
+        for (const ptxml::Element *c : saved.document->root->child(u"EXT_PORT_MGR")->all(u"CONTEXT"))
+            contexts << c->textOf(u"DEV_NAME") + ":" + c->textOf(u"PORT");
+        QCOMPARE(contexts, QStringList({"Floor:58000", "Gateway:58001"}));
+        QCOMPARE(nodeNamed(*saved.document->root, "{router}")->textOf(u"NAME"), QString("Floor"));
+        QCOMPARE(nodeNamed(*saved.document->root, "{switch}")->textOf(u"NAME"), QString("Gateway"));
     }
     // Optional: PKT_SAMPLE names a real Packet Tracer file (or its decoded XML); a save without
     // edits must not change it.
