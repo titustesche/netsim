@@ -174,17 +174,29 @@ QString restoreControls(QString text)
     return text;
 }
 
+// Escapes what XML requires, plus what a parser would otherwise change: a carriage return
+// (read as a line feed), "]]>" in text (not allowed raw), and line breaks and tabs in
+// attributes (read as spaces).
 void escape(QByteArray &out, const QString &text, bool attribute)
 {
     QString escaped;
     escaped.reserve(text.size());
-    for (const QChar ch : text) {
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        const QChar ch = text[i];
         if (ch == '&')
             escaped += "&amp;";
         else if (ch == '<')
             escaped += "&lt;";
+        else if (ch == '\r')
+            escaped += "&#13;";
         else if (attribute && ch == '"')
             escaped += "&quot;";
+        else if (attribute && ch == '\n')
+            escaped += "&#10;";
+        else if (attribute && ch == '\t')
+            escaped += "&#9;";
+        else if (!attribute && ch == '>' && i >= 2 && text[i - 1] == ']' && text[i - 2] == ']')
+            escaped += "&gt;";
         else
             escaped += ch;
     }

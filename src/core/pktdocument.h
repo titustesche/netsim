@@ -1,10 +1,13 @@
 #pragma once
 
 #include "core/ptxml.h"
+#include "core/runningconfig.h"
 
 #include <QHash>
+#include <QMap>
 #include <QString>
 #include <memory>
+#include <vector>
 
 namespace sim {
 
@@ -15,9 +18,42 @@ struct PtLinkKey {
     bool operator!=(const PtLinkKey &other) const { return !(*this == other); }
 };
 
-// The values NetSim owns in a device and a cable, as imported (filled in by the writer's task).
-struct OwnedState {};
-struct OwnedLink {};
+class Device;
+
+// NetSim shows Packet Tracer's layout spread out: its positions are Packet Tracer's times this.
+inline constexpr double kPositionScale = 1.5;
+
+// The values NetSim owns in a port: what it configures, never what the simulation produces.
+struct OwnedPort {
+    QString name;
+    QString ip, subnet, gateway; // "" = none; a DHCP computer's are always ""
+    bool dhcp = false;
+    bool power = true; // not shut down
+    QString description;
+    bool clockRateSet = false;
+    quint32 clockRate = 0;
+};
+
+// The values NetSim owns in a device. The writer compares them with the ones taken at import
+// and writes only what differs. Positions are NetSim's (Packet Tracer's x 1.5).
+struct OwnedState {
+    QString name, hostname; // hostname: IOS devices only
+    double x = 0, y = 0;
+    std::vector<OwnedPort> ports;
+    std::vector<ConfigBlock> config;
+    QMap<int, QString> vlans; // without 1 and 1002-1005
+    QString ssid, wirelessKey, wirelessAuth;
+};
+
+// The values NetSim owns in a cable.
+struct OwnedLink {
+    PtLinkKey key;
+    QString medium, cableType;
+};
+
+// A device's configured values: a computer that gets its address by DHCP has no address here;
+// link state, leases and tables never appear. Placeholders own only their name and position.
+OwnedState ownedState(const Device &device);
 
 // A Packet Tracer file NetSim opened: the whole decoded document, kept so that saving can
 // write NetSim's edits into it and leave everything else as it was, and the mapping from

@@ -42,6 +42,22 @@ private slots:
         QCOMPARE(write(*root), in);
     }
 
+    // Text that only survives escaped: a carriage return (a parser turns a raw one into a line
+    // feed), "]]>" (not allowed raw), and line breaks or tabs inside attributes.
+    void escapesWhatAParserWouldChange()
+    {
+        QString error;
+        const auto root = parse("<A><T>a&#13;\nb ]]&gt; c</T><B v=\"x&#10;y&#9;z&#13;\"/></A>", &error);
+        QVERIFY2(root, qPrintable(error));
+        QCOMPARE(root->child(u"T")->text, QString("a\r\nb ]]> c"));
+        QCOMPARE(root->child(u"B")->attribute(u"v"), QString("x\ny\tz\r"));
+        const auto again = parse(write(*root), &error);
+        QVERIFY2(again, qPrintable(error));
+        QCOMPARE(again->child(u"T")->text, QString("a\r\nb ]]> c"));
+        QCOMPARE(again->child(u"B")->attribute(u"v"), QString("x\ny\tz\r"));
+        QCOMPARE(diff(*root, *again), QStringList());
+    }
+
     void keepsLeadingSpacesAndBlankText()
     {
         QString error;

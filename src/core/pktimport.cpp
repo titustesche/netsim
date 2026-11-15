@@ -18,10 +18,6 @@ namespace {
 
 using ptxml::Element;
 
-// Packet Tracer draws devices smaller and closer together than we do; spreading the
-// layout out keeps the interface labels readable while preserving its shape.
-constexpr double kPositionScale = 1.5;
-
 // The cables NetSim simulates, by Packet Tracer's medium (LINK/TYPE).
 bool simulatedMedium(const QString &medium)
 {
@@ -797,6 +793,10 @@ PktImport importPacketTracerXml(const QByteArray &xml, Topology &target)
     Importer importer(target, majorVersion);
     outcome.result = importer.run(*root);
     outcome.warnings = importer.warnings;
+    // What NetSim owns of each device as imported: saving writes only what differs from it.
+    QHash<int, OwnedState> snapshot;
+    for (const auto &dev : target.devices())
+        snapshot.insert(dev->id(), ownedState(*dev));
     target.onChanged = notify;
     target.notifyChanged();
 
@@ -805,6 +805,7 @@ PktImport importPacketTracerXml(const QByteArray &xml, Topology &target)
     document->majorVersion = majorVersion;
     document->deviceRef = importer.deviceRef;
     document->linkKey = importer.linkKey;
+    document->snapshot = snapshot;
     outcome.document = std::move(document);
     return outcome;
 }

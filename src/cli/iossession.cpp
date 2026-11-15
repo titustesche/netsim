@@ -1,5 +1,6 @@
 #include "cli/iossession.h"
 
+#include "core/runningconfig.h"
 #include "core/topology.h"
 
 #include <QRegularExpression>
@@ -586,115 +587,9 @@ void IosSession::showIpRoute()
     out(text);
 }
 
-// "10,20,30-32" from a set of VLAN numbers.
-static QString vlanList(const QSet<int> &vlans)
-{
-    QList<int> sorted(vlans.begin(), vlans.end());
-    std::sort(sorted.begin(), sorted.end());
-    QStringList parts;
-    for (int i = 0; i < sorted.size();) {
-        int j = i;
-        while (j + 1 < sorted.size() && sorted[j + 1] == sorted[j] + 1)
-            ++j;
-        parts << (j == i ? QString::number(sorted[i]) : QString("%1-%2").arg(sorted[i]).arg(sorted[j]));
-        i = j + 1;
-    }
-    return parts.join(',');
-}
-
 void IosSession::showRunningConfig()
 {
-    QString text = "Building configuration...\n\nCurrent configuration:\n!\n";
-    text += QString("hostname %1\n!\n").arg(m_device.hostname);
-    if (m_sw && m_sw->ipRouting)
-        text += "ip routing\n!\n";
-    const DhcpServer &dhcp = m_router->dhcpServer();
-    for (const DhcpServer::Range &range : dhcp.excluded()) {
-        text += QString("ip dhcp excluded-address %1%2\n")
-                    .arg(range.low.toString(), range.high == range.low ? QString() : " " + range.high.toString());
-    }
-    if (!dhcp.excluded().empty())
-        text += "!\n";
-    for (const DhcpPool &pool : dhcp.pools()) {
-        text += QString("ip dhcp pool %1\n").arg(pool.name);
-        if (pool.hasNetwork)
-            text += QString(" network %1 %2\n").arg(pool.network.address().toString(), pool.network.mask().toString());
-        if (!pool.defaultRouter.isNull())
-            text += QString(" default-router %1\n").arg(pool.defaultRouter.toString());
-        if (!pool.dnsServer.isNull())
-            text += QString(" dns-server %1\n").arg(pool.dnsServer.toString());
-        text += "!\n";
-    }
-    if (m_sw) {
-        for (auto it = m_sw->vlans().begin(); it != m_sw->vlans().end(); ++it) {
-            if (it.key() != 1)
-                text += QString("vlan %1\n name %2\n!\n").arg(it.key()).arg(it.value());
-        }
-    }
-    for (const auto &iface : m_device.interfaces()) {
-        // A port NetSim does not simulate (a console port) is not an IOS interface; one of a
-        // module NetSim cannot simulate shows only the lines it was given.
-        const bool other = iface->media == PortMedia::Other;
-        if (other && iface->extraConfig.isEmpty())
-            continue;
-        text += QString("interface %1\n").arg(iface->name);
-        if (other) {
-            text += iface->extraConfig.join('\n') + "\n!\n";
-            continue;
-        }
-        if (!iface->description.isEmpty())
-            text += QString(" description %1\n").arg(iface->description);
-        if (iface->parent && iface->dot1q > 0)
-            text += QString(" encapsulation dot1Q %1%2\n").arg(iface->dot1q).arg(iface->dot1qNative ? " native" : "");
-        if (iface->switchport) {
-            if (iface->accessVlan != 1)
-                text += QString(" switchport access vlan %1\n").arg(iface->accessVlan);
-            if (iface->nativeVlan != 1)
-                text += QString(" switchport trunk native vlan %1\n").arg(iface->nativeVlan);
-            if (!iface->allowedVlans.isEmpty())
-                text += QString(" switchport trunk allowed vlan %1\n").arg(vlanList(iface->allowedVlans));
-            if (iface->trunkEncapsulation)
-                text += " switchport trunk encapsulation dot1q\n";
-            if (iface->mode == SwitchportMode::Trunk)
-                text += " switchport mode trunk\n";
-            else if (iface->modeExplicit)
-                text += " switchport mode access\n";
-        } else {
-            if (m_sw && !iface->isVirtual())
-                text += " no switchport\n";
-            if (iface->hasAddress)
-                text += QString(" ip address %1 %2\n").arg(iface->address.toString(), iface->network().mask().toString());
-            else
-                text += " no ip address\n";
-            if (iface->hasHelper)
-                text += QString(" ip helper-address %1\n").arg(iface->helperAddress.toString());
-        }
-        if (iface->clockRate != 0)
-            text += QString(" clock rate %1\n").arg(iface->clockRate);
-        if (!iface->adminUp)
-            text += " shutdown\n";
-        for (const QString &line : iface->extraConfig) // kept, not simulated: at the end of the block
-            text += line + "\n";
-        text += "!\n";
-    }
-    if (m_layer3) {
-        for (const Route &route : m_router->staticRoutes()) {
-            text += QString("ip route %1 %2 %3\n")
-                        .arg(route.network.address().toString(), route.network.mask().toString(),
-                             route.nextHop.toString());
-        }
-    } else {
-        for (const Route &route : m_router->staticRoutes())
-            text += QString("ip default-gateway %1\n").arg(route.nextHop.toString());
-    }
-    if (!m_router->staticRoutes().empty())
-        text += "!\n";
-    // Global lines NetSim keeps but does not simulate (NAT, OSPF, ACLs, ...), after its own.
-    for (const QString &line : m_device.extraConfig)
-        text += line + "\n";
-    if (!m_device.extraConfig.isEmpty() && m_device.extraConfig.last() != "!")
-        text += "!\n";
-    out(text + "end\n");
+    out(runningConfigText(m_device));
 }
 
 void IosSession::report(const Result &result)

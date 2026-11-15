@@ -1,5 +1,8 @@
 #include "core/pktdocument.h"
 
+#include "core/multilayerswitch.h"
+#include "core/pc.h"
+
 namespace sim {
 
 bool PtLinkKey::operator==(const PtLinkKey &other) const
@@ -43,6 +46,68 @@ ptxml::Element *PktDocument::link(const PtLinkKey &key) const
             return link;
     }
     return nullptr;
+}
+
+namespace {
+
+OwnedPort ownedPort(const Interface &iface)
+{
+    OwnedPort port;
+    port.name = iface.name;
+    if (iface.hasAddress) {
+        port.ip = iface.address.toString();
+        port.subnet = iface.network().mask().toString();
+    }
+    port.power = iface.adminUp;
+    port.description = iface.description;
+    port.clockRateSet = iface.clockRate != 0;
+    port.clockRate = iface.clockRate;
+    return port;
+}
+
+} // namespace
+
+OwnedState ownedState(const Device &device)
+{
+    OwnedState state;
+    state.name = device.name;
+    state.x = device.x;
+    state.y = device.y;
+    if (const auto *pc = dynamic_cast<const Pc *>(&device)) {
+        // A computer's network card: its static address and gateway, or DHCP (whatever lease
+        // it holds is the simulation's, not configuration).
+        if (pc->interfaces().empty())
+            return state;
+        OwnedPort nic;
+        nic.name = pc->nic().name;
+        nic.power = pc->nic().adminUp;
+        nic.dhcp = pc->dhcpEnabled();
+        if (!nic.dhcp) {
+            if (pc->nic().hasAddress) {
+                nic.ip = pc->nic().address.toString();
+                nic.subnet = pc->nic().network().mask().toString();
+            }
+            if (pc->hasGateway)
+                nic.gateway = pc->gateway.toString();
+        }
+        state.ports.push_back(nic);
+    } else if (dynamic_cast<const Router *>(&device)) {
+        // Routers and switches: the hostname, the ports NetSim simulates and the configuration.
+        state.hostname = device.hostname;
+        for (const auto &iface : device.interfaces()) {
+            if (!iface->isVirtual() && !iface->internal && iface->media != PortMedia::Other)
+                state.ports.push_back(ownedPort(*iface));
+        }
+        state.config = ownedRunningConfig(device);
+        if (const auto *sw = dynamic_cast<const MultilayerSwitch *>(&device)) {
+            for (auto it = sw->vlans().begin(); it != sw->vlans().end(); ++it) {
+                if (it.key() != 1 && (it.key() < 1002 || it.key() > 1005))
+                    state.vlans.insert(it.key(), it.value());
+            }
+        }
+    }
+    // Placeholders, hubs and access points: name and position (wireless settings come later).
+    return state;
 }
 
 std::unique_ptr<PktDocument> PktDocument::clone() const
