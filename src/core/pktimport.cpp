@@ -797,6 +797,14 @@ PktImport importPacketTracerXml(const QByteArray &xml, Topology &target)
     QHash<int, OwnedState> snapshot;
     for (const auto &dev : target.devices())
         snapshot.insert(dev->id(), ownedState(*dev));
+    QHash<int, OwnedLink> linkSnapshot;
+    for (auto it = importer.linkKey.cbegin(); it != importer.linkKey.cend(); ++it) {
+        if (const Link *link = target.link(it.key())) {
+            OwnedLink owned = ownedLink(*link);
+            owned.key = it.value();
+            linkSnapshot.insert(it.key(), owned);
+        }
+    }
     target.onChanged = notify;
     target.notifyChanged();
 
@@ -806,6 +814,7 @@ PktImport importPacketTracerXml(const QByteArray &xml, Topology &target)
     document->deviceRef = importer.deviceRef;
     document->linkKey = importer.linkKey;
     document->snapshot = snapshot;
+    document->linkSnapshot = linkSnapshot;
     outcome.document = std::move(document);
     return outcome;
 }

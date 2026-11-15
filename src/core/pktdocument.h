@@ -19,6 +19,7 @@ struct PtLinkKey {
 };
 
 class Device;
+struct Link;
 
 // NetSim shows Packet Tracer's layout spread out: its positions are Packet Tracer's times this.
 inline constexpr double kPositionScale = 1.5;
@@ -43,13 +44,21 @@ struct OwnedState {
     std::vector<ConfigBlock> config;
     QMap<int, QString> vlans; // without 1 and 1002-1005
     QString ssid, wirelessKey, wirelessAuth;
+    // The module in each slot as NetSim has it ("" = empty). A module NetSim does not simulate
+    // leaves its slot empty here (or keeps the card a slot cannot do without), so this is
+    // compared with itself, not with the file.
+    std::vector<QString> modules;
 };
 
 // The values NetSim owns in a cable.
 struct OwnedLink {
     PtLinkKey key;
-    QString medium, cableType;
+    QString medium, cableType; // LINK/TYPE, CABLE/TYPE ("" for a serial cable, which has none)
 };
+
+// A cable's medium and cable type as Packet Tracer names them; the key is the caller's to fill.
+// A placeholder cable keeps the file's; wireless links are no cables (both empty).
+OwnedLink ownedLink(const Link &link);
 
 // A device's configured values: a computer that gets its address by DHCP has no address here;
 // link state, leases and tables never appear. Placeholders own only their name and position.

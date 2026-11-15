@@ -71,6 +71,7 @@ OwnedState ownedState(const Device &device)
 {
     OwnedState state;
     state.name = device.name;
+    state.modules = device.modules();
     state.x = device.x;
     state.y = device.y;
     if (const auto *pc = dynamic_cast<const Pc *>(&device)) {
@@ -108,6 +109,35 @@ OwnedState ownedState(const Device &device)
     }
     // Placeholders, hubs and access points: name and position (wireless settings come later).
     return state;
+}
+
+OwnedLink ownedLink(const Link &link)
+{
+    OwnedLink owned;
+    switch (link.type) {
+    case CableType::CopperStraight:
+        owned.medium = QStringLiteral("eCopper");
+        owned.cableType = QStringLiteral("eStraightThrough");
+        break;
+    case CableType::CopperCross:
+        owned.medium = QStringLiteral("eCopper");
+        owned.cableType = QStringLiteral("eCrossOver");
+        break;
+    case CableType::Fiber:
+        owned.medium = QStringLiteral("eFiber");
+        owned.cableType = QStringLiteral("eMultiMode");
+        break;
+    case CableType::Serial:
+        owned.medium = QStringLiteral("eSerial");
+        break;
+    case CableType::Placeholder:
+        owned.medium = link.ptMedium;
+        owned.cableType = link.ptCableType;
+        break;
+    case CableType::Wireless:
+        break;
+    }
+    return owned;
 }
 
 std::unique_ptr<PktDocument> PktDocument::clone() const

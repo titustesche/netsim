@@ -35,13 +35,13 @@ static QString slotXml(const QString &slotType, const QString &model = {}, const
     return QString("<SLOT><TYPE>%1</TYPE><MODULE><TYPE>%1</TYPE><MODEL>%2</MODEL>%3</MODULE></SLOT>").arg(slotType, model, ports);
 }
 // The two card slots inside the chassis, then Fa0/0 and Fa0/1, as Packet Tracer saves an 1841.
-static QString tree1841()
+static QString tree1841(const QString &slot1 = slotXml("eInterfaceCard"))
 {
     const QString down = portXml("eSmartSerial", {}, {}, {}, false, false);
     const QString wic2t = slotXml("eInterfaceCard", "WIC-2T", down + down);
     return moduleTreeXml(QString("<SLOT><TYPE>eNonRemovableModule</TYPE><MODULE><TYPE>eNonRemovableModule</TYPE>"
                                  "<MODEL></MODEL>%1%2%3%4</MODULE></SLOT>")
-                             .arg(wic2t, slotXml("eInterfaceCard"), portXml("eCopperFastEthernet", "10.0.0.1", "255.255.255.0"),
+                             .arg(wic2t, slot1, portXml("eCopperFastEthernet", "10.0.0.1", "255.255.255.0"),
                                   portXml("eCopperFastEthernet", {}, {}, {}, false, false)));
 }
 static QString configXml(const QStringList &lines)
@@ -84,7 +84,7 @@ static QString nodeXml(const QString &name, const QString &uuid, const QString &
 static QString linkXml(const QString &from, const QString &fromPort, const QString &to, const QString &toPort)
 {
     return QString("<LINK><TYPE>eCopper</TYPE><CABLE><FROM>%1</FROM><PORT>%2</PORT><TO>%3</TO><PORT>%4</PORT>"
-                   "<TYPE>eStraightThrough</TYPE></CABLE></LINK>")
+                   "<GEO_VIEW_COLOR>#6ba72e</GEO_VIEW_COLOR><TYPE>eStraightThrough</TYPE></CABLE></LINK>")
         .arg(from, fromPort, to, toPort);
 }
 static QStringList plainRouter()
@@ -121,7 +121,12 @@ static QStringList natRouter()
             "!", "ip flow-export version 9", "!", "access-list 1 permit 10.0.0.0 0.0.0.255", "!",
             "line con 0", "!", "line vty 0 4", " login", "!", "end"};
 }
-static QByteArray fixture(const QStringList &router = plainRouter())
+// More of a document: DEVICEs, LINKs and NODEs (in the office) added to the fixture's, and
+// elements added to the root.
+struct Extras {
+    QString devices, links, nodes, root;
+};
+static QByteArray fixture(const QStringList &router = plainRouter(), const Extras &extras = {})
 {
     const QStringList sw = {"hostname Switch", "!", "interface FastEthernet0/1", "!", "interface FastEthernet0/2", "!",
                             "interface FastEthernet0/3", "!", "interface Vlan1", " no ip address", " shutdown", "!", "end"};
@@ -134,16 +139,16 @@ static QByteArray fixture(const QStringList &router = plainRouter())
         + pcXml("PC0", "p0", "{pc0}", "100", "10.0.0.5")
         + pcXml("PC1", "p1", "{pc1}", "413.5", "10.0.0.6", "2-{cluster}#2")
         // A DHCP computer: the file holds what its last lease gave it.
-        + pcXml("Lease", "p2", "{pc2}", "500", "169.254.20.141", "1-1", "192.168.0.1", true);
+        + pcXml("Lease", "p2", "{pc2}", "500", "169.254.20.141", "1-1", "192.168.0.1", true) + extras.devices;
     const QString links = linkXml("r", "FastEthernet0/0", "s", "FastEthernet0/1") + linkXml("p0", "FastEthernet0", "s", "FastEthernet0/2")
-                          + linkXml("p1", "FastEthernet0", "s", "FastEthernet0/3");
+                          + linkXml("p1", "FastEthernet0", "s", "FastEthernet0/3") + extras.links;
     const QString physical = "<PHYSICALWORKSPACE>"
                              + nodeXml("Intercity", "{city}",
                                        nodeXml("Home City", "{office}",
                                                nodeXml("Gateway", "{router}") + nodeXml("Floor", "{switch}")
                                                    + nodeXml("PC0", "{pc0}") + nodeXml("PC1", "{pc1}")
-                                                   + nodeXml("Lease", "{pc2}")))
-                             + "</PHYSICALWORKSPACE>";
+                                                   + nodeXml("Lease", "{pc2}") + extras.nodes))
+                             + "</PHYSICALWORKSPACE>" + extras.root;
     return QString("<PACKETTRACER5><VERSION>9.0.1.0858</VERSION><NETWORK><DEVICES>%1</DEVICES><LINKS>%2</LINKS></NETWORK>%3"
                    "<CLUSTERS><ROOTCLUSTER><NAME translate=\"true\">Root</NAME><CLUSTERID>1-1</CLUSTERID></ROOTCLUSTER>"
                    "</CLUSTERS><EXT_PORT_MGR><CONTEXT><PORT_TYPE>NETCON</PORT_TYPE><DEV_NAME>Gateway</DEV_NAME>"
@@ -151,6 +156,38 @@ static QByteArray fixture(const QStringList &router = plainRouter())
                    "<DEV_NAME>Floor</DEV_NAME><PORT>58001</PORT><ENABLED>NO</ENABLED></CONTEXT></EXT_PORT_MGR></PACKETTRACER5>")
         .arg(devices, links, physical)
         .toUtf8();
+}
+
+// A second 1841 ("Branch", serial to the router), a power distribution device NetSim does not
+// show, a console cable from PC0 to the router, a cable from the power distribution device to
+// the router, geographic lines and a scenario with PDUs naming the router.
+static Extras moreAroundTheRouter()
+{
+    Extras e;
+    e.devices = QString(deviceXml("Router", "1841", "Branch", "r2", "{router2}", "600", "100", tree1841() + "<SYS_NAME>Branch</SYS_NAME>"))
+                    .replace("<DEV_ADDR>4237498880</DEV_ADDR>", "<DEV_ADDR>4237500000</DEV_ADDR>")
+                + deviceXml("Power Distribution Device", "Power Distribution Device", "PD0", "pd", "{pd}", "0", "0", {});
+    e.links = "<LINK><TYPE>eConsole</TYPE><CABLE><FROM>p0</FROM><PORT>RS 232</PORT><TO>r</TO><PORT>Console</PORT></CABLE></LINK>"
+              "<LINK><TYPE>ePower</TYPE><CABLE><FROM>pd</FROM><PORT>Power0</PORT><TO>r</TO><PORT>Power</PORT></CABLE></LINK>"
+              "<LINK><TYPE>eSerial</TYPE><CABLE><FROM>r</FROM><PORT>Serial0/0/1</PORT><TO>r2</TO><PORT>Serial0/0/0</PORT>"
+              "<DCEDEV>r</DCEDEV><DCEPORT>Serial0/0/1</DCEPORT></CABLE></LINK>";
+    e.nodes = nodeXml("Branch", "{router2}") + nodeXml("PD0", "{pd}");
+    const auto geo = [](const QString &a, const QString &b, int link) {
+        return QString("<GEOCONNECTIONITEM><StartX>1</StartX><Color>#000000</Color><PhysicalObject1>{city},{office},%1</PhysicalObject1>"
+                       "<PhysicalObject2>{city},{office},%2</PhysicalObject2><Link>%3</Link></GEOCONNECTIONITEM>")
+            .arg(a, b)
+            .arg(link);
+    };
+    const auto pdu = [](const QString &source, const QString &destination) {
+        return QString("<PDU><TYPE patterned=\"no\">0</TYPE><CUSTOM_TYPE></CUSTOM_TYPE><SOURCE>%1</SOURCE><PORT/>"
+                       "<DESTINATION device=\"%2\"></DESTINATION><COLOR>-462190</COLOR></PDU>")
+            .arg(source, destination);
+    };
+    e.root = "<SCENARIOSET><SCENARIO><NAME translate=\"true\">Scenario 0</NAME>" + pdu("p0", "r") + pdu("r", "p1") + pdu("p0", "p1")
+             + "</SCENARIO></SCENARIOSET><GEOVIEW_GRAPHICSITEMS><ParentPhyObject><Path>{city},{office}</Path><GeoConnectionItems>"
+             + geo("{router}", "{switch}", 3) + geo("{pc0}", "{switch}", 4) + geo("{router2}", "{router}", 5)
+             + "</GeoConnectionItems></ParentPhyObject></GEOVIEW_GRAPHICSITEMS>";
+    return e;
 }
 
 // The fixture imported, ready to be edited and exported.
@@ -163,6 +200,7 @@ struct Opened {
     Pc *pc0 = nullptr;
     Pc *pc1 = nullptr;
     Pc *lease = nullptr;
+    Router *branch = nullptr;
     explicit Opened(const QByteArray &xml = fixture())
     {
         import = importPacketTracerXml(xml, t);
@@ -179,6 +217,8 @@ struct Opened {
                 pc1 = dynamic_cast<Pc *>(d.get());
             else if (d->name == "Lease")
                 lease = dynamic_cast<Pc *>(d.get());
+            else if (d->name == "Branch")
+                branch = dynamic_cast<Router *>(d.get());
         }
     }
     // Exports and returns the diff to the original document.
@@ -249,6 +289,34 @@ static QStringList lineTexts(const ptxml::Element &config)
     for (const ptxml::Element *line : config.all(u"LINE"))
         lines << line->text;
     return lines;
+}
+// The element names and texts of a LINK's CABLE, in order ("FROM=r").
+static QStringList cableFields(const ptxml::Element &link)
+{
+    QStringList fields;
+    for (const auto &child : link.child(u"CABLE")->children)
+        fields << child->name + "=" + child->text;
+    return fields;
+}
+static int countAll(const ptxml::Element &root, QStringView name)
+{
+    int count = root.name == name ? 1 : 0;
+    for (const auto &child : root.children)
+        count += countAll(*child, name);
+    return count;
+}
+// Every element whose text or an attribute is `value`, or whose text contains `part`.
+static QStringList mentions(const ptxml::Element &root, const QString &value, const QString &part)
+{
+    QStringList found;
+    bool hit = root.text.trimmed() == value || (!part.isEmpty() && root.text.contains(part));
+    for (const auto &attribute : root.attributes)
+        hit = hit || attribute.second == value;
+    if (hit)
+        found << root.path();
+    for (const auto &child : root.children)
+        found << mentions(*child, value, part);
+    return found;
 }
 static QStringList vlanNumbers(const ptxml::Element &device)
 {
@@ -715,9 +783,21 @@ private slots:
         QStringList unmatched;
         mergeRunningConfig(*config, before, after, &unmatched);
         QCOMPARE(unmatched, QStringList());
+        // "ip routing" near the top, as Packet Tracer prints it: after "hostname" when there is no
+        // "ip cef" line.
         QCOMPARE(lineTexts(*config),
-                 QStringList({"hostname R", "ip dhcp excluded-address 10.0.0.1", "!", "interface FastEthernet0/0", " no ip address", "!",
-                              "ip classless", "ip route 10.0.0.0 255.0.0.0 1.1.1.1", "!", "ip routing", "line con 0", "!", "end"}));
+                 QStringList({"hostname R", "ip routing", "ip dhcp excluded-address 10.0.0.1", "!", "interface FastEthernet0/0",
+                              " no ip address", "!", "ip classless", "ip route 10.0.0.0 255.0.0.0 1.1.1.1", "!", "line con 0", "!",
+                              "end"}));
+        // With "no ip cef", right after it (before "no ipv6 cef").
+        std::vector<ConfigBlock> routing = before;
+        routing[0].lines << "ip routing";
+        const auto cef = configElement({"hostname R", "!", "no ip cef", "!", "no ipv6 cef", "!", "line con 0", "!", "end"});
+        mergeRunningConfig(*cef, before, routing);
+        QCOMPARE(lineTexts(*cef), QStringList({"hostname R", "!", "no ip cef", "ip routing", "!", "no ipv6 cef", "!", "line con 0", "!", "end"}));
+        const auto ipv6 = configElement({"hostname R", "!", "no ipv6 cef", "!", "line con 0", "!", "end"});
+        mergeRunningConfig(*ipv6, before, routing);
+        QCOMPARE(lineTexts(*ipv6), QStringList({"hostname R", "!", "no ipv6 cef", "ip routing", "!", "line con 0", "!", "end"}));
         // Equal configurations: nothing is touched.
         const auto same = configElement(file);
         mergeRunningConfig(*same, before, before);
@@ -730,6 +810,207 @@ private slots:
         more[1].lines = QStringList({" no ip address", " shutdown"});
         mergeRunningConfig(*missing, more, fewer, &unmatched);
         QCOMPARE(unmatched, QStringList({"interface FastEthernet0/0: shutdown"}));
+    }
+    // An old line the file spells differently stays; the new line of its kind goes after the
+    // last line of that kind, so it is the one IOS applies last.
+    void mergePlacesNewLinesAfterUnmatchedOnes()
+    {
+        const QStringList file = {"hostname R", "!", "interface FastEthernet0/0", " ip address 10.0.0.1 255.255.255.0", " ip nat inside",
+                                  " duplex auto", "!", "end"};
+        const std::vector<ConfigBlock> before = {{"", {"hostname R"}}, {"interface FastEthernet0/0", {" ip address 10.0.0.9 255.255.255.0"}}};
+        std::vector<ConfigBlock> after = before;
+        after[1].lines = QStringList({" description up", " ip address 10.0.0.5 255.255.255.0"});
+        const auto config = configElement(file);
+        QStringList unmatched;
+        mergeRunningConfig(*config, before, after, &unmatched);
+        QCOMPARE(unmatched, QStringList({"interface FastEthernet0/0: ip address 10.0.0.9 255.255.255.0"}));
+        QCOMPARE(lineTexts(*config),
+                 QStringList({"hostname R", "!", "interface FastEthernet0/0", " description up", " ip address 10.0.0.1 255.255.255.0",
+                              " ip address 10.0.0.5 255.255.255.0", " ip nat inside", " duplex auto", "!", "end"}));
+        // Globals too: a hostname the file does not have as NetSim wrote it.
+        std::vector<ConfigBlock> renamed = before;
+        renamed[0].lines = QStringList({"hostname R2"});
+        const auto names = configElement({"hostname  Other", "!", "ip classless", "hostname R3", "!", "end"});
+        unmatched.clear();
+        mergeRunningConfig(*names, before, renamed, &unmatched);
+        QCOMPARE(unmatched, QStringList({"hostname R"}));
+        QCOMPARE(lineTexts(*names), QStringList({"hostname  Other", "!", "ip classless", "hostname R3", "hostname R2", "!", "end"}));
+    }
+    // ---- cables, deletions, refusals ----
+    void importerKeepsCableSnapshots()
+    {
+        Opened o(fixture(plainRouter(), moreAroundTheRouter()));
+        QVERIFY(o.router && o.branch);
+        const PktDocument &doc = *o.import.document;
+        QCOMPARE(doc.linkSnapshot.size(), doc.linkKey.size());
+        QCOMPARE(doc.linkKey.size(), qsizetype(5)); // the power cable has an end NetSim does not show
+        const auto snapshotOf = [&](const Interface *port) { return doc.linkSnapshot.value(port->link->id); };
+        const OwnedLink copper = snapshotOf(o.router->interface("FastEthernet0/0"));
+        QVERIFY(copper.key == (PtLinkKey{"r", "FastEthernet0/0", "s", "FastEthernet0/1"}));
+        QCOMPARE(copper.medium, QString("eCopper"));
+        QCOMPARE(copper.cableType, QString("eStraightThrough"));
+        const OwnedLink serial = snapshotOf(o.router->interface("Serial0/0/1"));
+        QCOMPARE(serial.medium, QString("eSerial"));
+        QCOMPARE(serial.cableType, QString());
+        const OwnedLink console = snapshotOf(o.router->interface("Console"));
+        QCOMPARE(console.medium, QString("eConsole"));
+        QVERIFY(console.key == (PtLinkKey{"p0", "RS 232", "r", "Console"}));
+        // Nothing edited: nothing written.
+        PktExport saved;
+        QCOMPARE(o.save(&saved), QStringList());
+        QCOMPARE(saved.warnings, QStringList());
+    }
+    void removesACable()
+    {
+        Opened o;
+        Link *cable = o.router->interface("FastEthernet0/0")->link;
+        const int id = cable->id;
+        o.t.removeLink(id);
+        PktExport saved;
+        const QStringList diff = o.save(&saved);
+        QCOMPARE(diff.size(), 1);
+        QCOMPARE(diff[0], QString("PACKETTRACER5/NETWORK/LINKS/LINK[0]: removed"));
+        QCOMPARE(saved.document->root->child(u"NETWORK")->child(u"LINKS")->all(u"LINK").size(), size_t(2));
+        QVERIFY(!saved.document->link(PtLinkKey{"r", "FastEthernet0/0", "s", "FastEthernet0/1"}));
+        QVERIFY(!saved.document->linkKey.contains(id));
+        QVERIFY(!saved.document->linkSnapshot.contains(id));
+        QCOMPARE(saved.warnings, QStringList());
+        const PktExport again = exportPacketTracer(o.t, *saved.document);
+        QCOMPARE(ptxml::diff(*saved.document->root, *again.document->root), QStringList());
+    }
+    void changesTheCableType()
+    {
+        Opened o;
+        Link *cable = o.router->interface("FastEthernet0/0")->link;
+        QVERIFY(o.t.setLinkCable(cable->id, CableType::CopperCross).ok);
+        PktExport saved;
+        const QStringList diff = o.save(&saved);
+        QCOMPARE(diff.size(), 2); // the cable type and Packet Tracer's colour for it
+        const ptxml::Element *link = saved.document->link(PtLinkKey{"r", "FastEthernet0/0", "s", "FastEthernet0/1"});
+        QVERIFY(link);
+        QCOMPARE(link->textOf(u"TYPE"), QString("eCopper"));
+        QCOMPARE(link->child(u"CABLE")->textOf(u"TYPE"), QString("eCrossOver"));
+        QCOMPARE(link->child(u"CABLE")->textOf(u"GEO_VIEW_COLOR"), QString("#f7990d"));
+        QCOMPARE(saved.document->linkSnapshot.value(cable->id).cableType, QString("eCrossOver"));
+        const PktExport again = exportPacketTracer(o.t, *saved.document);
+        QCOMPARE(ptxml::diff(*saved.document->root, *again.document->root), QStringList());
+    }
+    void writesNewCables()
+    {
+        Opened o(fixture(plainRouter(), moreAroundTheRouter()));
+        QVERIFY(o.t.connect(*o.router->interface("Serial0/0/0"), *o.branch->interface("Serial0/0/1"), CableType::Serial).ok);
+        QVERIFY(o.t.connect(*o.router->interface("FastEthernet0/1"), *o.branch->interface("FastEthernet0/0"), CableType::CopperCross).ok);
+        PktExport saved;
+        const QStringList diff = o.save(&saved);
+        QCOMPARE(diff.size(), 2);
+        QCOMPARE(saved.warnings, QStringList());
+        const ptxml::Element *serial = saved.document->link(PtLinkKey{"r", "Serial0/0/0", "r2", "Serial0/0/1"});
+        QVERIFY(serial);
+        QCOMPARE(serial->textOf(u"TYPE"), QString("eSerial"));
+        // As Packet Tracer 9 writes serial cables: no cable type, the DCE end named.
+        QCOMPARE(cableFields(*serial),
+                 QStringList({"LENGTH=1", "FUNCTIONAL=true", "FROM=r", "PORT=Serial0/0/0", "TO=r2", "PORT=Serial0/0/1",
+                              "FROM_DEVICE_MEM_ADDR=4237498880", "TO_DEVICE_MEM_ADDR=4237500000", "FROM_PORT_MEM_ADDR=0",
+                              "TO_PORT_MEM_ADDR=0", "GEO_VIEW_COLOR=#1e59a5", "IS_MANAGED_IN_RACK_VIEW=false", "DCEDEV=r",
+                              "DCEPORT=Serial0/0/0"}));
+        const ptxml::Element *copper = saved.document->link(PtLinkKey{"r", "FastEthernet0/1", "r2", "FastEthernet0/0"});
+        QVERIFY(copper);
+        QCOMPARE(copper->textOf(u"TYPE"), QString("eCopper"));
+        QCOMPARE(cableFields(*copper),
+                 QStringList({"LENGTH=1", "FUNCTIONAL=true", "FROM=r", "PORT=FastEthernet0/1", "TO=r2", "PORT=FastEthernet0/0",
+                              "FROM_DEVICE_MEM_ADDR=4237498880", "TO_DEVICE_MEM_ADDR=4237500000", "FROM_PORT_MEM_ADDR=0",
+                              "TO_PORT_MEM_ADDR=0", "GEO_VIEW_COLOR=#f7990d", "IS_MANAGED_IN_RACK_VIEW=false", "TYPE=eCrossOver"}));
+        // Appended to LINKS, and known from now on.
+        const auto links = saved.document->root->child(u"NETWORK")->child(u"LINKS")->all(u"LINK");
+        QCOMPARE(links.size(), size_t(8));
+        QCOMPARE(links[6], serial);
+        const int id = o.router->interface("Serial0/0/0")->link->id;
+        QVERIFY(saved.document->linkKey.value(id) == (PtLinkKey{"r", "Serial0/0/0", "r2", "Serial0/0/1"}));
+        QCOMPARE(saved.document->linkSnapshot.value(id).medium, QString("eSerial"));
+        const PktExport again = exportPacketTracer(o.t, *saved.document);
+        QCOMPARE(ptxml::diff(*saved.document->root, *again.document->root), QStringList());
+        // The file opens again with the cables.
+        Topology reopened;
+        const PktImport imported = importPacketTracerXml(saved.xml, reopened);
+        QVERIFY(imported.result.ok);
+        QCOMPARE(imported.document->linkKey.size(), qsizetype(7));
+    }
+    // Review Focus 5.
+    void deletingADeviceRemovesEverythingNamingIt()
+    {
+        Opened o(fixture(plainRouter(), moreAroundTheRouter()));
+        const int id = o.router->id();
+        // SAVE_REF_ID, PHYSICAL, 4 LINKs (FROM/TO/DCEDEV: 5), the NODE, 2 PDUs, 2 geographic lines
+        QCOMPARE(mentions(*o.original, "r", "{router}").size(), 12);
+        o.t.removeDevice(id);
+        PktExport saved;
+        o.save(&saved);
+        QCOMPARE(saved.warnings, QStringList());
+        const ptxml::Element &root = *saved.document->root;
+        QCOMPARE(mentions(root, "r", "{router}"), QStringList());
+        QVERIFY(!saved.document->device("r"));
+        QCOMPARE(root.child(u"NETWORK")->child(u"DEVICES")->all(u"DEVICE").size(), size_t(6)); // PD0 stays
+        QCOMPARE(root.child(u"NETWORK")->child(u"LINKS")->all(u"LINK").size(), size_t(2));      // PC0 and PC1 to the switch
+        QCOMPARE(countAll(root, u"GEOCONNECTIONITEM"), 1);
+        QCOMPARE(root.child(u"SCENARIOSET")->child(u"SCENARIO")->all(u"PDU").size(), size_t(1));
+        QVERIFY(nodeNamed(root, "{router2}"));
+        QVERIFY(!saved.document->deviceRef.contains(id));
+        QVERIFY(!saved.document->snapshot.contains(id));
+        for (const PtLinkKey &key : saved.document->linkKey)
+            QVERIFY(key.fromRef != "r" && key.toRef != "r");
+        QCOMPARE(saved.document->linkSnapshot.size(), saved.document->linkKey.size());
+        const PktExport again = exportPacketTracer(o.t, *saved.document);
+        QVERIFY(again.result.ok);
+        QCOMPARE(ptxml::diff(root, *again.document->root), QStringList());
+    }
+    void refusesDevicesAddedInNetSim()
+    {
+        Opened o;
+        Device *added = o.t.addDevice(DeviceKind::Pc, 10, 10);
+        added->name = "Desk";
+        const PktExport saved = exportPacketTracer(o.t, *o.import.document);
+        QVERIFY(!saved.result.ok);
+        QCOMPARE(saved.result.error, QString("Desk was added in NetSim; adding devices to Packet Tracer files comes in a later version"));
+        QVERIFY(saved.xml.isEmpty());
+    }
+    void refusesModuleChanges()
+    {
+        Opened o;
+        QVERIFY(o.t.setModule(*o.router, 0, "WIC-1T").ok);
+        Device *added = o.t.addDevice(DeviceKind::Pc, 10, 10);
+        added->name = "Desk";
+        const PktExport saved = exportPacketTracer(o.t, *o.import.document);
+        QVERIFY(!saved.result.ok);
+        QCOMPARE(saved.result.error.split('\n'),
+                 QStringList({"Gateway: module changes cannot be saved to Packet Tracer files yet",
+                              "Desk was added in NetSim; adding devices to Packet Tracer files comes in a later version"}));
+    }
+    // A module NetSim does not simulate leaves its slot empty in NetSim: as imported, that is no
+    // change. Fitting a module there is.
+    void unsimulatedModulesAreNoChange()
+    {
+        const QString port = portXml("eCopperFastEthernet");
+        const QStringList router = plainRouter();
+        Opened o(fixture(router).replace(tree1841().toUtf8(),
+                                         tree1841(slotXml("eInterfaceCard", "HWIC-4ESW", port + port + port + port)).toUtf8()));
+        QVERIFY(o.router);
+        QCOMPARE(o.router->moduleInSlot(1), QString());
+        QVERIFY(o.router->interface("FastEthernet0/1/0"));
+        QVERIFY(o.router->interface("FastEthernet0/1/0")->media == PortMedia::Other);
+        PktExport saved;
+        QCOMPARE(o.save(&saved), QStringList());
+        QVERIFY(saved.result.ok);
+        QVERIFY(o.t.setModule(*o.router, 1, "WIC-1T").ok);
+        const PktExport refused = exportPacketTracer(o.t, *o.import.document);
+        QCOMPARE(refused.result.error, QString("Gateway: module changes cannot be saved to Packet Tracer files yet"));
+    }
+    void warnsAboutAnnotations()
+    {
+        Opened o;
+        QCOMPARE(exportPacketTracer(o.t, *o.import.document).warnings, QStringList());
+        const PktExport saved = exportPacketTracer(o.t, *o.import.document, 2);
+        QVERIFY(saved.result.ok);
+        QCOMPARE(saved.warnings, QStringList({"Boxes and text notes are not saved in Packet Tracer files"}));
     }
     // Optional: PKT_SAMPLE names a real Packet Tracer file (or its decoded XML); a save without
     // edits must not change it.
@@ -807,6 +1088,58 @@ private slots:
         QVERIFY(route > 0);
         qInfo().noquote() << "  placed:" << lines.mid(route - 2, 5).join(" | ");
         QVERIFY(lines[route - 1].startsWith("ip route") || lines[route - 1] == "ip classless");
+    }
+    // Optional, with PKT_SAMPLE: one router–switch cable removed and another switch deleted. Only
+    // removals follow, and nothing names the switch afterwards.
+    void realFileCableAndDeviceRemoval()
+    {
+        const QByteArray path = qgetenv("PKT_SAMPLE");
+        if (path.isEmpty())
+            QSKIP("PKT_SAMPLE not set");
+        QFile file(QString::fromLocal8Bit(path));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray data = file.readAll();
+        Topology t;
+        const PktImport import = data.trimmed().startsWith('<') ? importPacketTracerXml(data, t) : importPacketTracerFile(data, t);
+        QVERIFY2(import.result.ok, qPrintable(import.result.error));
+        const PktDocument &doc = *import.document;
+        const auto isSwitch = [](const Device *d) { return d->kind() == DeviceKind::Switch || d->kind() == DeviceKind::MultilayerSwitch; };
+        Link *cable = nullptr;
+        for (const auto &l : t.links()) {
+            const Device *a = l->a->device, *b = l->b->device;
+            if (!cable && doc.linkKey.contains(l->id)
+                && ((a->kind() == DeviceKind::Router && isSwitch(b)) || (b->kind() == DeviceKind::Router && isSwitch(a))))
+                cable = l.get();
+        }
+        if (!cable)
+            QSKIP("no router-switch cable in the file");
+        const Device *cabled = isSwitch(cable->a->device) ? cable->a->device : cable->b->device;
+        Device *doomed = nullptr;
+        for (const auto &d : t.devices()) {
+            if (!doomed && isSwitch(d.get()) && d.get() != cabled && doc.device(doc.deviceRef.value(d->id())))
+                doomed = d.get();
+        }
+        if (!doomed)
+            QSKIP("no second switch in the file");
+        const QString ref = doc.deviceRef.value(doomed->id());
+        qInfo().noquote() << "removed cable" << cable->a->device->name << cable->a->name << "-" << cable->b->device->name
+                          << cable->b->name << "| deleted" << doomed->name << ref;
+        t.removeLink(cable->id);
+        t.removeDevice(doomed->id());
+        const PktExport saved = exportPacketTracer(t, doc);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QString error;
+        const auto written = ptxml::parse(saved.xml, &error);
+        QVERIFY2(written, qPrintable(error));
+        const QStringList diff = ptxml::diff(*doc.root, *written);
+        for (const QString &line : diff)
+            qInfo().noquote() << " " << line;
+        QCOMPARE(saved.warnings, QStringList());
+        for (const QString &line : diff)
+            QVERIFY2(line.endsWith(": removed"), qPrintable(line));
+        QCOMPARE(mentions(*written, ref, {}), QStringList());
+        const QString physical = doc.device(ref)->child(u"WORKSPACE")->textOf(u"PHYSICAL");
+        QCOMPARE(mentions(*written, physical, physical.section(',', -1)), QStringList());
     }
 };
 

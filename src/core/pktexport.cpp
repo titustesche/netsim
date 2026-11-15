@@ -443,16 +443,28 @@ struct ConfigEditor {
         // The old lines, found in the file.
         std::vector<std::pair<QString, Element *>> removed; // kind, line
         QSet<Element *> claimed;
+        QSet<QString> unmatchedKinds; // kinds whose old line the file spells another way
         for (const QString &line : was) {
             if (now.contains(line))
                 continue;
             if (Element *element = find(line, claimed)) {
                 claimed.insert(element);
                 removed.emplace_back(lineKind(configKey(line)), element);
-            } else if (unmatched && configKey(line) != u"no ip address") { // its absence says the same
-                *unmatched << (global ? line.trimmed() : header + ": " + line.trimmed());
+                continue;
             }
+            unmatchedKinds.insert(lineKind(configKey(line)));
+            if (unmatched && configKey(line) != u"no ip address") // its absence says the same
+                *unmatched << (global ? line.trimmed() : header + ": " + line.trimmed());
         }
+        // The last line of a kind in this block (or among the globals).
+        const auto lastOfKind = [&](const QString &kind) -> Element * {
+            Element *last = nullptr;
+            for (Element *element : lines()) {
+                if (lineKind(configKey(element->text)) == kind)
+                    last = element;
+            }
+            return last;
+        };
 
         QHash<QString, Element *> placed; // new line -> its element
         for (int i = 0; i < int(now.size()); ++i) {
@@ -466,6 +478,14 @@ struct ConfigEditor {
                 placed.insert(line, same->second);
                 removed.erase(same);
                 continue;
+            }
+            // The old line of this kind is still there (spelled another way): the new one goes
+            // after it, so that it is the one IOS applies last.
+            if (unmatchedKinds.contains(kind)) {
+                if (Element *last = lastOfKind(kind)) {
+                    placed.insert(line, insertLine(indexOf(last) + 1, line));
+                    continue;
+                }
             }
             int index = -1;
             if (global) {
@@ -504,7 +524,26 @@ struct ConfigEditor {
         if (last >= 0)
             return last + 1;
         // Where Packet Tracer would print the first one.
-        if (group == u"ip route") {
+        const auto after = [&](const QStringList &keys) {
+            int found = -1;
+            for (int i = 0; i < count(); ++i) {
+                if (isGlobal(i) && keys.contains(this->key(i)))
+                    found = i;
+            }
+            return found < 0 ? -1 : found + 1;
+        };
+        if (key == u"ip routing") {
+            // Near the top: after "ip cef" (Packet Tracer prints it before "no ipv6 cef"), else
+            // after "hostname".
+            for (const QStringList &anchors : {QStringList{"ip cef", "no ip cef"}, QStringList{"no ipv6 cef"}}) {
+                if (const int index = after(anchors); index >= 0)
+                    return index;
+            }
+            for (int i = 0; i < count(); ++i) {
+                if (isGlobal(i) && lineGroup(this->key(i)) == u"hostname")
+                    return i + 1;
+            }
+        } else if (group == u"ip route") {
             for (int i = 0; i < count(); ++i) {
                 if (isGlobal(i) && this->key(i) == u"ip classless")
                     return i + 1;
@@ -664,7 +703,221 @@ void mergeRunningConfig(Element &runningConfig, const std::vector<ConfigBlock> &
     }
 }
 
-PktExport exportPacketTracer(const Topology &topology, const PktDocument &source)
+namespace {
+
+// Whether a device's modules differ from the ones it was imported (or last saved) with. A slot
+// that holds what the file holds counts as unchanged too.
+bool modulesChanged(const Device &dev, const OwnedState &snapshot, const Element *device)
+{
+    const Element *engine = device ? device->child(u"ENGINE") : nullptr;
+    const std::vector<QString> file = engine ? ptFittedModules(*engine) : std::vector<QString>();
+    const std::vector<QString> &now = dev.modules();
+    const std::vector<QString> &was = snapshot.modules;
+    for (size_t slot = 0; slot < std::max(now.size(), was.size()); ++slot) {
+        const QString module = slot < now.size() ? now[slot] : QString();
+        const auto same = [&](const std::vector<QString> &other) {
+            return slot < other.size() && module.compare(other[slot], Qt::CaseInsensitive) == 0;
+        };
+        if (!same(was) && !same(file))
+            return true;
+    }
+    return false;
+}
+
+// The elements under `root` named `name`, depth first.
+void collect(Element &root, QStringView name, std::vector<Element *> &found)
+{
+    for (const auto &child : root.children) {
+        if (child->name == name)
+            found.push_back(child.get());
+        collect(*child, name, found);
+    }
+}
+
+// Removes a device's DEVICE and every element that names it: its LINKs (by save reference, also
+// those to devices NetSim does not show), its physical NODE, the geographic view's lines to it
+// and the scenario PDUs from or to it.
+void deleteDevice(Element &root, Element &device, const QString &ref)
+{
+    const Element *workspace = device.child(u"WORKSPACE");
+    const QString physical = workspace ? workspace->textOf(u"PHYSICAL") : QString();
+    Element *network = root.child(u"NETWORK");
+    if (Element *links = network ? network->child(u"LINKS") : nullptr) {
+        for (Element *link : links->all(u"LINK")) {
+            const Element *cable = link->child(u"CABLE");
+            if (cable && (cable->textOf(u"FROM") == ref || cable->textOf(u"TO") == ref || cable->textOf(u"DCEDEV") == ref))
+                links->remove(link);
+        }
+    }
+    if (!physical.isEmpty()) {
+        if (Element *workspaces = root.child(u"PHYSICALWORKSPACE")) {
+            if (Element *node = nodeWithUuid(*workspaces, physical.section(',', -1).trimmed()); node && node->parent)
+                node->parent->remove(node);
+        }
+        std::vector<Element *> lines;
+        collect(root, u"GEOCONNECTIONITEM", lines);
+        for (Element *line : lines) {
+            if (line->parent && (line->textOf(u"PhysicalObject1") == physical || line->textOf(u"PhysicalObject2") == physical))
+                line->parent->remove(line);
+        }
+    }
+    if (Element *scenarios = root.child(u"SCENARIOSET")) {
+        for (Element *scenario : scenarios->all(u"SCENARIO")) {
+            for (Element *pdu : scenario->all(u"PDU")) {
+                const Element *destination = pdu->child(u"DESTINATION");
+                if (pdu->textOf(u"SOURCE") == ref || (destination && destination->attribute(u"device") == ref))
+                    scenario->remove(pdu);
+            }
+        }
+    }
+    if (device.parent)
+        device.parent->remove(&device);
+}
+
+// Packet Tracer 9's colour for a cable in the geographic view.
+QString cableColor(const OwnedLink &link)
+{
+    if (link.medium == u"eCopper")
+        return link.cableType == u"eCrossOver" ? QStringLiteral("#f7990d") : QStringLiteral("#6ba72e");
+    if (link.medium == u"eFiber")
+        return QStringLiteral("#f7990d");
+    if (link.medium == u"eSerial")
+        return QStringLiteral("#1e59a5");
+    return {};
+}
+
+// Writes cables that were removed, retyped or added since the snapshot.
+struct CableWriter {
+    const Topology &topology;
+    PktDocument &document;
+    QStringList &warnings;
+
+    void warn(const QString &message)
+    {
+        if (!warnings.contains(message))
+            warnings << message;
+    }
+    Element *links()
+    {
+        Element *network = document.root->child(u"NETWORK");
+        if (!network)
+            return nullptr;
+        if (Element *existing = network->child(u"LINKS"))
+            return existing;
+        return &network->append(QStringLiteral("LINKS"));
+    }
+
+    void write()
+    {
+        QSet<int> current;
+        for (const auto &link : topology.links()) {
+            if (link->type != CableType::Wireless)
+                current.insert(link->id);
+        }
+        // Removed first: a cable plugged back into the same ports is a new LINK of the same key.
+        for (const int id : document.linkSnapshot.keys()) {
+            if (current.contains(id))
+                continue;
+            if (Element *element = document.link(document.linkSnapshot.value(id).key); element && element->parent)
+                element->parent->remove(element);
+            document.linkSnapshot.remove(id);
+            document.linkKey.remove(id);
+        }
+        for (const auto &link : topology.links()) {
+            if (link->type == CableType::Wireless)
+                continue;
+            if (const auto was = document.linkSnapshot.constFind(link->id); was != document.linkSnapshot.constEnd())
+                retype(*link, *was);
+            else
+                add(*link);
+        }
+    }
+
+    QString where(const Link &link) const
+    {
+        return QString("%1 %2 and %3 %4").arg(link.a->device->name, link.a->name, link.b->device->name, link.b->name);
+    }
+
+    void retype(const Link &link, const OwnedLink &was)
+    {
+        OwnedLink now = ownedLink(link);
+        if (now.medium == was.medium && now.cableType == was.cableType)
+            return;
+        Element *element = document.link(was.key);
+        Element *cable = element ? element->child(u"CABLE") : nullptr;
+        if (!cable || !element->child(u"TYPE")) {
+            warn(QString("The cable between %1 is not in the file as NetSim read it; its new type is not saved").arg(where(link)));
+            return; // the snapshot keeps the old type: reported again next time
+        }
+        element->child(u"TYPE")->text = now.medium;
+        Element *type = cable->child(u"TYPE");
+        if (now.cableType.isEmpty() && type)
+            cable->remove(type);
+        else if (!now.cableType.isEmpty())
+            cable->setChildText(QStringLiteral("TYPE"), now.cableType);
+        // The geographic view's colour follows the type unless someone picked another.
+        if (Element *color = cable->child(u"GEO_VIEW_COLOR"); color && color->text == cableColor(was) && !cableColor(now).isEmpty())
+            color->text = cableColor(now);
+        now.key = was.key;
+        document.linkSnapshot.insert(link.id, now);
+    }
+
+    void add(const Link &link)
+    {
+        const OwnedLink owned = ownedLink(link);
+        const QString fromRef = document.deviceRef.value(link.a->device->id());
+        const QString toRef = document.deviceRef.value(link.b->device->id());
+        const Element *from = document.device(fromRef);
+        const Element *to = document.device(toRef);
+        if (!document.deviceRef.contains(link.a->device->id()) || !document.deviceRef.contains(link.b->device->id()))
+            return; // a device placed in NetSim: refused before
+        if (!from || !to || link.type == CableType::Placeholder || owned.medium.isEmpty()) {
+            warn(QString("The cable between %1 is not saved: NetSim cannot add it to the file").arg(where(link)));
+            return;
+        }
+        Element *list = links();
+        if (!list)
+            return;
+        const auto deviceAddress = [](const Element &device) {
+            const Element *workspace = device.child(u"WORKSPACE");
+            const Element *logical = workspace ? workspace->child(u"LOGICAL") : nullptr;
+            const QString address = logical ? logical->textOf(u"DEV_ADDR") : QString();
+            return address.isEmpty() ? QStringLiteral("0") : address;
+        };
+        // As Packet Tracer 9 writes a cable; the port addresses are its memory's, unknown here.
+        Element &element = list->append(QStringLiteral("LINK"));
+        element.append(QStringLiteral("TYPE"), owned.medium);
+        Element &cable = element.append(QStringLiteral("CABLE"));
+        cable.append(QStringLiteral("LENGTH"), QStringLiteral("1"));
+        cable.append(QStringLiteral("FUNCTIONAL"), QStringLiteral("true"));
+        cable.append(QStringLiteral("FROM"), fromRef);
+        cable.append(QStringLiteral("PORT"), link.a->name);
+        cable.append(QStringLiteral("TO"), toRef);
+        cable.append(QStringLiteral("PORT"), link.b->name);
+        cable.append(QStringLiteral("FROM_DEVICE_MEM_ADDR"), deviceAddress(*from));
+        cable.append(QStringLiteral("TO_DEVICE_MEM_ADDR"), deviceAddress(*to));
+        cable.append(QStringLiteral("FROM_PORT_MEM_ADDR"), QStringLiteral("0"));
+        cable.append(QStringLiteral("TO_PORT_MEM_ADDR"), QStringLiteral("0"));
+        cable.append(QStringLiteral("GEO_VIEW_COLOR"), cableColor(owned));
+        cable.append(QStringLiteral("IS_MANAGED_IN_RACK_VIEW"), QStringLiteral("false"));
+        if (!owned.cableType.isEmpty())
+            cable.append(QStringLiteral("TYPE"), owned.cableType);
+        if (link.type == CableType::Serial) {
+            // NetSim's serial cables have no DCE end of their own: the first end is it.
+            cable.append(QStringLiteral("DCEDEV"), fromRef);
+            cable.append(QStringLiteral("DCEPORT"), link.a->name);
+        }
+        const PtLinkKey key{fromRef, link.a->name, toRef, link.b->name};
+        document.linkKey.insert(link.id, key);
+        OwnedLink stored = owned;
+        stored.key = key;
+        document.linkSnapshot.insert(link.id, stored);
+    }
+};
+
+} // namespace
+
+PktExport exportPacketTracer(const Topology &topology, const PktDocument &source, int annotationCount)
 {
     PktExport out;
     out.document = source.clone();
@@ -672,6 +925,34 @@ PktExport exportPacketTracer(const Topology &topology, const PktDocument &source
     if (!document.root) {
         out.result = Result::fail("There is no Packet Tracer document to save into");
         return out;
+    }
+    // What phase 1 cannot write stops the save, naming every device concerned.
+    QStringList refused;
+    for (const auto &dev : topology.devices()) {
+        if (!document.deviceRef.contains(dev->id())) {
+            refused << QString("%1 was added in NetSim; adding devices to Packet Tracer files comes in a later version").arg(dev->name);
+            continue;
+        }
+        const auto snapshot = document.snapshot.constFind(dev->id());
+        if (snapshot != document.snapshot.constEnd()
+            && modulesChanged(*dev, *snapshot, document.device(document.deviceRef.value(dev->id()))))
+            refused << QString("%1: module changes cannot be saved to Packet Tracer files yet").arg(dev->name);
+    }
+    if (!refused.isEmpty()) {
+        out.result = Result::fail(refused.join('\n'));
+        out.document.reset();
+        return out;
+    }
+    // Devices deleted in NetSim, with everything naming them. Devices NetSim never showed (power
+    // distribution devices) are not in deviceRef and stay.
+    for (const int id : document.deviceRef.keys()) {
+        if (topology.device(id))
+            continue;
+        const QString ref = document.deviceRef.value(id);
+        if (Element *device = document.device(ref))
+            deleteDevice(*document.root, *device, ref);
+        document.deviceRef.remove(id);
+        document.snapshot.remove(id);
     }
     QHash<QString, QString> renamed;
     for (const auto &dev : topology.devices()) {
@@ -684,6 +965,7 @@ PktExport exportPacketTracer(const Topology &topology, const PktDocument &source
         writer.write();
         document.snapshot.insert(dev->id(), writer.stored);
     }
+    CableWriter{topology, document, out.warnings}.write();
     // In one pass, so that two devices that swapped names swap here too.
     if (Element *ports = document.root->child(u"EXT_PORT_MGR"); ports && !renamed.isEmpty()) {
         for (Element *context : ports->all(u"CONTEXT")) {
@@ -692,6 +974,8 @@ PktExport exportPacketTracer(const Topology &topology, const PktDocument &source
                 name->text = renamed.value(name->text.trimmed());
         }
     }
+    if (annotationCount > 0)
+        out.warnings << QStringLiteral("Boxes and text notes are not saved in Packet Tracer files");
     out.xml = ptxml::write(*document.root);
     return out;
 }
