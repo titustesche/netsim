@@ -428,10 +428,12 @@ Item {
         border.color: Theme.border
         border.width: 1
 
+        readonly property bool placeholder: root.selectedLink !== null && root.selectedLink.placeholder === true
         component PortPicker: ComboBox {
             id: picker
             property int deviceId: -1
             property string current: ""
+            enabled: !cableBar.placeholder // a cable NetSim does not simulate can only be removed
             implicitWidth: 170
             implicitHeight: 30
             font.pixelSize: 12
@@ -464,8 +466,15 @@ Item {
                 text: root.selectedLink && topology.device(root.selectedLink.b) ? topology.device(root.selectedLink.b).name : ""
                 color: Theme.text; font.pixelSize: 12; font.weight: Font.Medium
             }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: cableBar.placeholder
+                text: root.selectedLink ? "Not simulated yet" + (root.selectedLink.ptMedium ? ": " + root.selectedLink.ptMedium : "") : ""
+                color: Theme.textMuted; font.pixelSize: 12
+            }
             ComboBox {
                 id: cablePicker
+                visible: !cableBar.placeholder
                 anchors.verticalCenter: parent.verticalCenter
                 implicitWidth: 190
                 implicitHeight: 30

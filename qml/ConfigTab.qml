@@ -14,6 +14,8 @@ Flickable {
     readonly property bool hasArp: kind === "pc" || canRoute || kind === "switch"
     // Devices whose ports are listed compactly: switches, hubs, layer 3 switches.
     readonly property bool portList: kind === "switch" || kind === "hub" || kind === "l3switch"
+    // Ports NetSim keeps but does not simulate: all of a placeholder's, a router's console, ...
+    readonly property var otherPorts: device ? device.interfaces.filter(i => i.media === "other") : []
     signal failed(string message)
     property bool showAllPorts: false
 
@@ -272,6 +274,23 @@ Flickable {
         width: root.width - 28
         spacing: 8
 
+        // ---------- Placeholder: kept from a Packet Tracer file, not simulated ----------
+        Card {
+            visible: root.kind === "placeholder"
+            Text {
+                Layout.fillWidth: true
+                text: root.device ? root.device.notSimulated : ""
+                color: Theme.text; font.pixelSize: Theme.fontSize; font.weight: Font.Medium
+                wrapMode: Text.WordWrap
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "NetSim keeps this device, its ports and its cables so that nothing of the Packet Tracer file is lost. "
+                      + "It can be renamed, moved and deleted; frames do not reach it."
+                color: Theme.textMuted; font.pixelSize: Theme.smallFont; wrapMode: Text.WordWrap
+            }
+        }
+
         // ---------- PC ----------
         SectionTitle { text: "Network settings"; visible: root.kind === "pc" }
         Card {
@@ -470,6 +489,7 @@ Flickable {
                 required property int index
                 readonly property var iface: root.device && root.kind === "router" && index < root.device.interfaces.length
                                              ? root.device.interfaces[index] : null
+                visible: iface !== null && iface.media !== "other" // listed under "Not simulated yet"
                 readonly property bool sub: iface !== null && iface.subinterface
                 // Subinterfaces are indented under their port.
                 Layout.leftMargin: sub ? 18 : 0
@@ -603,7 +623,8 @@ Flickable {
                 color: Theme.textMuted; font.pixelSize: Theme.smallFont; wrapMode: Text.WordWrap
             }
             Text {
-                visible: root.portList && !root.showAllPorts && !root.device.interfaces.some(i => !i.virtual && (i.connected || i.routable))
+                visible: root.portList && !root.showAllPorts
+                         && !root.device.interfaces.some(i => !i.virtual && i.media !== "other" && (i.connected || i.routable))
                 text: "No ports are cabled yet."
                 color: Theme.textMuted; font.pixelSize: Theme.smallFont
             }
@@ -615,7 +636,7 @@ Flickable {
                     readonly property var iface: root.device && root.portList && index < root.device.interfaces.length
                                                  ? root.device.interfaces[index] : null
                     // Physical ports only; VLAN interfaces have their own section.
-                    visible: iface && !iface.virtual
+                    visible: iface && !iface.virtual && iface.media !== "other"
                              && (root.showAllPorts || iface.connected || iface.routable || iface.trunk || iface.accessVlan !== 1)
                     Layout.fillWidth: true
                     spacing: 4
@@ -687,8 +708,36 @@ Flickable {
             Btn {
                 visible: root.portList
                 text: root.showAllPorts ? "Show cabled ports only"
-                                        : "Show all " + (root.device ? root.device.interfaces.filter(i => !i.virtual).length : 0) + " ports"
+                                        : "Show all " + (root.device ? root.device.interfaces.filter(i => !i.virtual && i.media !== "other").length : 0) + " ports"
                 onClicked: root.showAllPorts = !root.showAllPorts
+            }
+        }
+
+        // ---------- Ports NetSim keeps but does not simulate (read-only) ----------
+        SectionTitle {
+            text: root.kind === "placeholder" ? "Ports" : "Not simulated yet"
+            visible: root.kind === "placeholder" || root.otherPorts.length > 0
+        }
+        Card {
+            visible: root.kind === "placeholder" || root.otherPorts.length > 0
+            Text {
+                visible: root.otherPorts.length === 0
+                text: "No ports."
+                color: Theme.textMuted; font.pixelSize: Theme.smallFont
+            }
+            Repeater {
+                model: root.otherPorts
+                RowLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text { text: modelData.name; color: Theme.text; font.family: Theme.mono; font.pixelSize: 12 }
+                    Text {
+                        Layout.fillWidth: true
+                        text: modelData.peer !== "" ? "→ " + modelData.peer : "not cabled"
+                        color: Theme.textMuted; font.pixelSize: Theme.smallFont; elide: Text.ElideRight
+                    }
+                }
             }
         }
 

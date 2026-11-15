@@ -2,6 +2,7 @@
 
 #include "core/multilayerswitch.h"
 #include "core/pc.h"
+#include "core/placeholder.h"
 #include "core/router.h"
 #include "core/switch.h"
 
@@ -21,6 +22,7 @@ static QString kindName(DeviceKind kind)
     case DeviceKind::Hub: return "hub";
     case DeviceKind::MultilayerSwitch: return "l3switch";
     case DeviceKind::AccessPoint: return "accesspoint";
+    case DeviceKind::Placeholder: return "placeholder";
     }
     return {};
 }
@@ -33,6 +35,7 @@ static std::optional<DeviceKind> kindFromName(const QString &name)
     if (name == "hub") return DeviceKind::Hub;
     if (name == "l3switch") return DeviceKind::MultilayerSwitch;
     if (name == "accesspoint") return DeviceKind::AccessPoint;
+    if (name == "placeholder") return DeviceKind::Placeholder;
     return std::nullopt;
 }
 
@@ -97,6 +100,22 @@ static bool dhcpFromJson(const QJsonObject &json, DhcpServer &server)
     return true;
 }
 
+static QJsonArray linesToJson(const QStringList &lines)
+{
+    QJsonArray out;
+    for (const QString &line : lines)
+        out.append(line);
+    return out;
+}
+
+static QStringList linesFromJson(const QJsonValue &value)
+{
+    QStringList out;
+    for (const QJsonValue &line : value.toArray())
+        out << line.toString();
+    return out;
+}
+
 QJsonObject toJson(const Topology &topology)
 {
     QJsonArray devices;
@@ -104,7 +123,12 @@ QJsonObject toJson(const Topology &topology)
         QJsonObject d;
         d["id"] = dev->id();
         d["kind"] = kindName(dev->kind());
-        d["model"] = dev->model().id;
+        if (const auto *placeholder = dynamic_cast<const PlaceholderDevice *>(dev.get())) {
+            d["ptType"] = placeholder->ptType;
+            d["ptModel"] = placeholder->ptModel;
+        } else {
+            d["model"] = dev->model().id;
+        }
         // Slot index -> module; a slot emptied of its default module is written as "".
         QJsonArray modules;
         for (int slot = 0; slot < dev->model().slotCount(); ++slot) {
@@ -144,6 +168,12 @@ QJsonObject toJson(const Topology &topology)
             QJsonObject i;
             i["name"] = iface->name;
             i["adminUp"] = iface->adminUp;
+            if (iface->media == PortMedia::Other) { // not one of the model's ports: made again when loading
+                i["media"] = portMediaName(iface->media);
+                i["ptType"] = iface->ptType;
+            }
+            if (!iface->extraConfig.isEmpty())
+                i["extraConfig"] = linesToJson(iface->extraConfig);
             if (!iface->description.isEmpty())
                 i["description"] = iface->description;
             if (multilayer && !iface->isVirtual())
@@ -215,6 +245,8 @@ QJsonObject toJson(const Topology &topology)
             if (!server.isEmpty())
                 d["dhcp"] = server;
         }
+        if (!dev->extraConfig.isEmpty())
+            d["extraConfig"] = linesToJson(dev->extraConfig);
         devices.append(d);
     }
 
@@ -232,6 +264,10 @@ QJsonObject toJson(const Topology &topology)
         link["a"] = end(l->a);
         link["b"] = end(l->b);
         link["cable"] = cableTypeName(l->type);
+        if (l->type == CableType::Placeholder) {
+            link["ptMedium"] = l->ptMedium;
+            link["ptCableType"] = l->ptCableType;
+        }
         links.append(link);
     }
 
@@ -559,13 +595,19 @@ static Result build(const QJsonObject &json, Topology &t)
         const int id = d["id"].toInt(-1);
         if (!kind || id <= 0)
             return Result::fail("Not a network file");
-        // Files from before device models existed only name the kind.
-        const DeviceModel *model = d.contains("model") ? findModel(d["model"].toString()) : defaultModel(*kind);
-        if (!model || model->kind != *kind)
-            return Result::fail(QString("Unknown device model %1").arg(d["model"].toString()));
-        Device *dev = t.addDeviceWithId(*model, id);
+        Device *dev = nullptr;
+        if (*kind == DeviceKind::Placeholder) {
+            dev = t.addPlaceholder(d["ptType"].toString(), d["ptModel"].toString(), id);
+        } else {
+            // Files from before device models existed only name the kind.
+            const DeviceModel *model = d.contains("model") ? findModel(d["model"].toString()) : defaultModel(*kind);
+            if (!model || model->kind != *kind)
+                return Result::fail(QString("Unknown device model %1").arg(d["model"].toString()));
+            dev = t.addDeviceWithId(*model, id);
+        }
         if (!dev)
             return Result::fail(QString("Duplicate device id %1").arg(id));
+        dev->extraConfig = linesFromJson(d["extraConfig"]);
         for (const QJsonValue &moduleValue : d["modules"].toArray()) {
             const QJsonObject m = moduleValue.toObject();
             const Result fitted = t.setModule(*dev, m["slot"].toInt(-1), m["module"].toString());
@@ -602,7 +644,9 @@ static Result build(const QJsonObject &json, Topology &t)
         for (const QJsonValue &ifaceValue : d["interfaces"].toArray()) {
             const QJsonObject i = ifaceValue.toObject();
             Interface *iface = dev->interface(i["name"].toString());
-            // Virtual interfaces are created from their description.
+            // Ports NetSim does not simulate, and virtual interfaces, are created from their description.
+            if (!iface && i["media"].toString() == portMediaName(PortMedia::Other) && !i["name"].toString().isEmpty())
+                iface = &dev->addOtherPort(i["name"].toString(), i["ptType"].toString());
             if (!iface && i.contains("svi") && mls)
                 mls->createVlanInterface(i["svi"].toInt(-1), &iface);
             if (!iface && i.contains("parent") && router) {
@@ -616,6 +660,7 @@ static Result build(const QJsonObject &json, Topology &t)
                 return Result::fail(QString("Unknown interface %1 in device %2")
                                         .arg(i["name"].toString(), dev->name));
             iface->adminUp = i["adminUp"].toBool(iface->adminUp);
+            iface->extraConfig = linesFromJson(i["extraConfig"]);
             iface->description = i["description"].toString();
             iface->clockRate = quint32(i["clockRate"].toInteger(0));
             iface->ssid = i["ssid"].toString();
@@ -690,6 +735,11 @@ static Result build(const QJsonObject &json, Topology &t)
         }
         if (!ends[0] || !ends[1])
             return Result::fail("Link refers to unknown device or interface");
+        if (l["cable"].toString() == cableTypeName(CableType::Placeholder)) {
+            if (!t.connectPlaceholder(*ends[0], *ends[1], l["ptMedium"].toString(), l["ptCableType"].toString()))
+                return Result::fail("Link refers to unknown device or interface");
+            continue;
+        }
         // Files from before cable types existed get the right cable automatically.
         std::optional<CableType> cable;
         if (l.contains("cable")) {

@@ -13,6 +13,7 @@ QString portMediaName(PortMedia media)
     case PortMedia::Fiber: return "fibre";
     case PortMedia::Serial: return "serial";
     case PortMedia::Wireless: return "wireless";
+    case PortMedia::Other: return "other";
     }
     return {};
 }
@@ -335,6 +336,21 @@ const DeviceModel *findModel(const QString &id)
     return nullptr;
 }
 
+const DeviceModel &placeholderModel()
+{
+    static const DeviceModel model = [] {
+        DeviceModel m;
+        m.id = "Placeholder";
+        m.displayName = "Not simulated";
+        m.description = "A Packet Tracer device NetSim keeps but does not simulate yet";
+        m.kind = DeviceKind::Placeholder;
+        m.icon = "placeholder";
+        m.hostnamePrefix = "Device";
+        return m;
+    }();
+    return model;
+}
+
 const DeviceModel *defaultModel(DeviceKind kind)
 {
     switch (kind) {
@@ -344,6 +360,7 @@ const DeviceModel *defaultModel(DeviceKind kind)
     case DeviceKind::Hub: return findModel("Hub-PT");
     case DeviceKind::MultilayerSwitch: return findModel("3560-24PS");
     case DeviceKind::AccessPoint: return findModel("AccessPoint-PT");
+    case DeviceKind::Placeholder: return nullptr;
     }
     return nullptr;
 }

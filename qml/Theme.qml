@@ -47,7 +47,8 @@ QtObject {
     // `icon` is one of pc | laptop | server | hub | switch | l3switch | router.
     function deviceColor(icon) {
         return icon === "router" ? router : icon === "l3switch" ? l3
-             : (icon === "switch" || icon === "hub" || icon === "accesspoint") ? sw : pc
+             : (icon === "switch" || icon === "hub" || icon === "accesspoint") ? sw
+             : icon === "placeholder" ? textMuted : pc
     }
     function cableColor(cable) {
         return cable === "fiber" ? fibre : cable === "serial" ? serial : textMuted

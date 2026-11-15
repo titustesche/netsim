@@ -111,6 +111,9 @@ QVariantList TopologyController::links() const
         m["aUp"] = l->a->isUp();
         m["bUp"] = l->b->isUp();
         m["wireless"] = l->type == CableType::Wireless;
+        // Kept from a Packet Tracer file but not simulated: drawn dashed grey, only removable.
+        m["placeholder"] = l->type == CableType::Placeholder;
+        m["ptMedium"] = l->ptMedium;
         m["cable"] = cableTypeName(l->type);
         m["cableName"] = cableTypeDisplayName(l->type);
         m["cableOk"] = l->compatible();
@@ -220,6 +223,10 @@ QString TopologyController::connectDevices(int a, int b, const QString &cable)
         return "Unknown device";
     if (da == db)
         return "Cannot connect a device to itself";
+    for (const Device *d : {da, db}) {
+        if (d->kind() == DeviceKind::Placeholder)
+            return QString("%1 is not simulated yet: it cannot be cabled in NetSim").arg(d->name);
+    }
     bool known = false;
     const std::optional<CableType> type = parseCable(cable, &known);
     if (!known)
@@ -252,6 +259,8 @@ QString TopologyController::setLinkPort(int linkId, int deviceId, const QString 
     Device *dev = m_topology.device(deviceId);
     if (!link || !dev)
         return "Unknown cable";
+    if (link->type == CableType::Placeholder)
+        return "This cable is not simulated yet: it can only be removed";
     Interface *moving = link->a->device == dev ? link->a : link->b->device == dev ? link->b : nullptr;
     Interface *target = dev->interface(interfaceName);
     if (!moving || !target)
@@ -281,7 +290,7 @@ QStringList TopologyController::freePorts(int deviceId) const
     QStringList ports;
     if (const Device *dev = m_topology.device(deviceId)) {
         for (const auto &iface : dev->interfaces()) {
-            if (!iface->link && !iface->isVirtual())
+            if (!iface->link && !iface->isVirtual() && iface->media != PortMedia::Other)
                 ports << iface->name;
         }
     }

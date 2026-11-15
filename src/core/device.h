@@ -17,9 +17,13 @@ class IpStack;
 
 // Wireless is not a cable: such links are made and removed by the topology as
 // computers come into range of an access point.
-enum class CableType { CopperStraight, CopperCross, Fiber, Serial, Wireless };
-QString cableTypeName(CableType type);        // "straight", "cross", "fiber", "serial" (file format)
-QString cableTypeDisplayName(CableType type); // "straight-through", "crossover", "fibre", "serial"
+// Placeholder: a Packet Tracer cable NetSim keeps but does not simulate (console, octal,
+// coaxial, phone line, USB, IoT, ... or any cable to a placeholder device). It joins ports
+// of any media; no frame ever crosses it.
+enum class CableType { CopperStraight, CopperCross, Fiber, Serial, Wireless, Placeholder };
+QString cableTypeName(CableType type);        // "straight", "cross", "fiber", "serial", ... (file format)
+QString cableTypeDisplayName(CableType type); // "straight-through", "crossover", "fibre", "serial", ...
+// The cables a user may choose by name; never Wireless or Placeholder.
 std::optional<CableType> cableTypeFromName(const QString &name);
 PortMedia cableMedia(CableType type);
 
@@ -31,14 +35,19 @@ struct Link {
     Interface *b = nullptr;
     Simulator::OwnerId owner = 0;
     CableType type = CableType::CopperStraight;
+    // Placeholder cables: Packet Tracer's medium (LINK/TYPE, e.g. "eConsole") and cable type
+    // (CABLE/TYPE), kept as they were.
+    QString ptMedium;
+    QString ptCableType;
     // Whether this is the right cable for the two ports. A wrong cable can be plugged
-    // in (straight-through where a crossover is needed) but the link stays down.
+    // in (straight-through where a crossover is needed) but the link stays down. A
+    // placeholder cable is always right: it carries nothing anyway.
     bool compatible() const;
 };
 
 // The cable that makes a working link between two ports, or nullopt when their media
-// differ (no cable fits both). Copper: like devices need a crossover, unlike devices
-// a straight-through cable.
+// differ (no cable fits both) or are not simulated (Other). Copper: like devices need a
+// crossover, unlike devices a straight-through cable.
 std::optional<CableType> autoCable(const Interface &a, const Interface &b);
 
 enum class SwitchportMode { Access, Trunk };
@@ -83,6 +92,11 @@ public:
     // A port NetSim adds for its own simulation (an access point's association ports): not
     // one of the model's ports, never written to a file.
     bool internal = false;
+    // Packet Tracer's PORT/TYPE ("eCopperFastEthernet", "eConsole", ...), when known.
+    QString ptType;
+    // Configuration lines of this interface NetSim does not understand ("ip nat inside"),
+    // kept verbatim (leading space included) in file order.
+    QStringList extraConfig;
     quint32 clockRate = 0; // serial ports; informational
     // DHCP relay ("ip helper-address"): broadcasts from clients on this interface are
     // passed on to this server.
@@ -101,7 +115,8 @@ public:
     Interface *peer() const;
     // Operational state: enabled here, cabled with the right cable, enabled at the far end.
     bool isUp() const;
-    // Forwards frames at layer 2 (switch, hub, or switchport of a multilayer switch).
+    // Forwards frames at layer 2 (switch, hub, or switchport of a multilayer switch); never
+    // a port of Other media.
     bool isBridging() const;
     // "Gi0/0", "Fa0/1"
     QString shortName() const;
@@ -123,10 +138,16 @@ public:
     QString hostname; // IOS hostname (`hostname` line of the config)
     double x = 0;
     double y = 0;
+    // Global configuration lines NetSim does not understand (NAT, OSPF, ACLs, whole unknown
+    // interface blocks such as "interface Vlan1" and its lines), verbatim, in file order.
+    QStringList extraConfig;
 
     const std::vector<std::unique_ptr<Interface>> &interfaces() const { return m_interfaces; }
     Interface *interface(const QString &name) const;
     Interface *firstFreeInterface() const;
+    // Adds a port NetSim keeps but does not simulate (Other media; e.g. a router's "Console",
+    // or a port of a module NetSim cannot simulate). It carries placeholder cables only.
+    Interface &addOtherPort(const QString &name, const QString &ptType);
 
     // The IP side of the device, if it has one (PCs, routers, multilayer switches).
     virtual IpStack *ipStack() { return nullptr; }

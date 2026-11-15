@@ -435,6 +435,33 @@ private slots:
             rs.execute(cmd);
         QVERIFY(rc.take().contains("% Invalid input"));
     }
+    void runningConfigKeepsUnknownLines()
+    {
+        Topology t;
+        Router *r = addRouter(t);
+        configure(r, 0, "10.0.0.1", 24);
+        r->addStaticRoute(Ipv4Network(ip("10.9.0.0"), 16), ip("10.0.0.2"));
+        r->extraConfig = {"ip nat inside source list 1 interface GigabitEthernet0/1 overload",
+                          "access-list 1 permit 10.0.0.0 0.0.0.255"};
+        port(r, 0).extraConfig = {" ip nat inside"};
+        r->addOtherPort("Console", "eConsole"); // not an IOS interface
+        IosSession s(*r);
+        Console c;
+        c.attach(s);
+        s.execute("en");
+        c.take();
+        s.execute("show running-config");
+        const QString text = c.take();
+        QVERIFY2(text.contains("interface GigabitEthernet0/0\n ip address 10.0.0.1 255.255.255.0\n ip nat inside\n!\n"),
+                 qPrintable(text));
+        QVERIFY2(text.endsWith("ip route 10.9.0.0 255.255.0.0 10.0.0.2\n!\n"
+                               "ip nat inside source list 1 interface GigabitEthernet0/1 overload\n"
+                               "access-list 1 permit 10.0.0.0 0.0.0.255\n!\nend\n"),
+                 qPrintable(text));
+        QVERIFY(!text.contains("Console"));
+        s.execute("show ip interface brief");
+        QVERIFY(!c.take().contains("Console"));
+    }
 };
 
 QTEST_APPLESS_MAIN(TestIos)

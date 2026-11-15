@@ -14,6 +14,8 @@ struct Diagnostic {
     QString message;
 };
 
+class PlaceholderDevice;
+
 class Topology {
 public:
     Topology();
@@ -29,6 +31,10 @@ public:
     Device *addDevice(DeviceKind kind, double x = 0, double y = 0);
     // Used when loading a file. Returns nullptr if the id is taken.
     Device *addDeviceWithId(const DeviceModel &model, int id);
+    // A device NetSim keeps but does not simulate. Without an id it gets the next free one, is
+    // named after its type ("Cloud1") and the change is announced; with an id (loading a file)
+    // it returns nullptr if the id is taken.
+    PlaceholderDevice *addPlaceholder(const QString &ptType, const QString &ptModel, int id = 0);
     Device *device(int id) const;
     const std::vector<std::unique_ptr<Device>> &devices() const { return m_devices; }
     void removeDevice(int id);
@@ -37,10 +43,16 @@ public:
     // whose connector does not fit a port is refused; a copper cable of the wrong kind
     // (straight-through vs crossover) is accepted but the link stays down.
     Result connect(Interface &a, Interface &b, std::optional<CableType> type = std::nullopt);
-    // Replaces the cable of an existing link (nullopt = choose automatically).
+    // A cable NetSim keeps but does not simulate, with Packet Tracer's medium and cable type.
+    // Joins ports of any media (each must be free, physical and on different devices); no
+    // frame ever crosses it.
+    Result connectPlaceholder(Interface &a, Interface &b, const QString &ptMedium, const QString &ptCableType);
+    // Replaces the cable of an existing link (nullopt = choose automatically). A placeholder
+    // cable cannot be replaced.
     Result setLinkCable(int id, std::optional<CableType> type);
     void removeLink(int id);
-    // First pair of free ports that `type` (or, without a type, any one cable) can join.
+    // First pair of free ports that `type` (or, without a type, any one cable) can join. Ports
+    // of Other media are never chosen.
     // On failure `error` says what is missing.
     std::optional<std::pair<Interface *, Interface *>> freePortPair(const Device &a, const Device &b,
                                                                     std::optional<CableType> type,
@@ -73,7 +85,10 @@ public:
     MacAddress allocateMac();
 
 private:
-    Result connectPorts(Interface &a, Interface &b, CableType type);
+    Result connectPorts(Interface &a, Interface &b, CableType type, const QString &ptMedium = {},
+                        const QString &ptCableType = {});
+    static Result checkEnds(const Interface &a, const Interface &b);
+    QString unusedName(const QString &prefix) const;
     bool updateWireless();
     bool m_notifying = false;
 

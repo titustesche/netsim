@@ -6,6 +6,7 @@
 #include "cli/pcshell.h"
 #include "core/multilayerswitch.h"
 #include "core/pc.h"
+#include "core/placeholder.h"
 #include "core/topology.h"
 #include "core/router.h"
 #include "core/switch.h"
@@ -44,6 +45,13 @@ DeviceObject::DeviceObject(Device *device, TopologyController *controller)
         m_kind = "router";
         session = std::make_unique<IosSession>(*device);
         break;
+    case DeviceKind::Placeholder: {
+        m_kind = "placeholder"; // kept, not simulated: a name and a position, nothing to configure
+        const auto *placeholder = static_cast<const PlaceholderDevice *>(device);
+        m_model = placeholder->ptModel;
+        m_notSimulated = QString("Not simulated yet: %1 %2").arg(placeholder->ptType, placeholder->ptModel).trimmed();
+        break;
+    }
     }
     if (session)
         m_terminal = new TerminalObject(std::move(session), device->kind() != DeviceKind::Pc, this);
@@ -99,7 +107,7 @@ QVariantList DeviceObject::interfaces() const
         m["media"] = portMediaName(iface->media);
         m["switchport"] = iface->switchport;
         // May this port carry an IP address?
-        m["routable"] = m_device->ipStack() != nullptr && !iface->switchport;
+        m["routable"] = m_device->ipStack() != nullptr && !iface->switchport && iface->media != PortMedia::Other;
         m["slot"] = iface->slot;
         // Virtual interfaces: a router subinterface or a switch's VLAN interface.
         m["virtual"] = iface->isVirtual();
@@ -226,6 +234,8 @@ QString DeviceObject::setAddress(const QString &interfaceName, const QString &ip
     Interface *iface = m_device->interface(interfaceName);
     if (!iface)
         return "Unknown interface";
+    if (iface->media == PortMedia::Other)
+        return QString("%1 is not simulated yet").arg(iface->name);
     Router *router = dynamic_cast<Router *>(m_device); // routers and layer 3 switches
     if (m_device->kind() != DeviceKind::Pc && !router)
         return "Switch ports have no IP address";

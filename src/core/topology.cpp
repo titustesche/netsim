@@ -2,6 +2,7 @@
 
 #include "core/multilayerswitch.h"
 #include "core/pc.h"
+#include "core/placeholder.h"
 #include "core/router.h"
 #include "core/switch.h"
 
@@ -105,6 +106,7 @@ static std::unique_ptr<Device> makeDevice(Topology &topology, const DeviceModel 
     case DeviceKind::Router: return std::make_unique<Router>(topology, id, model);
     case DeviceKind::MultilayerSwitch: return std::make_unique<MultilayerSwitch>(topology, id, model);
     case DeviceKind::AccessPoint: return std::make_unique<AccessPoint>(topology, id, model);
+    case DeviceKind::Placeholder: return std::make_unique<PlaceholderDevice>(topology, id);
     }
     return nullptr;
 }
@@ -119,17 +121,36 @@ Device *Topology::addDevice(const DeviceModel &model, double x, double y)
     Device *dev = addDeviceWithId(model, m_lastDeviceId + 1);
     dev->x = x;
     dev->y = y;
+    dev->name = unusedName(model.hostnamePrefix);
+    dev->hostname = dev->name;
+    notifyChanged();
+    return dev;
+}
+
+// The prefix plus the lowest number no device uses as its name or hostname.
+QString Topology::unusedName(const QString &prefix) const
+{
     for (int n = 1;; ++n) {
-        const QString candidate = model.hostnamePrefix + QString::number(n);
+        const QString candidate = prefix + QString::number(n);
         const bool taken = std::any_of(m_devices.begin(), m_devices.end(),
                                        [&](const auto &d) { return d->hostname == candidate || d->name == candidate; });
-        if (!taken) {
-            dev->name = candidate;
-            dev->hostname = candidate;
-            break;
-        }
+        if (!taken)
+            return candidate;
     }
-    notifyChanged();
+}
+
+PlaceholderDevice *Topology::addPlaceholder(const QString &ptType, const QString &ptModel, int id)
+{
+    const bool announce = id == 0;
+    auto *dev = static_cast<PlaceholderDevice *>(addDeviceWithId(placeholderModel(), announce ? m_lastDeviceId + 1 : id));
+    if (!dev)
+        return nullptr;
+    dev->ptType = ptType;
+    dev->ptModel = ptModel;
+    dev->name = unusedName(ptType.isEmpty() ? placeholderModel().hostnamePrefix : ptType);
+    dev->hostname = dev->name;
+    if (announce)
+        notifyChanged();
     return dev;
 }
 
@@ -174,7 +195,7 @@ void Topology::removeDevice(int id)
     notifyChanged();
 }
 
-Result Topology::connect(Interface &a, Interface &b, std::optional<CableType> type)
+Result Topology::checkEnds(const Interface &a, const Interface &b)
 {
     if (a.device == b.device)
         return Result::fail("Cannot connect a device to itself");
@@ -182,6 +203,28 @@ Result Topology::connect(Interface &a, Interface &b, std::optional<CableType> ty
         return Result::fail("Interface already connected");
     if (a.isVirtual() || b.isVirtual())
         return Result::fail("Only physical ports can be cabled");
+    return Result::success();
+}
+
+Result Topology::connectPlaceholder(Interface &a, Interface &b, const QString &ptMedium, const QString &ptCableType)
+{
+    if (const Result ends = checkEnds(a, b); !ends)
+        return ends;
+    if (a.media == PortMedia::Wireless || b.media == PortMedia::Wireless)
+        return Result::fail("Wireless ports take no cable");
+    return connectPorts(a, b, CableType::Placeholder, ptMedium, ptCableType);
+}
+
+Result Topology::connect(Interface &a, Interface &b, std::optional<CableType> type)
+{
+    if (const Result ends = checkEnds(a, b); !ends)
+        return ends;
+    if (type == CableType::Placeholder)
+        return Result::fail("A cable NetSim does not simulate cannot be chosen");
+    for (const Interface *end : {&a, &b}) {
+        if (end->media == PortMedia::Other)
+            return Result::fail(QString("%1 is not simulated yet: no cable NetSim simulates fits it").arg(end->name));
+    }
     if (a.media == PortMedia::Wireless || b.media == PortMedia::Wireless)
         return Result::fail("Wireless ports connect by themselves: set the same SSID on the computer and the access point");
     if (!type) {
@@ -200,10 +243,13 @@ Result Topology::connect(Interface &a, Interface &b, std::optional<CableType> ty
     return connectPorts(a, b, *type);
 }
 
-Result Topology::connectPorts(Interface &a, Interface &b, CableType type)
+Result Topology::connectPorts(Interface &a, Interface &b, CableType type, const QString &ptMedium,
+                              const QString &ptCableType)
 {
     auto link = std::make_unique<Link>();
     link->id = ++m_lastLinkId;
+    link->ptMedium = ptMedium;
+    link->ptCableType = ptCableType;
     link->a = &a;
     link->b = &b;
     link->type = type;
@@ -222,6 +268,10 @@ Result Topology::setLinkCable(int id, std::optional<CableType> type)
     Link *l = link(id);
     if (!l)
         return Result::fail("Unknown cable");
+    if (l->type == CableType::Placeholder)
+        return Result::fail("This cable is not simulated yet: it can only be removed");
+    if (type == CableType::Placeholder)
+        return Result::fail("That cable does not fit these ports");
     if (!type)
         type = autoCable(*l->a, *l->b);
     if (l->type == CableType::Wireless || !type || cableMedia(*type) != l->a->media || cableMedia(*type) != l->b->media)
@@ -243,12 +293,16 @@ std::optional<std::pair<Interface *, Interface *>> Topology::freePortPair(const 
                                                                           QString *error) const
 {
     bool aHasFree = false, bHasFree = false;
+    const auto usable = [&](const Interface &port) {
+        return !port.link && !port.isVirtual() && port.media != PortMedia::Wireless && port.media != PortMedia::Other
+            && (!type || port.media == cableMedia(*type));
+    };
     for (const auto &pa : a.interfaces()) {
-        if (pa->link || pa->isVirtual() || pa->media == PortMedia::Wireless || (type && pa->media != cableMedia(*type)))
+        if (!usable(*pa))
             continue;
         aHasFree = true;
         for (const auto &pb : b.interfaces()) {
-            if (pb->link || pb->isVirtual() || pb->media == PortMedia::Wireless || (type && pb->media != cableMedia(*type)))
+            if (!usable(*pb))
                 continue;
             bHasFree = true;
             if (pa->media == pb->media)
@@ -384,8 +438,8 @@ std::vector<Interface *> Topology::broadcastDomain(const Interface &start) const
         const Hop hop = frontier.back();
         frontier.pop_back();
         Interface *peer = hop.out->peer();
-        if (!peer)
-            continue;
+        if (!peer || hop.out->link->type == CableType::Placeholder)
+            continue; // no frame crosses a placeholder cable
         const Device *dev = peer->device;
         if (dev->kind() == DeviceKind::Hub) {
             const int key = -1 - (hop.tag ? int(*hop.tag) : 0);
@@ -412,6 +466,13 @@ std::vector<Interface *> Topology::broadcastDomain(const Interface &start) const
     return result;
 }
 
+// A cable frames cross: not a placeholder cable, which NetSim keeps but does not simulate.
+static bool simulatedLink(const Interface &iface)
+{
+    return iface.link && iface.link->type != CableType::Placeholder;
+}
+
+// Hints are about what NetSim simulates: placeholders and their cables never cause one.
 std::vector<Diagnostic> Topology::diagnostics() const
 {
     std::vector<Diagnostic> out;
@@ -423,7 +484,7 @@ std::vector<Diagnostic> Topology::diagnostics() const
                                               ? QString("The wireless card has no SSID: enter the network name of an access point")
                                               : QString("No access point offering \"%1\" is in range (or the key differs)").arg(iface->ssid)});
             }
-            if (iface->link && !iface->adminUp)
+            if (simulatedLink(*iface) && !iface->adminUp) // enabling it would change nothing otherwise
                 out.push_back({dev->id(), QString("%1 is cabled but administratively down").arg(iface->name)});
             if (!iface->hasAddress)
                 continue;
@@ -452,7 +513,7 @@ std::vector<Diagnostic> Topology::diagnostics() const
         }
         if (dev->kind() == DeviceKind::Pc && static_cast<const Pc *>(dev.get())->dhcpEnabled()) {
             const Pc *pc = static_cast<const Pc *>(dev.get());
-            if (pc->dhcp().state() == DhcpClient::Failed && pc->nic().link) {
+            if (pc->dhcp().state() == DhcpClient::Failed && simulatedLink(pc->nic())) {
                 out.push_back({dev->id(), QString("%1 got no answer from a DHCP server and gave itself %2. Its network needs "
                                                   "a DHCP pool, or a relay (helper address) on its router")
                                               .arg(dev->name, pc->nic().address.toString())});
@@ -462,7 +523,7 @@ std::vector<Diagnostic> Topology::diagnostics() const
         if (dev->kind() == DeviceKind::Pc) {
             const Pc *pc = static_cast<const Pc *>(dev.get());
             const Interface &nic = pc->nic();
-            if (nic.hasAddress && !pc->hasGateway && nic.link) {
+            if (nic.hasAddress && !pc->hasGateway && simulatedLink(nic)) {
                 // Only worth a hint when there is a router to use: an isolated LAN needs no gateway.
                 bool routerPresent = false;
                 for (Interface *other : broadcastDomain(nic))
@@ -476,7 +537,7 @@ std::vector<Diagnostic> Topology::diagnostics() const
                 if (!nic.network().contains(pc->gateway)) {
                     out.push_back({dev->id(), QString("Gateway %1 is outside the PC's subnet %2")
                                                   .arg(pc->gateway.toString(), nic.network().toString())});
-                } else if (nic.link) {
+                } else if (simulatedLink(nic)) {
                     bool found = false;
                     for (Interface *other : broadcastDomain(nic)) {
                         if (other->device->kind() != DeviceKind::Pc && other->hasAddress
@@ -505,6 +566,8 @@ std::vector<Diagnostic> Topology::diagnostics() const
     }
 
     for (const auto &l : m_links) {
+        if (l->type == CableType::Placeholder)
+            continue;
         const Interface *a = l->a;
         const Interface *b = l->b;
         if (!l->compatible()) {
@@ -525,6 +588,8 @@ std::vector<Diagnostic> Topology::diagnostics() const
 
     // VLAN mistakes on switch-to-switch and switch-to-router cables.
     for (const auto &l : m_links) {
+        if (l->type == CableType::Placeholder)
+            continue;
         const Interface *a = l->a;
         const Interface *b = l->b;
         const bool aSwitch = a->switchport, bSwitch = b->switchport;
@@ -581,6 +646,8 @@ std::vector<Diagnostic> Topology::diagnostics() const
         return parent[v] == v ? v : parent[v] = find(parent[v]);
     };
     for (const auto &l : m_links) {
+        if (l->type == CableType::Placeholder)
+            continue;
         const Device *a = l->a->device;
         const Device *b = l->b->device;
         if (!l->a->isBridging() || !l->b->isBridging())

@@ -16,13 +16,17 @@ Item {
     readonly property real ux: (bx - ax) / len
     readonly property real uy: (by - ay) / len
     readonly property bool wireless: link.wireless === true
+    // Kept from a Packet Tracer file, not simulated: dashed grey, no link lights.
+    readonly property bool placeholder: link.placeholder === true
     readonly property bool selected: !wireless && app.selectedLinkId === link.linkId
     // Distance of lights/labels from the device centre, shortened for very short cables.
     readonly property real lightAt: Math.min(46, len * 0.3)
 
-    // The cable. Crossover is dashed; fibre and serial have their own colours.
+    // The cable. Crossover is dashed; fibre and serial have their own colours; a placeholder
+    // cable is a fine grey dash.
     readonly property color cableColor: wireless ? Theme.accent : selected ? Theme.accent
                                        : link.cable === "fiber" || link.cable === "serial" ? Theme.cableColor(link.cable)
+                                       : placeholder && !hit.containsMouse ? Qt.alpha(Theme.textMuted, 0.7)
                                        : hit.containsMouse ? Theme.text : Theme.textMuted
     Shape {
         preferredRendererType: Shape.CurveRenderer
@@ -31,8 +35,8 @@ Item {
             strokeWidth: root.wireless ? 1.5 : (root.selected ? 3.5 : 2) + (root.link.cable === "serial" ? 1 : 0)
             fillColor: "transparent"
             capStyle: ShapePath.RoundCap
-            strokeStyle: root.link.cable === "cross" || root.wireless ? ShapePath.DashLine : ShapePath.SolidLine
-            dashPattern: root.wireless ? [1, 3] : [5, 4]
+            strokeStyle: root.link.cable === "cross" || root.wireless || root.placeholder ? ShapePath.DashLine : ShapePath.SolidLine
+            dashPattern: root.wireless ? [1, 3] : root.placeholder ? [2, 3] : [5, 4]
             startX: root.ax; startY: root.ay
             PathLine { x: root.bx; y: root.by }
         }
@@ -113,8 +117,8 @@ Item {
         }
     }
 
-    EndMarker { visible: !root.wireless; px: root.ax + root.ux * root.lightAt; py: root.ay + root.uy * root.lightAt; up: root.link.aUp }
-    EndMarker { visible: !root.wireless; px: root.bx - root.ux * root.lightAt; py: root.by - root.uy * root.lightAt; up: root.link.bUp }
+    EndMarker { visible: !root.wireless && !root.placeholder; px: root.ax + root.ux * root.lightAt; py: root.ay + root.uy * root.lightAt; up: root.link.aUp }
+    EndMarker { visible: !root.wireless && !root.placeholder; px: root.bx - root.ux * root.lightAt; py: root.by - root.uy * root.lightAt; up: root.link.bUp }
     // A switchport shows its VLAN role where an address would be: "trunk" or "VLAN 10".
     EndLabel { direction: 1; label: root.link.aIf; address: root.link.aLabel !== "" ? root.link.aLabel : (root.link.aVlan || "") }
     EndLabel { direction: -1; label: root.link.bIf; address: root.link.bLabel !== "" ? root.link.bLabel : (root.link.bVlan || "") }

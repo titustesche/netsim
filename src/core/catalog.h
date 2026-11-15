@@ -8,10 +8,14 @@
 
 namespace sim {
 
-enum class DeviceKind { Pc, Switch, Router, Hub, MultilayerSwitch, AccessPoint };
-enum class PortMedia { Copper, Fiber, Serial, Wireless };
+// Placeholder: a Packet Tracer device NetSim keeps but does not simulate (a cloud, an IoT
+// thing, a phone, ...). It has no catalog model and is never offered in the palette.
+enum class DeviceKind { Pc, Switch, Router, Hub, MultilayerSwitch, AccessPoint, Placeholder };
+// Other: a port NetSim keeps but does not simulate (a console port, a module NetSim cannot
+// simulate, any port of a placeholder). It carries placeholder cables only, never traffic.
+enum class PortMedia { Copper, Fiber, Serial, Wireless, Other };
 
-QString portMediaName(PortMedia media); // "copper", "fibre", "serial", "wireless"
+QString portMediaName(PortMedia media); // "copper", "fibre", "serial", "wireless", "other"
 // What NetSim simulates for a Packet Tracer port type ("eCopperFastEthernet"), or nullopt
 // for ports it cannot simulate (modems, coaxial, an access point's radio, ...).
 std::optional<PortMedia> portMediaOf(const QString &ptType);
@@ -48,8 +52,11 @@ struct DeviceModel {
 };
 
 const std::vector<DeviceModel> &deviceModels();
+// The model every placeholder device shares: kind Placeholder, no ports, not in deviceModels().
+const DeviceModel &placeholderModel();
 const DeviceModel *findModel(const QString &id);
-// Model used when only the kind is known (files written before models existed).
+// Model used when only the kind is known (files written before models existed); null for
+// placeholders.
 const DeviceModel *defaultModel(DeviceKind kind);
 
 const std::vector<ModuleSpec> &moduleSpecs();

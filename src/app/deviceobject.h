@@ -13,11 +13,14 @@ class TopologyController;
 class DeviceObject : public QObject {
     Q_OBJECT
     Q_PROPERTY(int deviceId READ deviceId CONSTANT)
-    // Behavioural family: "pc" (any end device), "hub", "switch", "l3switch", "router", "accesspoint".
+    // Behavioural family: "pc" (any end device), "hub", "switch", "l3switch", "router", "accesspoint",
+    // or "placeholder" (a Packet Tracer device NetSim keeps but does not simulate).
     Q_PROPERTY(QString kind READ kind CONSTANT)
-    // Which picture to draw: pc | laptop | server | hub | switch | l3switch | router.
+    // Which picture to draw: pc | laptop | server | hub | switch | l3switch | router | accesspoint | placeholder.
     Q_PROPERTY(QString icon READ icon CONSTANT)
-    Q_PROPERTY(QString model READ model CONSTANT)
+    Q_PROPERTY(QString model READ model CONSTANT) // a placeholder: Packet Tracer's model ("Cloud-PT")
+    // Placeholder: "Not simulated yet: <Packet Tracer type> <model>"; "" for everything else.
+    Q_PROPERTY(QString notSimulated READ notSimulated CONSTANT)
     Q_PROPERTY(bool canRoute READ canRoute CONSTANT)       // routers and layer 3 switches
     Q_PROPERTY(bool hasMacTable READ hasMacTable CONSTANT) // switches and layer 3 switches
     Q_PROPERTY(bool hasTerminal READ hasTerminal CONSTANT)
@@ -64,6 +67,7 @@ public:
     QString kind() const;
     QString icon() const { return m_icon; }
     QString model() const { return m_model; }
+    QString notSimulated() const { return m_notSimulated; }
     bool canRoute() const { return m_kind == "router" || m_kind == "l3switch"; }
     bool hasMacTable() const { return m_kind == "switch" || m_kind == "l3switch" || m_kind == "accesspoint"; }
     bool hasTerminal() const { return m_terminal != nullptr; }
@@ -154,5 +158,6 @@ private:
     QString m_kind;
     QString m_icon;
     QString m_model;
+    QString m_notSimulated;
     TerminalObject *m_terminal = nullptr;
 };

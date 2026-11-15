@@ -5,6 +5,7 @@
 #include "app/topologycontroller.h"
 
 #include "core/pktfile.h"
+#include "core/placeholder.h"
 
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -724,6 +725,78 @@ private slots:
         QCOMPARE(t->historyNext(), QString("conf t"));
         QCOMPARE(t->historyNext(), QString("hostname Core"));
         QCOMPARE(t->historyNext(), QString());
+    }
+    void placeholderDevicesAndCables()
+    {
+        QTemporaryDir dir;
+        Lab l;
+        const int r = l.topo.addDevice("router", 300, 100);
+        sim::Topology &core = l.topo.topology();
+        sim::PlaceholderDevice *cloud = core.addPlaceholder("Cloud", "Cloud-PT");
+        cloud->addPort("Ethernet6", "eCopperFastEthernet");
+        cloud->addPort("Console", "eConsole");
+        sim::Device *router = core.device(r);
+        sim::Interface &console = router->addOtherPort("Console", "eConsole");
+        QVERIFY(core.connectPlaceholder(*cloud->interface("Console"), console, "eConsole", "eRollOver").ok);
+        QVERIFY(core.connectPlaceholder(*cloud->interface("Ethernet6"), *router->interface("GigabitEthernet0/0"),
+                                        "eCopper", "eStraightThrough").ok);
+        const int id = cloud->id();
+
+        DeviceObject *object = dev(l.topo, id);
+        QVERIFY(object);
+        QCOMPARE(object->kind(), QString("placeholder"));
+        QCOMPARE(object->icon(), QString("placeholder"));
+        QCOMPARE(object->model(), QString("Cloud-PT"));
+        QCOMPARE(object->notSimulated(), QString("Not simulated yet: Cloud Cloud-PT"));
+        QCOMPARE(dev(l.topo, l.pc1)->notSimulated(), QString());
+        QVERIFY(!object->hasTerminal());
+        QVERIFY(!object->canRoute() && !object->hasMacTable() && !object->hasVlans() && !object->hasDhcpServer());
+        QCOMPARE(object->interfaces().size(), 2);
+        QCOMPARE(object->interfaces()[0].toMap()["media"].toString(), QString("other"));
+        QVERIFY(!object->interfaces()[0].toMap()["routable"].toBool());
+        QVERIFY(!dev(l.topo, r)->interfaces().last().toMap()["routable"].toBool()); // the router's console
+        QCOMPARE(object->setName("Internet"), QString());
+        QCOMPARE(object->name(), QString("Internet"));
+        object->setPosition(500, 60);
+        QCOMPARE(object->x(), 500.0);
+
+        // Never in the palette; the cable tool offers nothing for it.
+        for (const QVariant &family : l.topo.catalog()) {
+            for (const QVariant &model : family.toMap()["models"].toList())
+                QVERIFY(model.toMap()["icon"].toString() != "placeholder");
+        }
+        for (const QVariant &cable : l.topo.cableTypes())
+            QVERIFY(cable.toMap()["id"].toString() != "placeholder");
+        QCOMPARE(l.topo.connectDevices(l.pc1, id), QString("Internet is not simulated yet: it cannot be cabled in NetSim"));
+        QVERIFY(!l.topo.freePorts(r).contains("Console"));
+
+        // Its cables are shown dashed and can be selected and removed, not changed.
+        QCOMPARE(l.topo.links().size(), 4);
+        QVariantMap link = l.topo.links()[2].toMap();
+        QVERIFY(link["placeholder"].toBool());
+        QCOMPARE(link["cable"].toString(), QString("placeholder"));
+        QCOMPARE(link["ptMedium"].toString(), QString("eConsole"));
+        QVERIFY(link["cableOk"].toBool());
+        QVERIFY(!l.topo.links()[0].toMap()["placeholder"].toBool());
+        QVERIFY(!l.topo.setLinkCable(link["linkId"].toInt(), "straight").isEmpty());
+        QVERIFY(!l.topo.setLinkCable(link["linkId"].toInt(), "auto").isEmpty());
+        QVERIFY(!l.topo.setLinkPort(link["linkId"].toInt(), id, "Ethernet6").isEmpty());
+        QCOMPARE(l.topo.diagnostics(), QVariantList()); // not even "cabled but administratively down"
+
+        // Saved and opened again as it was.
+        const QUrl url = QUrl::fromLocalFile(dir.filePath("placeholder.netsim.json"));
+        QCOMPARE(l.topo.save(url), QString());
+        l.topo.newFile();
+        QCOMPARE(l.topo.load(url), QString());
+        QCOMPARE(l.topo.links().size(), 4);
+        QCOMPARE(dev(l.topo, id)->name(), QString("Internet"));
+        QCOMPARE(dev(l.topo, id)->notSimulated(), QString("Not simulated yet: Cloud Cloud-PT"));
+
+        l.topo.removeLink(l.topo.links()[2].toMap()["linkId"].toInt());
+        QCOMPARE(l.topo.links().size(), 3);
+        l.topo.removeDevice(id);
+        QCOMPARE(l.topo.links().size(), 2);
+        QCOMPARE(l.topo.devices().size(), 4);
     }
 };
 

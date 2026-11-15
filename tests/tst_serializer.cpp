@@ -1,5 +1,6 @@
 #include "testutil.h"
 
+#include "core/placeholder.h"
 #include "core/serializer.h"
 
 #include <QJsonArray>
@@ -16,6 +17,22 @@ static QStringList messages(const Topology &t)
         out << d.message;
     return out;
 }
+
+// A router and a cloud NetSim keeps but does not simulate.
+struct PlaceholderLab {
+    Topology t;
+    Router *r;
+    PlaceholderDevice *cloud;
+    Interface *console; // the router's console port: kept, not simulated
+    PlaceholderLab()
+    {
+        r = addRouter(t);
+        cloud = t.addPlaceholder("Cloud", "Cloud-PT");
+        cloud->addPort("Ethernet6", "eCopperFastEthernet");
+        cloud->addPort("Console", "eConsole");
+        console = &r->addOtherPort("Console", "eConsole");
+    }
+};
 
 class TestSerializer : public QObject {
     Q_OBJECT
@@ -391,6 +408,151 @@ private slots:
         cable(t, s1, s2);
         QCOMPARE(messages(t), QStringList({"Switching loop: Switch1 and Switch2 are connected in a ring"}));
         QCOMPARE(t.diagnostics()[0].deviceId, s1->id());
+    }
+
+    // ---- placeholders: what NetSim keeps but does not simulate yet ----
+    void placeholderCablesJoinAnyPorts()
+    {
+        PlaceholderLab l;
+        QCOMPARE(l.cloud->kind(), DeviceKind::Placeholder);
+        QCOMPARE(l.cloud->ptType, QString("Cloud"));
+        QCOMPARE(l.cloud->ptModel, QString("Cloud-PT"));
+        QCOMPARE(l.cloud->name, QString("Cloud1"));
+        QCOMPARE(l.cloud->interfaces().size(), size_t(2));
+        Interface &ethernet = *l.cloud->interface("Ethernet6");
+        QCOMPARE(ethernet.media, PortMedia::Other);
+        QCOMPARE(ethernet.ptType, QString("eCopperFastEthernet"));
+        QCOMPARE(l.console->media, PortMedia::Other);
+        QCOMPARE(l.console->ptType, QString("eConsole"));
+        QCOMPARE(l.console->slot, -1);
+        QCOMPARE(l.r->interfaces().back().get(), l.console);
+
+        // Ordinary cables and the automatic port choice leave such ports alone.
+        QVERIFY(!autoCable(ethernet, *l.console));
+        QVERIFY(!l.t.connect(*l.cloud->interface("Console"), *l.console).ok);
+        QVERIFY(!l.t.connect(*l.cloud->interface("Console"), *l.console, CableType::Placeholder).ok);
+        QVERIFY(!l.t.connect(ethernet, port(l.r, 0)).ok);
+        QVERIFY(!l.t.freePortPair(*l.cloud, *l.r, std::nullopt));
+        Router *r2 = addRouter(l.t);
+        Interface &console2 = r2->addOtherPort("Console", "eConsole");
+        const auto pair = l.t.freePortPair(*l.r, *r2, std::nullopt);
+        QVERIFY(pair && pair->first->media == PortMedia::Copper);
+        QVERIFY(!l.t.connect(*l.console, console2).ok);
+
+        QVERIFY(l.t.connectPlaceholder(*l.cloud->interface("Console"), *l.console, "eConsole", "eRollOver").ok);
+        const Link *link = l.console->link;
+        QVERIFY(link);
+        QCOMPARE(link->type, CableType::Placeholder);
+        QCOMPARE(link->ptMedium, QString("eConsole"));
+        QCOMPARE(link->ptCableType, QString("eRollOver"));
+        QVERIFY(link->compatible());
+        // Any media at either end, but each port takes one cable and a device never cables itself.
+        QVERIFY(l.t.connectPlaceholder(ethernet, port(l.r, 0), "eCopper", "eStraightThrough").ok);
+        QCOMPARE(port(l.r, 0).link->type, CableType::Placeholder);
+        QVERIFY(!l.t.connectPlaceholder(console2, *l.console, "eConsole", "eRollOver").ok);
+        QVERIFY(!l.t.connectPlaceholder(port(l.r, 1), *l.console, "eConsole", "eRollOver").ok);
+        // Its cable cannot be swapped for one NetSim simulates.
+        QVERIFY(!l.t.setLinkCable(link->id, std::nullopt).ok);
+        QVERIFY(!l.t.setLinkCable(link->id, CableType::CopperStraight).ok);
+        QCOMPARE(link->type, CableType::Placeholder);
+        QCOMPARE(cableTypeName(CableType::Placeholder), QString("placeholder"));
+        QVERIFY(!cableTypeFromName("placeholder")); // not a cable anyone can choose
+    }
+    void noFramesCrossPlaceholderCables()
+    {
+        PlaceholderLab l;
+        configure(l.r, 0, "10.0.0.1", 24);
+        QVERIFY(l.t.connectPlaceholder(*l.cloud->interface("Ethernet6"), port(l.r, 0), "eCopper", "eStraightThrough").ok);
+        PingProcess ping(ipHostOf(*l.r), ip("10.0.0.2"), 2);
+        int received = -1;
+        ping.onFinished = [&](int, int r, Time, Time, Time) { received = r; };
+        ping.start();
+        QVERIFY(l.t.sim().runUntilIdle());
+        QCOMPARE(received, 0);
+        QVERIFY(hasDrop(l.t, "not simulated yet"));
+        for (const TraceEntry &e : l.t.sim().traceLog())
+            QVERIFY2(e.deviceId != l.cloud->id(), "a frame reached the placeholder");
+        // Nothing to hint at: no wrong cable, no missing gateway behind a placeholder.
+        Pc *pc = addPc(l.t, "10.0.9.10", 24, "10.0.9.1");
+        Pc *lone = addPc(l.t, "10.0.8.10", 24);
+        l.cloud->addPort("Ethernet7", "eCopperFastEthernet");
+        l.cloud->addPort("Ethernet8", "eCopperFastEthernet");
+        QVERIFY(l.t.connectPlaceholder(pc->nic(), *l.cloud->interface("Ethernet7"), "eCopper", "eStraightThrough").ok);
+        QVERIFY(l.t.connectPlaceholder(lone->nic(), *l.cloud->interface("Ethernet8"), "eCopper", "eStraightThrough").ok);
+        QVERIFY(l.t.connectPlaceholder(*l.cloud->interface("Console"), *l.console, "eConsole", "eRollOver").ok);
+        QCOMPARE(messages(l.t), QStringList());
+        QVERIFY(l.t.broadcastDomain(pc->nic()).empty());
+    }
+    void placeholderIsRenamedMovedAndDeleted()
+    {
+        PlaceholderLab l;
+        QVERIFY(l.t.connectPlaceholder(*l.cloud->interface("Console"), *l.console, "eConsole", "eRollOver").ok);
+        QVERIFY(l.t.connectPlaceholder(*l.cloud->interface("Ethernet6"), port(l.r, 0), "eCopper", "eStraightThrough").ok);
+        l.cloud->name = "ISP";
+        l.cloud->x = 40;
+        l.cloud->y = 50;
+        QCOMPARE(l.t.devices().back()->name, QString("ISP"));
+        l.t.removeDevice(l.cloud->id());
+        QCOMPARE(l.t.devices().size(), size_t(1));
+        QVERIFY(l.t.links().empty());
+        QVERIFY(!l.console->link);
+        QVERIFY(!port(l.r, 0).link);
+        // The next one with that id is created when a file asks for it.
+        PlaceholderDevice *again = l.t.addPlaceholder("IoT", "SBC-PT", 7);
+        QVERIFY(again);
+        QCOMPARE(again->id(), 7);
+        QVERIFY(!l.t.addPlaceholder("IoT", "SBC-PT", 7));
+    }
+    void placeholdersAndUnknownConfigRoundTrip()
+    {
+        PlaceholderLab l;
+        QVERIFY(l.t.connectPlaceholder(*l.cloud->interface("Console"), *l.console, "eConsole", "eRollOver").ok);
+        QVERIFY(l.t.connectPlaceholder(*l.cloud->interface("Ethernet6"), port(l.r, 0), "eCopper", "eStraightThrough").ok);
+        l.cloud->name = "ISP";
+        l.cloud->x = 40;
+        l.cloud->extraConfig = {"some cloud setting"};
+        l.cloud->interface("Ethernet6")->extraConfig = {" frame-relay 101"};
+        l.r->extraConfig = {"ip nat inside source list 1 interface GigabitEthernet0/1 overload", "interface Vlan1",
+                            " no ip address", " shutdown", "!", "router ospf 1", " network 10.0.0.0 0.0.0.255 area 0"};
+        port(l.r, 0).extraConfig = {" ip nat inside", " ip ospf cost 5"};
+        l.console->extraConfig = {" kept as is"};
+        const QJsonObject saved = toJson(l.t);
+        const QJsonObject savedCloud = saved["devices"].toArray()[1].toObject();
+        QCOMPARE(savedCloud["kind"].toString(), QString("placeholder"));
+
+        Topology loaded;
+        QVERIFY(fromJson(saved, loaded).ok);
+        QCOMPARE(QJsonDocument(toJson(loaded)).toJson(), QJsonDocument(saved).toJson());
+        auto *cloud = dynamic_cast<PlaceholderDevice *>(loaded.device(l.cloud->id()));
+        QVERIFY(cloud);
+        QCOMPARE(cloud->ptType, QString("Cloud"));
+        QCOMPARE(cloud->ptModel, QString("Cloud-PT"));
+        QCOMPARE(cloud->name, QString("ISP"));
+        QCOMPARE(cloud->x, 40.0);
+        QCOMPARE(cloud->extraConfig, QStringList({"some cloud setting"}));
+        QCOMPARE(cloud->interfaces().size(), size_t(2));
+        QCOMPARE(cloud->interfaces()[0]->name, QString("Ethernet6"));
+        QCOMPARE(cloud->interfaces()[0]->ptType, QString("eCopperFastEthernet"));
+        QCOMPARE(cloud->interfaces()[0]->extraConfig, QStringList({" frame-relay 101"}));
+        QCOMPARE(cloud->interfaces()[1]->ptType, QString("eConsole"));
+        Device *router = loaded.device(l.r->id());
+        QCOMPARE(router->extraConfig, l.r->extraConfig);
+        QCOMPARE(router->interface("GigabitEthernet0/0")->extraConfig, QStringList({" ip nat inside", " ip ospf cost 5"}));
+        Interface *console = router->interface("Console");
+        QVERIFY(console);
+        QCOMPARE(console->media, PortMedia::Other);
+        QCOMPARE(console->ptType, QString("eConsole"));
+        QCOMPARE(console->extraConfig, QStringList({" kept as is"}));
+        QVERIFY(console->link);
+        QCOMPARE(console->link->type, CableType::Placeholder);
+        QCOMPARE(console->link->ptMedium, QString("eConsole"));
+        QCOMPARE(console->link->ptCableType, QString("eRollOver"));
+        QCOMPARE(console->peer(), cloud->interface("Console"));
+        const Link *ethernet = router->interface("GigabitEthernet0/0")->link;
+        QVERIFY(ethernet);
+        QCOMPARE(ethernet->ptMedium, QString("eCopper"));
+        QCOMPARE(ethernet->ptCableType, QString("eStraightThrough"));
+        QCOMPARE(loaded.links().size(), size_t(2));
     }
 };
 

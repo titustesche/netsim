@@ -33,7 +33,7 @@ bool Interface::carriesVlan(int vlan) const
 bool Interface::isBridging() const
 {
     const DeviceKind kind = device->kind();
-    if (isVirtual())
+    if (isVirtual() || media == PortMedia::Other)
         return false;
     return kind == DeviceKind::Switch || kind == DeviceKind::Hub || kind == DeviceKind::AccessPoint || switchport;
 }
@@ -46,6 +46,7 @@ QString cableTypeName(CableType type)
     case CableType::Fiber: return "fiber";
     case CableType::Serial: return "serial";
     case CableType::Wireless: return "wireless";
+    case CableType::Placeholder: return "placeholder";
     }
     return {};
 }
@@ -58,6 +59,7 @@ QString cableTypeDisplayName(CableType type)
     case CableType::Fiber: return "fibre";
     case CableType::Serial: return "serial";
     case CableType::Wireless: return "wireless";
+    case CableType::Placeholder: return "not simulated";
     }
     return {};
 }
@@ -79,6 +81,7 @@ PortMedia cableMedia(CableType type)
     case CableType::Fiber: return PortMedia::Fiber;
     case CableType::Serial: return PortMedia::Serial;
     case CableType::Wireless: return PortMedia::Wireless;
+    case CableType::Placeholder: return PortMedia::Other;
     }
     return PortMedia::Copper;
 }
@@ -91,6 +94,7 @@ std::optional<CableType> autoCable(const Interface &a, const Interface &b)
     case PortMedia::Fiber: return CableType::Fiber;
     case PortMedia::Serial: return CableType::Serial;
     case PortMedia::Wireless: return CableType::Wireless;
+    case PortMedia::Other: return std::nullopt; // only placeholder cables, never chosen automatically
     case PortMedia::Copper: break;
     }
     return a.mdix == b.mdix ? CableType::CopperCross : CableType::CopperStraight;
@@ -98,7 +102,7 @@ std::optional<CableType> autoCable(const Interface &a, const Interface &b)
 
 bool Link::compatible() const
 {
-    return autoCable(*a, *b) == type;
+    return type == CableType::Placeholder || autoCable(*a, *b) == type;
 }
 
 QString Interface::shortName() const
@@ -126,6 +130,7 @@ void Device::createModelPorts(bool adminUp, bool mdix, bool switchport)
     for (const PortSpec &port : m_model.ports) {
         Interface &iface = addInterface(port.name, adminUp);
         iface.media = port.media;
+        iface.ptType = port.ptType;
         iface.mdix = mdix;
         iface.switchport = switchport;
     }
@@ -163,9 +168,11 @@ Result Device::setModuleUncabled(int slotIndex, const QString &moduleId)
     }
     m_modules[size_t(slotIndex)] = module ? module->id : QString();
     if (module) {
-        // Keep ports ordered: built-in first, then modules by slot (internal ports stay last).
+        // Keep ports ordered: built-in first, then modules by slot (ports NetSim does not
+        // simulate and internal ports stay last).
         auto position = m_interfaces.begin();
-        while (position != m_interfaces.end() && !(*position)->internal && (*position)->slot < slotIndex)
+        while (position != m_interfaces.end() && !(*position)->internal && (*position)->media != PortMedia::Other
+               && (*position)->slot < slotIndex)
             ++position;
         for (const PortSpec &port : module->ports) {
             auto iface = std::make_unique<Interface>();
@@ -174,6 +181,7 @@ Result Device::setModuleUncabled(int slotIndex, const QString &moduleId)
             iface->mac = m_topology.allocateMac();
             iface->device = this;
             iface->media = port.media;
+            iface->ptType = port.ptType;
             iface->mdix = m_mdix;
             iface->switchport = m_switchport;
             iface->slot = slotIndex;
@@ -206,6 +214,20 @@ Interface *Device::firstFreeInterface() const
             return iface.get(); // callers that care about media use Topology::freePortPair
     }
     return nullptr;
+}
+
+Interface &Device::addOtherPort(const QString &name, const QString &ptType)
+{
+    auto iface = std::make_unique<Interface>();
+    iface->name = name;
+    iface->adminUp = true; // nothing to shut down: it carries no traffic
+    iface->mac = m_topology.allocateMac();
+    iface->media = PortMedia::Other;
+    iface->ptType = ptType;
+    iface->device = this;
+    // After the model's ports, before NetSim's own internal ports.
+    const auto position = std::find_if(m_interfaces.begin(), m_interfaces.end(), [](const auto &i) { return i->internal; });
+    return **m_interfaces.insert(position, std::move(iface));
 }
 
 Interface &Device::addInterface(const QString &name, bool adminUp)
@@ -270,6 +292,10 @@ void Device::send(Interface &sender, const EthernetFrame &original, TraceAction 
     EthernetFrame frame = original;
     if (sender.parent)
         frame.vlan = sender.dot1qNative ? std::nullopt : std::optional<quint16>(quint16(sender.dot1q));
+    if (out.link->type == CableType::Placeholder) {
+        traceEvent(&out, TraceAction::Dropped, frame, "not simulated yet");
+        return;
+    }
     if (out.inFlight >= kMaxFramesInFlight) {
         traceEvent(&out, TraceAction::Dropped, frame, "link congested");
         return;

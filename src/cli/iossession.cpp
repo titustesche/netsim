@@ -544,6 +544,8 @@ void IosSession::showIpInterfaceBrief()
 {
     QString text = "Interface              IP-Address      OK? Method Status                Protocol\n";
     for (const auto &iface : m_device.interfaces()) {
+        if (iface->media == PortMedia::Other)
+            continue; // not simulated
         const QString status = !iface->adminUp ? "administratively down" : iface->isUp() ? "up" : "down";
         text += QString("%1 %2 YES %3 %4 %5\n")
                     .arg(iface->name, -22)
@@ -623,7 +625,16 @@ void IosSession::showRunningConfig()
         }
     }
     for (const auto &iface : m_device.interfaces()) {
+        // A port NetSim does not simulate (a console port) is not an IOS interface; one of a
+        // module NetSim cannot simulate shows only the lines it was given.
+        const bool other = iface->media == PortMedia::Other;
+        if (other && iface->extraConfig.isEmpty())
+            continue;
         text += QString("interface %1\n").arg(iface->name);
+        if (other) {
+            text += iface->extraConfig.join('\n') + "\n!\n";
+            continue;
+        }
         if (!iface->description.isEmpty())
             text += QString(" description %1\n").arg(iface->description);
         if (iface->parent && iface->dot1q > 0)
@@ -651,6 +662,8 @@ void IosSession::showRunningConfig()
             text += QString(" clock rate %1\n").arg(iface->clockRate);
         if (!iface->adminUp)
             text += " shutdown\n";
+        for (const QString &line : iface->extraConfig) // kept, not simulated: at the end of the block
+            text += line + "\n";
         text += "!\n";
     }
     if (m_layer3) {
@@ -664,6 +677,11 @@ void IosSession::showRunningConfig()
             text += QString("ip default-gateway %1\n").arg(route.nextHop.toString());
     }
     if (!m_router->staticRoutes().empty())
+        text += "!\n";
+    // Global lines NetSim keeps but does not simulate (NAT, OSPF, ACLs, ...), after its own.
+    for (const QString &line : m_device.extraConfig)
+        text += line + "\n";
+    if (!m_device.extraConfig.isEmpty() && m_device.extraConfig.last() != "!")
         text += "!\n";
     out(text + "end\n");
 }
@@ -793,6 +811,8 @@ void IosSession::showInterfaces()
 {
     QString text;
     for (const auto &iface : m_device.interfaces()) {
+        if (iface->media == PortMedia::Other)
+            continue; // not simulated
         const QString status = !iface->adminUp ? "administratively down" : iface->isUp() ? "up" : "down";
         text += QString("%1 is %2, line protocol is %3\n").arg(iface->name, status, iface->isUp() ? "up" : "down");
         text += QString("  Hardware address is %1\n").arg(iface->mac.toCiscoString());
@@ -825,6 +845,10 @@ void IosSession::enterInterface(const QString &name)
     }
     if (!iface) {
         out("%Invalid interface type and number\n");
+        return;
+    }
+    if (iface->media == PortMedia::Other) {
+        out(QString("% %1 is not simulated yet\n").arg(iface->name));
         return;
     }
     m_interface = iface;

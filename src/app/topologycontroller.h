@@ -59,7 +59,7 @@ public:
     // Moves one end of a cable to another port of the same device.
     Q_INVOKABLE QString setLinkPort(int linkId, int deviceId, const QString &interfaceName);
     Q_INVOKABLE void removeLink(int id);
-    // Unconnected ports of a device, for the port picker.
+    // Unconnected ports of a device NetSim simulates, for the port picker.
     Q_INVOKABLE QStringList freePorts(int deviceId) const;
 
     // kind: "box" | "text". Returns the new annotation's id, or -1.
