@@ -216,7 +216,7 @@ Interface *Device::firstFreeInterface() const
     return nullptr;
 }
 
-Interface &Device::addOtherPort(const QString &name, const QString &ptType)
+Interface &Device::addOtherPort(const QString &name, const QString &ptType, int slot)
 {
     auto iface = std::make_unique<Interface>();
     iface->name = name;
@@ -224,6 +224,7 @@ Interface &Device::addOtherPort(const QString &name, const QString &ptType)
     iface->mac = m_topology.allocateMac();
     iface->media = PortMedia::Other;
     iface->ptType = ptType;
+    iface->slot = slot;
     iface->device = this;
     // After the model's ports, before NetSim's own internal ports.
     const auto position = std::find_if(m_interfaces.begin(), m_interfaces.end(), [](const auto &i) { return i->internal; });

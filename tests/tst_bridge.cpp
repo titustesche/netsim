@@ -666,14 +666,14 @@ private slots:
         Lab l;
         l.topo.addAnnotation("box", 0, 0, 100, 100, "#3b82f6");
         QCOMPARE(l.topo.load(QUrl::fromLocalFile(pkt.fileName())), QString());
-        QCOMPARE(l.topo.devices().size(), 2);
+        QCOMPARE(l.topo.devices().size(), 3); // the cloud is kept as a placeholder
         QCOMPARE(l.topo.links().size(), 1);
         QCOMPARE(l.topo.annotations().size(), 0);
         QVERIFY(l.topo.imported());
         QVERIFY(!l.topo.dirty());
         QCOMPARE(l.topo.fileName(), QString("lab (imported)"));
         QCOMPARE(l.topo.importWarnings().size(), 1);
-        QVERIFY(l.topo.importWarnings()[0].contains("Net was skipped"));
+        QCOMPARE(l.topo.importWarnings()[0], QString("Net is a Cloud-PT, which NetSim keeps but does not simulate yet"));
         DeviceObject *alice = qobject_cast<DeviceObject *>(l.topo.devices()[0]);
         QCOMPARE(alice->name(), QString("Alice"));
         QCOMPARE(alice->x(), 150.0);
@@ -688,7 +688,7 @@ private slots:
         QCOMPARE(l.topo.save(saved), QString());
         QVERIFY(!l.topo.imported());
         QCOMPARE(l.topo.load(saved), QString());
-        QCOMPARE(l.topo.devices().size(), 2);
+        QCOMPARE(l.topo.devices().size(), 3);
         QVERIFY(l.topo.importWarnings().isEmpty());
 
         // A damaged .pkt is refused and nothing changes.
@@ -697,7 +697,7 @@ private slots:
         bad.write(sim::encodePktFile(xml).replace(40, 1, "Z"));
         bad.close();
         QVERIFY(!l.topo.load(QUrl::fromLocalFile(bad.fileName())).isEmpty());
-        QCOMPARE(l.topo.devices().size(), 2);
+        QCOMPARE(l.topo.devices().size(), 3);
         QCOMPARE(l.topo.fileName(), QString("lab.netsim.json"));
     }
     void terminalHistoryAndHelp()

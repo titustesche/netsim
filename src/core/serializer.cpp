@@ -171,6 +171,8 @@ QJsonObject toJson(const Topology &topology)
             if (iface->media == PortMedia::Other) { // not one of the model's ports: made again when loading
                 i["media"] = portMediaName(iface->media);
                 i["ptType"] = iface->ptType;
+                if (iface->slot >= 0) // a port of a module NetSim does not simulate
+                    i["slot"] = iface->slot;
             }
             if (!iface->extraConfig.isEmpty())
                 i["extraConfig"] = linesToJson(iface->extraConfig);
@@ -646,8 +648,11 @@ static Result build(const QJsonObject &json, Topology &t)
             Interface *iface = dev->interface(i["name"].toString());
             // Ports NetSim does not simulate, and virtual interfaces, are created from their description.
             if (!iface && i["media"].toString() == portMediaName(PortMedia::Other) && !i.contains("parent")
-                && !i.contains("svi") && !i["name"].toString().isEmpty())
-                iface = &dev->addOtherPort(i["name"].toString(), i["ptType"].toString());
+                && !i.contains("svi") && !i["name"].toString().isEmpty()) {
+                const int slot = i["slot"].toInt(-1); // the slot of a module NetSim does not simulate
+                iface = &dev->addOtherPort(i["name"].toString(), i["ptType"].toString(),
+                                           slot >= 0 && slot < dev->model().slotCount() ? slot : -1);
+            }
             if (!iface && i.contains("svi") && mls)
                 mls->createVlanInterface(i["svi"].toInt(-1), &iface);
             if (!iface && i.contains("parent") && router) {

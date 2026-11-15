@@ -146,8 +146,9 @@ public:
     Interface *interface(const QString &name) const;
     Interface *firstFreeInterface() const;
     // Adds a port NetSim keeps but does not simulate (Other media; e.g. a router's "Console",
-    // or a port of a module NetSim cannot simulate). It carries placeholder cables only.
-    Interface &addOtherPort(const QString &name, const QString &ptType);
+    // or a port of a module NetSim cannot simulate, tied to that module's slot index). It
+    // carries placeholder cables only.
+    Interface &addOtherPort(const QString &name, const QString &ptType, int slot = -1);
 
     // The IP side of the device, if it has one (PCs, routers, multilayer switches).
     virtual IpStack *ipStack() { return nullptr; }

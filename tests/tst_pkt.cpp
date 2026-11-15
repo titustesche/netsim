@@ -2,7 +2,10 @@
 
 #include "core/multilayerswitch.h"
 #include "core/pktfile.h"
+#include "core/pktdocument.h"
 #include "core/pktimport.h"
+#include "core/placeholder.h"
+#include "core/ptxml.h"
 
 #include <QFile>
 #include "core/twofish.h"
@@ -25,12 +28,45 @@ static QString deviceXml(const QString &type, const QString &model, const QStrin
                    "<WORKSPACE><LOGICAL><X>%5</X><Y>%6</Y></LOGICAL></WORKSPACE></DEVICE>")
         .arg(type, model, name, ref).arg(x).arg(y).arg(extra);
 }
+// ---- ENGINE/MODULE trees ----
+static QString portsXml(const QString &type, int count)
+{
+    QString xml;
+    for (int i = 0; i < count; ++i)
+        xml += QString("<PORT><TYPE>%1</TYPE><POWER>true</POWER></PORT>").arg(type);
+    return xml;
+}
+// A removable slot, empty without a model.
+static QString slotXml(const QString &slotType, const QString &model = {}, const QString &ports = {})
+{
+    if (model.isEmpty())
+        return QString("<SLOT><TYPE>%1</TYPE></SLOT>").arg(slotType);
+    return QString("<SLOT><TYPE>%1</TYPE><MODULE><TYPE>%1</TYPE><MODEL>%2</MODEL>%3</MODULE></SLOT>").arg(slotType, model, ports);
+}
+static QString moduleTreeXml(const QString &content)
+{
+    return "<MODULE><TYPE>eNonRemovableModule</TYPE><MODEL></MODEL>" + content + "</MODULE>";
+}
+// An 1841 as Packet Tracer saves it: the two card slots inside the chassis, then Fa0/0 and Fa0/1.
+static QString tree1841(const QString &slot0, const QString &slot1)
+{
+    return moduleTreeXml(QString("<SLOT><TYPE>eNonRemovableModule</TYPE><MODULE><TYPE>eNonRemovableModule</TYPE>"
+                                 "<MODEL></MODEL>%1%2%3</MODULE></SLOT>")
+                             .arg(slot0, slot1, portsXml("eCopperFastEthernet", 2)));
+}
+static QString wic2t() { return slotXml("eInterfaceCard", "WIC-2T", portsXml("eSmartSerial", 2)); }
+static QString hwic4esw() { return slotXml("eInterfaceCard", "HWIC-4ESW", portsXml("eCopperFastEthernet", 4)); }
+
 static QString hostXml(const QString &type, const QString &model, const QString &name, const QString &ref,
                        const QString &ip, const QString &mask, const QString &gateway, bool dhcp = false)
 {
+    // The computer's network card, fitted in its first slot as Packet Tracer does.
+    const DeviceModel *catalogModel = findModel(model);
+    const QString slotType = catalogModel ? catalogModel->moduleSlots[0].ptType : QString("ePtHostModule");
+    const QString card = catalogModel ? catalogModel->defaultModules[0] : QString("PT-HOST-NM-1CFE");
     return deviceXml(type, model, name, ref, 100, 200,
-                     QString("<MODULE><SLOT><MODULE>%1</MODULE></SLOT></MODULE><GATEWAY>%2</GATEWAY>")
-                         .arg(portXml(ip, mask, gateway, dhcp), gateway));
+                     moduleTreeXml(slotXml(slotType, card, portXml(ip, mask, gateway, dhcp)))
+                         + QString("<GATEWAY>%1</GATEWAY>").arg(gateway));
 }
 static QString configXml(const QStringList &lines)
 {
@@ -280,9 +316,9 @@ private slots:
         for (const auto &d : t.devices())
             ninth += d->name == "9th floor";
         QCOMPARE(ninth, 2);
-        QVERIFY(!named(t, "Internet"));
-        QVERIFY2(all.contains("Internet was skipped: device type \"Cloud\" is not supported yet"), qPrintable(all));
-        QVERIFY(all.contains("Mystery is a ISR9999, which is not in the catalog; imported as"));
+        // Devices NetSim does not simulate are kept as placeholders.
+        QCOMPARE(named(t, "Internet")->kind(), DeviceKind::Placeholder);
+        QCOMPARE(named(t, "Mystery")->kind(), DeviceKind::Placeholder);
 
         Router *r = static_cast<Router *>(named(t, "Edge Router"));
         QCOMPARE(r->interface("GigabitEthernet0/0")->address, ip("10.0.0.1"));
@@ -293,20 +329,41 @@ private slots:
         QCOMPARE(int(r->staticRoutes().size()), 1); // the next-hop route; the interface route is reported
         QCOMPARE(r->staticRoutes()[0].network.toString(), QString("172.16.0.0/16"));
 
-        for (const char *expected : {"Edge Router uses NAT, which is not supported yet and was ignored",
-                                     "Edge Router uses dynamic routing",
-                                     "Edge Router uses access lists",
+        for (const char *expected : {"Edge Router uses NAT, which NetSim keeps but does not simulate yet",
+                                     "Edge Router uses dynamic routing, which NetSim keeps but does not simulate yet",
+                                     "Edge Router uses access lists, which NetSim keeps but does not simulate yet",
+                                     "Internet is a Cloud-PT, which NetSim keeps but does not simulate yet",
+                                     "Mystery is a ISR9999, which NetSim keeps but does not simulate yet",
                                      "Edge Router GigabitEthernet0/1 gets its address by DHCP",
                                      "Edge Router: interface TenGigabitEthernet9/9 does not exist on a 2911",
                                      "route \"ip route 0.0.0.0 0.0.0.0 Serial0/1/0\" could not be imported",
                                      "Edge Router: DHCP pool BROKEN: \"network 10.0.0.0 255.255.255.128\" could not be applied",
                                      "Lap: address 10.0.0.300 255.255.255.0 could not be applied",
                                      "Lap: gateway nonsense could not be applied",
-                                     "The console cable between PC0 RS 232 and Edge Router Console was not imported",
-                                     "FastEthernet0/99",
+                                     "The console cable between PC0 RS 232 and Edge Router Console is kept but not simulated yet",
+                                     "The copper cable between 9th floor FastEthernet0/99 and Edge Router GigabitEthernet0/0 is kept but not simulated yet",
                                      "3 drawing(s) on the workspace were not imported"})
             QVERIFY2(all.contains(expected), qPrintable(QString("missing: %1\n---\n%2").arg(expected, all)));
         QCOMPARE(all.count("uses dynamic routing"), 1); // reported once, not per line
+        QVERIFY2(!all.contains("ignored"), qPrintable(all));
+        // What NetSim does not apply is kept, in file order: on the interface or on the device.
+        QCOMPARE(r->interface("GigabitEthernet0/0")->extraConfig, QStringList({" ip nat inside"}));
+        QCOMPARE(r->interface("GigabitEthernet0/1")->extraConfig, QStringList({" ip address dhcp"}));
+        QCOMPARE(r->extraConfig,
+                 QStringList({"ip dhcp pool LAN", " domain-name x.test", "ip dhcp pool BROKEN", " network 10.0.0.0 255.255.255.128", "!",
+                              "interface TenGigabitEthernet9/9", " ip address 1.1.1.1 255.255.255.0", "!",
+                              "router ospf 1", " network 10.0.0.0 0.0.0.255 area 0", "router rip",
+                              "ip route 0.0.0.0 0.0.0.0 Serial0/1/0", "access-list 1 permit any"}));
+        // The cables are all there; the ones NetSim cannot simulate as placeholder cables.
+        QCOMPARE(t.links().size(), size_t(5));
+        const Link *console = r->interface("Console")->link;
+        QVERIFY(console);
+        QCOMPARE(console->type, CableType::Placeholder);
+        QCOMPARE(console->ptMedium, QString("eConsole"));
+        QCOMPARE(r->interface("Console")->peer(), named(t, "PC0")->interface("RS 232"));
+        QCOMPARE(named(t, "PC0")->interface("RS 232")->media, PortMedia::Other);
+        QCOMPARE(r->interface("Serial0/1/0")->link->type, CableType::Placeholder); // to the placeholder
+        QCOMPARE(named(t, "Mystery")->interface("Serial0/0/0")->peer(), r->interface("Serial0/1/0"));
         // DHCP is carried over: the client, the server's pools and exclusions, and the relay.
         QVERIFY2(!all.contains("PC0 gets"), qPrintable(all));
         QVERIFY(static_cast<Pc *>(named(t, "PC0"))->dhcpEnabled());
@@ -328,9 +385,213 @@ private slots:
         QCOMPARE(floor->interface("FastEthernet0/1")->accessVlan, 10);
         QCOMPARE(floor->interface("FastEthernet0/2")->accessVlan, 1);
         QCOMPARE(floor->vlanInterfaceFor(1)->address, ip("10.0.0.2"));
-        // The serial cable to the unknown router: imported if our stand-in model has the port.
-        QVERIFY(t.links().size() >= 1);
         QVERIFY(named(t, "Lap")->interfaces()[0]->link != nullptr);
+    }
+    // The user's routers: an 1841 with a serial card and an EtherSwitch card NetSim cannot simulate.
+    void catalogModelKeepsItsModulesAndPorts()
+    {
+        const QStringList edge = {"!", "version 12.4", "hostname Edge", "!",
+                                  "interface FastEthernet0/0", " ip address 192.168.1.1 255.255.255.0", " duplex auto", "!",
+                                  "interface FastEthernet0/1", " no ip address", " shutdown", "!",
+                                  "interface Serial0/0/0", " ip address 10.1.1.1 255.255.255.252", " ip nat inside", " clock rate 64000", "!",
+                                  "interface Serial0/0/1", " no ip address", " shutdown", "!",
+                                  "interface FastEthernet0/1/0", " switchport access vlan 10", " switchport mode access", "!",
+                                  "interface Vlan1", " no ip address", " shutdown", "!",
+                                  "ip nat inside source list 1 interface Serial0/0/0 overload",
+                                  "ip route 0.0.0.0 0.0.0.0 10.1.1.2", "!",
+                                  "access-list 1 permit 192.168.1.0 0.0.0.255", "!", "line con 0", "!", "end"};
+        const QStringList far = {"hostname Far", "interface Serial0/0/0", " ip address 10.1.1.2 255.255.255.252", "!",
+                                 "ip route 192.168.1.0 255.255.255.0 10.1.1.1", "end"};
+        const QByteArray xml = documentXml(
+            {deviceXml("Router", "1841", "Edge Router", "e", 0, 0, tree1841(wic2t(), hwic4esw()) + configXml(edge)),
+             deviceXml("Router", "1841", "Far", "f", 0, 0, tree1841(wic2t(), slotXml("eInterfaceCard")) + configXml(far)),
+             deviceXml("Switch", "2950-24", "Floor", "s", 0, 0, {}),
+             hostXml("Pc", "PC-PT", "LAN", "l", "192.168.1.10", "255.255.255.0", "192.168.1.1"),
+             hostXml("Pc", "PC-PT", "Desk", "d", "", "", "")},
+            {linkXml("eSerial", "", "e", "Serial0/0/0", "f", "Serial0/0/0"),
+             linkXml("eCopper", "eStraightThrough", "e", "FastEthernet0/0", "s", "FastEthernet0/1"),
+             linkXml("eCopper", "eStraightThrough", "l", "FastEthernet0", "s", "FastEthernet0/2"),
+             linkXml("eCopper", "eStraightThrough", "d", "FastEthernet0", "e", "FastEthernet0/1/0")});
+        Topology t;
+        const PktImport result = importPacketTracerXml(xml, t);
+        QVERIFY2(result.result.ok, qPrintable(result.result.error));
+        QCOMPARE(result.warnings, QStringList({"Edge Router has a HWIC-4ESW module, which NetSim keeps but does not simulate yet",
+                                               "Edge Router uses NAT, which NetSim keeps but does not simulate yet",
+                                               "Edge Router uses access lists, which NetSim keeps but does not simulate yet"}));
+
+        Router *r = dynamic_cast<Router *>(named(t, "Edge Router"));
+        QVERIFY(r);
+        QCOMPARE(r->model().id, QString("1841"));
+        QCOMPARE(r->hostname, QString("Edge"));
+        QCOMPARE(r->moduleInSlot(0), QString("WIC-2T"));
+        QCOMPARE(r->moduleInSlot(1), QString()); // not simulated: its ports are kept instead
+        QStringList ports;
+        for (const auto &i : r->interfaces())
+            ports << i->name;
+        QCOMPARE(ports, QStringList({"FastEthernet0/0", "FastEthernet0/1", "Serial0/0/0", "Serial0/0/1", "FastEthernet0/1/0",
+                                     "FastEthernet0/1/1", "FastEthernet0/1/2", "FastEthernet0/1/3"}));
+
+        Interface *serial = r->interface("Serial0/0/0");
+        QCOMPARE(serial->address, ip("10.1.1.1"));
+        QCOMPARE(serial->prefix, 30);
+        QCOMPARE(serial->clockRate, quint32(64000));
+        QCOMPARE(serial->extraConfig, QStringList({" ip nat inside"}));
+        QCOMPARE(serial->link->type, CableType::Serial);
+        QCOMPARE(serial->peer(), named(t, "Far")->interface("Serial0/0/0"));
+        Interface *lan = r->interface("FastEthernet0/0");
+        QCOMPARE(lan->extraConfig, QStringList({" duplex auto"}));
+        QCOMPARE(lan->link->type, CableType::CopperStraight);
+        QCOMPARE(lan->peer(), named(t, "Floor")->interface("FastEthernet0/1"));
+        QVERIFY(!r->interface("FastEthernet0/1")->adminUp);
+
+        Interface *esw = r->interface("FastEthernet0/1/0");
+        QCOMPARE(esw->media, PortMedia::Other);
+        QCOMPARE(esw->ptType, QString("eCopperFastEthernet"));
+        QCOMPARE(esw->slot, 1);
+        QCOMPARE(esw->extraConfig, QStringList({" switchport access vlan 10", " switchport mode access"}));
+        QCOMPARE(esw->link->type, CableType::Placeholder);
+        QCOMPARE(esw->link->ptMedium, QString("eCopper"));
+        QCOMPARE(esw->link->ptCableType, QString("eStraightThrough"));
+        QCOMPARE(r->extraConfig, QStringList({"version 12.4", "!", "interface Vlan1", " no ip address", " shutdown", "!",
+                                              "ip nat inside source list 1 interface Serial0/0/0 overload", "!",
+                                              "access-list 1 permit 192.168.1.0 0.0.0.255", "!", "line con 0", "!"}));
+        QCOMPARE(t.links().size(), size_t(4));
+        // Routing works on the ports NetSim simulates.
+        QCOMPARE(pings(t, named(t, "LAN"), "10.1.1.2"), 4);
+    }
+    void unsimulatedDevicesAreKept()
+    {
+        const QByteArray xml = documentXml(
+            {deviceXml("Cloud", "Cloud-PT", "Internet", "c", 10, 20, {}),
+             hostXml("Pc", "PC-PT", "PC0", "p", "", "", ""),
+             hostXml("Pc", "PC-PT", "PC1", "p1", "", "", ""),
+             deviceXml("Router", "2911", "R", "r", 0, 0, configXml({"hostname R", "end"})),
+             // A router whose port names are not all known: a placeholder with the ports of its tree.
+             deviceXml("Router", "IR1101", "Field", "i", 0, 0,
+                       moduleTreeXml(portsXml("eCopperGigabitEthernet", 1) + portsXml("eCopperFastEthernet", 4))
+                           + configXml({"hostname Gate", "interface GigabitEthernet0/0/0", " ip address 10.5.5.1 255.255.255.0", "!", "end"}))},
+            {linkXml("eCopper", "eStraightThrough", "p1", "FastEthernet0", "c", "Ethernet6"),
+             linkXml("eConsole", "eRollOver", "p", "RS 232", "r", "Console"),
+             linkXml("eCopper", "eStraightThrough", "r", "GigabitEthernet0/1", "i", "GigabitEthernet0/0/0"),
+             linkXml("eConsole", "eRollOver", "r", "Aux", "i", "Console")});
+        Topology t;
+        const PktImport result = importPacketTracerXml(xml, t);
+        QVERIFY2(result.result.ok, qPrintable(result.result.error));
+        QCOMPARE(result.warnings,
+                 QStringList({"Internet is a Cloud-PT, which NetSim keeps but does not simulate yet",
+                              "Field is a IR1101, which NetSim keeps but does not simulate yet",
+                              "The console cable between PC0 RS 232 and R Console is kept but not simulated yet",
+                              "The console cable between R Aux and Field Console is kept but not simulated yet"}));
+        QCOMPARE(t.devices().size(), size_t(5));
+        QCOMPARE(t.links().size(), size_t(4));
+
+        auto *cloud = dynamic_cast<PlaceholderDevice *>(named(t, "Internet"));
+        QVERIFY(cloud);
+        QCOMPARE(cloud->ptType, QString("Cloud"));
+        QCOMPARE(cloud->ptModel, QString("Cloud-PT"));
+        QCOMPARE(cloud->x, 15.0);
+        QCOMPARE(cloud->interfaces().size(), size_t(1));
+        Interface *ethernet = cloud->interface("Ethernet6");
+        QVERIFY(ethernet);
+        QCOMPARE(ethernet->media, PortMedia::Other);
+        QCOMPARE(ethernet->link->type, CableType::Placeholder);
+        QCOMPARE(ethernet->link->ptMedium, QString("eCopper"));
+        QCOMPARE(ethernet->link->ptCableType, QString("eStraightThrough"));
+        QCOMPARE(ethernet->peer(), &static_cast<Pc *>(named(t, "PC1"))->nic());
+
+        Interface *rs232 = named(t, "PC0")->interface("RS 232");
+        Interface *console = named(t, "R")->interface("Console");
+        QVERIFY(rs232 && console);
+        QCOMPARE(rs232->media, PortMedia::Other);
+        QCOMPARE(console->media, PortMedia::Other);
+        QCOMPARE(console->link->type, CableType::Placeholder);
+        QCOMPARE(console->link->ptMedium, QString("eConsole"));
+        QCOMPARE(console->link->ptCableType, QString("eRollOver"));
+        QCOMPARE(console->peer(), rs232);
+
+        auto *field = dynamic_cast<PlaceholderDevice *>(named(t, "Field"));
+        QVERIFY(field);
+        QCOMPARE(field->ptType, QString("Router"));
+        QCOMPARE(field->ptModel, QString("IR1101"));
+        QCOMPARE(field->hostname, QString("Gate"));
+        QStringList ports;
+        for (const auto &i : field->interfaces())
+            ports << i->name;
+        QCOMPARE(ports, QStringList({"GigabitEthernet0/0/0", "FastEthernet0/0/1", "FastEthernet0/0/2", "FastEthernet0/0/3",
+                                     "FastEthernet0/0/4", "Console"}));
+        QCOMPARE(field->interface("FastEthernet0/0/1")->ptType, QString("eCopperFastEthernet"));
+        QCOMPARE(field->interface("GigabitEthernet0/0/0")->link->type, CableType::Placeholder);
+        QCOMPARE(field->extraConfig, QStringList({"interface GigabitEthernet0/0/0", " ip address 10.5.5.1 255.255.255.0", "!"}));
+    }
+    void documentIsKept()
+    {
+        const QByteArray xml = twoLanDocument();
+        Topology t;
+        const PktImport result = importPacketTracerXml(xml, t);
+        QVERIFY2(result.result.ok, qPrintable(result.result.error));
+        QVERIFY(result.document);
+        const PktDocument &doc = *result.document;
+        QCOMPARE(doc.majorVersion, 9);
+        // The whole file, untouched.
+        QString error;
+        const auto original = ptxml::parse(xml, &error);
+        QCOMPARE(ptxml::write(*doc.root), ptxml::write(*original));
+
+        QCOMPARE(doc.deviceRef.size(), qsizetype(t.devices().size()));
+        for (const auto &d : t.devices()) {
+            QVERIFY2(doc.deviceRef.contains(d->id()), qPrintable(d->name));
+            const ptxml::Element *element = doc.device(doc.deviceRef.value(d->id()));
+            QVERIFY2(element, qPrintable(d->name));
+            QCOMPARE(element->name, QString("DEVICE"));
+            QCOMPARE(element->child(u"ENGINE")->textOf(u"NAME"), d->name);
+        }
+        QCOMPARE(doc.deviceRef.value(named(t, "Router0")->id()), QString("ref:r0"));
+        QVERIFY(doc.device("ref:pdu")); // furniture stays in the file, but not in NetSim
+        QVERIFY(!doc.deviceRef.values().contains("ref:pdu"));
+        QVERIFY(!doc.device("nonsense"));
+
+        QCOMPARE(doc.linkKey.size(), qsizetype(t.links().size()));
+        for (const auto &l : t.links()) {
+            QVERIFY(doc.linkKey.contains(l->id));
+            const ptxml::Element *element = doc.link(doc.linkKey.value(l->id));
+            QVERIFY(element);
+            QCOMPARE(element->name, QString("LINK"));
+        }
+        const Link *first = static_cast<Pc *>(named(t, "PC0"))->nic().link;
+        const PtLinkKey expected{"ref:pc0", "FastEthernet0", "ref:s0", "FastEthernet0/1"};
+        QVERIFY(doc.linkKey.value(first->id) == expected);
+        QVERIFY(!doc.link({"ref:pc0", "FastEthernet0", "ref:s1", "FastEthernet0/1"}));
+
+        // A copy is independent of the original.
+        const std::unique_ptr<PktDocument> copy = doc.clone();
+        QVERIFY(copy->root.get() != doc.root.get());
+        QCOMPARE(ptxml::write(*copy->root), ptxml::write(*doc.root));
+        QCOMPARE(copy->majorVersion, 9);
+        QCOMPARE(copy->deviceRef, doc.deviceRef);
+        QCOMPARE(copy->linkKey.size(), doc.linkKey.size());
+        QVERIFY(copy->device("ref:r0") != doc.device("ref:r0"));
+        copy->device("ref:r0")->child(u"ENGINE")->setChildText("NAME", "Renamed");
+        QCOMPARE(doc.device("ref:r0")->child(u"ENGINE")->textOf(u"NAME"), QString("Router0"));
+    }
+    void olderFilesImportAsBefore()
+    {
+        QByteArray xml = documentXml(
+            {deviceXml("Router", "ISR9999", "Old", "o", 0, 0, configXml({"interface GigabitEthernet0/0", " ip address 10.0.0.1 255.255.255.0"})),
+             hostXml("Pc", "PC-PT", "PC0", "p", "10.0.0.2", "255.255.255.0", "10.0.0.1")},
+            {linkXml("eCopper", "eCrossOver", "p", "FastEthernet0", "o", "GigabitEthernet0/0")});
+        xml.replace("9.0.1.0858", "7.2.1.0218");
+        Topology t;
+        const PktImport result = importPacketTracerXml(xml, t);
+        QVERIFY2(result.result.ok, qPrintable(result.result.error));
+        QCOMPARE(result.packetTracerVersion, QString("7.2.1.0218"));
+        QCOMPARE(result.document->majorVersion, 7);
+        // As before: an unknown model of a family NetSim simulates becomes one of NetSim's.
+        QVERIFY2(result.warnings.join("\n").contains("Old is a ISR9999, which is not in the catalog; imported as"),
+                 qPrintable(result.warnings.join("\n")));
+        Device *old = named(t, "Old");
+        QCOMPARE(old->kind(), DeviceKind::Router);
+        QCOMPARE(old->interface("GigabitEthernet0/0")->address, ip("10.0.0.1"));
+        QCOMPARE(pings(t, named(t, "PC0"), "10.0.0.1"), 4);
     }
     void vlanConfiguration()
     {
@@ -379,8 +640,9 @@ private slots:
     {
         Topology t;
         addPc(t, "10.0.0.1", 24);
-        QCOMPARE(importPacketTracerXml("<PACKETTRACER5><VERSION>9</VERSION></PACKETTRACER5>", t).result.error,
-                 QString("The file does not contain a Packet Tracer network"));
+        const PktImport noNetwork = importPacketTracerXml("<PACKETTRACER5><VERSION>9</VERSION></PACKETTRACER5>", t);
+        QCOMPARE(noNetwork.result.error, QString("The file does not contain a Packet Tracer network"));
+        QVERIFY(!noNetwork.document);
         QVERIFY(!importPacketTracerXml("<PACKETTRACER5><NETWORK><DEVICES>", t).result.ok);
         QVERIFY(!importPacketTracerXml("<html></html>", t).result.ok);
         QVERIFY(!importPacketTracerFile("definitely not a pkt file, just some text....", t).result.ok);
@@ -408,7 +670,7 @@ private slots:
         QVERIFY(!mls->interface("FastEthernet0/2")->adminUp);
         QCOMPARE(int(mls->staticRoutes().size()), 1);
     }
-    // Optional: point PKT_SAMPLE at a real Packet Tracer file to see how it imports.
+    // Optional: point PKT_SAMPLE at a real Packet Tracer file (or its decoded XML) to see how it imports.
     void realFileIfProvided()
     {
         const QByteArray path = qgetenv("PKT_SAMPLE");
@@ -417,9 +679,23 @@ private slots:
         QFile file(QString::fromLocal8Bit(path));
         QVERIFY(file.open(QIODevice::ReadOnly));
         Topology t;
-        const PktImport result = importPacketTracerFile(file.readAll(), t);
+        const QByteArray data = file.readAll();
+        // A .pkt, or the XML decoded from one.
+        const PktImport result = data.trimmed().startsWith('<') ? importPacketTracerXml(data, t) : importPacketTracerFile(data, t);
         QVERIFY2(result.result.ok, qPrintable(result.result.error));
-        qInfo() << "Packet Tracer" << result.packetTracerVersion << "devices" << t.devices().size() << "links" << t.links().size();
+        int placeholders = 0, placeholderCables = 0, otherPorts = 0;
+        for (const auto &d : t.devices()) {
+            placeholders += d->kind() == DeviceKind::Placeholder;
+            for (const auto &i : d->interfaces())
+                otherPorts += i->media == PortMedia::Other;
+        }
+        for (const auto &l : t.links())
+            placeholderCables += l->type == CableType::Placeholder;
+        qInfo() << "Packet Tracer" << result.packetTracerVersion << "devices" << t.devices().size() << "links" << t.links().size()
+                << "placeholders" << placeholders << "placeholder cables" << placeholderCables << "other ports" << otherPorts
+                << "warnings" << result.warnings.size();
+        QCOMPARE(result.document->deviceRef.size(), qsizetype(t.devices().size()));
+        QCOMPARE(result.document->linkKey.size(), qsizetype(t.links().size()));
         for (const auto &d : t.devices()) {
             QStringList ports;
             for (const auto &i : d->interfaces()) {
@@ -427,7 +703,11 @@ private slots:
                     ports << QString("%1 %2%3%4").arg(i->shortName(), i->hasAddress ? i->address.toString() + "/" + QString::number(i->prefix) : "-",
                                                       i->link ? " " + cableTypeName(i->link->type) : "", i->isUp() ? " up" : " DOWN");
             }
-            qInfo().noquote() << " " << d->name << d->model().id << QString("(%1,%2)").arg(d->x).arg(d->y) << ports.join(" | ");
+            QStringList modules;
+            for (const QString &m : d->modules())
+                modules << (m.isEmpty() ? "-" : m);
+            qInfo().noquote() << " " << d->name << d->model().id << "[" + modules.join(",") + "]"
+                              << QString("(%1,%2)").arg(d->x).arg(d->y) << ports.join(" | ");
         }
         for (const QString &w : result.warnings)
             qInfo().noquote() << "  warning:" << w;

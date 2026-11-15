@@ -516,6 +516,8 @@ private slots:
                             " no ip address", " shutdown", "!", "router ospf 1", " network 10.0.0.0 0.0.0.255 area 0"};
         port(l.r, 0).extraConfig = {" ip nat inside", " ip ospf cost 5"};
         l.console->extraConfig = {" kept as is"};
+        // A port of a module NetSim does not simulate stays tied to its slot.
+        l.r->addOtherPort("FastEthernet0/1/0", "eCopperFastEthernet", 1).extraConfig = {" switchport mode access"};
         const QJsonObject saved = toJson(l.t);
         const QJsonObject savedCloud = saved["devices"].toArray()[1].toObject();
         QCOMPARE(savedCloud["kind"].toString(), QString("placeholder"));
@@ -543,6 +545,12 @@ private slots:
         QCOMPARE(console->media, PortMedia::Other);
         QCOMPARE(console->ptType, QString("eConsole"));
         QCOMPARE(console->extraConfig, QStringList({" kept as is"}));
+        QCOMPARE(console->slot, -1);
+        Interface *esw = router->interface("FastEthernet0/1/0");
+        QVERIFY(esw);
+        QCOMPARE(esw->media, PortMedia::Other);
+        QCOMPARE(esw->slot, 1);
+        QCOMPARE(esw->extraConfig, QStringList({" switchport mode access"}));
         QVERIFY(console->link);
         QCOMPARE(console->link->type, CableType::Placeholder);
         QCOMPARE(console->link->ptMedium, QString("eConsole"));
