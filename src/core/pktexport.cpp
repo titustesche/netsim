@@ -4,6 +4,8 @@
 #include "core/topology.h"
 
 #include <QHash>
+#include <QSet>
+#include <algorithm>
 #include <cmath>
 
 namespace sim {
@@ -75,6 +77,29 @@ struct DeviceWriter {
         writePosition();
         writePorts(*engine);
         writeVlans(*engine);
+        writeConfig(*engine);
+    }
+
+    // Only the owned lines that changed; STARTUPCONFIG is the user's to save in Packet Tracer.
+    void writeConfig(Element &engine)
+    {
+        if (after.config == before.config)
+            return;
+        Element *config = engine.child(u"RUNNINGCONFIG");
+        if (!config) {
+            warn(QString("%1: the file has no running configuration; configuration changes are not saved").arg(dev.name));
+            stored.config = before.config;
+            return;
+        }
+        QStringList unmatched;
+        mergeRunningConfig(*config, before.config, after.config, &unmatched);
+        // A line that is not there cannot be removed; trying again next time would not find it
+        // either (and would add the new lines twice), so the stored state is `after` regardless.
+        for (const QString &line : unmatched) {
+            warn(QString("%1: \"%2\" is not in the file's running configuration as NetSim wrote it; if Packet Tracer "
+                         "spells it differently, it is still there")
+                     .arg(dev.name, line));
+        }
     }
 
     void writeName(Element &engine)
@@ -233,6 +258,411 @@ struct DeviceWriter {
 };
 
 } // namespace
+
+QString configKey(const QString &line)
+{
+    QString key = line.simplified().toLower(); // lower case: "dot1Q" and "dot1q" are one spelling
+    static const QString allowed = QStringLiteral("switchport trunk allowed vlan ");
+    if (key.startsWith(allowed)) {
+        // "10,11,12" and "10-12" are the same list.
+        QSet<int> vlans;
+        bool ok = true;
+        for (const QString &part : key.mid(allowed.size()).split(',', Qt::SkipEmptyParts)) {
+            const QStringList range = part.split('-');
+            bool lowOk = false, highOk = false;
+            const int low = range.value(0).toInt(&lowOk);
+            const int high = range.size() == 2 ? range[1].toInt(&highOk) : low;
+            if (!lowOk || (range.size() == 2 && !highOk) || range.size() > 2 || high < low || high - low > 4094) {
+                ok = false;
+                break;
+            }
+            for (int vlan = low; vlan <= high; ++vlan)
+                vlans.insert(vlan);
+        }
+        if (ok && !vlans.isEmpty())
+            key = allowed + vlanList(vlans);
+    }
+    static const QString excluded = QStringLiteral("ip dhcp excluded-address ");
+    if (key.startsWith(excluded)) {
+        // A range of one address is that address.
+        const QStringList parts = key.mid(excluded.size()).split(' ');
+        if (parts.size() == 2 && parts[0] == parts[1])
+            key = excluded + parts[0];
+    }
+    return key;
+}
+
+namespace {
+
+// The kind of an owned line: lines of one kind replace each other where the old one was (a new
+// address where the old one was, a new hostname at the top). Unknown lines are their own kind.
+QString lineKind(const QString &key)
+{
+    if (key == u"no ip address")
+        return QStringLiteral("ip address");
+    static const QStringList kinds = {"hostname", "ip routing", "ip dhcp excluded-address", "ip route", "ip default-gateway",
+                                      "network", "default-router", "dns-server", "description", "encapsulation dot1q",
+                                      "switchport access vlan", "switchport trunk native vlan", "switchport trunk allowed vlan",
+                                      "switchport trunk encapsulation", "switchport mode", "no switchport", "ip address",
+                                      "ip helper-address", "clock rate", "shutdown"};
+    for (const QString &kind : kinds) {
+        if (key == kind || key.startsWith(kind + ' '))
+            return kind;
+    }
+    return key;
+}
+
+// Global lines are placed next to the last global line of their group: "ip route" next to
+// "ip route", "ip dhcp" next to "ip dhcp", "hostname" next to "hostname".
+QString lineGroup(const QString &key)
+{
+    const QStringList words = key.split(' ');
+    QString group = words.value(0);
+    if ((group == u"ip" || group == u"no" || group == u"ipv6") && words.size() > 1)
+        group += ' ' + words[1];
+    if (group == u"ip default-gateway")
+        group = QStringLiteral("ip route"); // a layer 2 switch's route, where routes are
+    return group;
+}
+
+bool isBlockHeader(const QString &key) { return key.startsWith(u"interface ") || key.startsWith(u"ip dhcp pool "); }
+
+// Interfaces that exist only by configuration: their block goes when NetSim deletes them.
+bool isVirtualInterface(const QString &header)
+{
+    if (!header.startsWith(u"interface "))
+        return false;
+    const QString name = header.mid(10).trimmed();
+    for (const char *prefix : {"vlan", "loopback", "tunnel", "port-channel"}) {
+        if (name.startsWith(QLatin1String(prefix), Qt::CaseInsensitive))
+            return true;
+    }
+    return name.contains('.');
+}
+
+// A number at the end of an interface name ("Vlan10" -> 10, "Fa0/0.20" after the dot -> 20).
+int trailingNumber(const QString &text)
+{
+    int start = int(text.size());
+    while (start > 0 && text[start - 1].isDigit())
+        --start;
+    return text.mid(start).toInt();
+}
+
+// Edits a RUNNINGCONFIG element: one LINE per configuration line, blocks are a line followed by
+// its indented lines.
+struct ConfigEditor {
+    Element &config;
+    QStringList *unmatched;
+
+    int count() const { return int(config.children.size()); }
+    QString text(int i) const
+    {
+        const Element &line = *config.children[size_t(i)];
+        return line.name == u"LINE" ? line.text : QString();
+    }
+    QString key(int i) const { return configKey(text(i)); }
+    bool indented(int i) const
+    {
+        const QString t = text(i);
+        return t.startsWith(' ') || t.startsWith('\t');
+    }
+    // One past the indented lines of the block whose header is at `i`.
+    int blockEnd(int i) const
+    {
+        int end = i + 1;
+        while (end < count() && indented(end))
+            ++end;
+        return end;
+    }
+    // Where a block placed after the block at `i` starts: past its indented lines and its "!".
+    int afterBlock(int i) const
+    {
+        const int end = blockEnd(i);
+        return end < count() && text(end).trimmed() == u"!" ? end + 1 : end;
+    }
+    int indexOf(const Element *line) const { return config.indexOf(line); }
+    Element *at(int i) const { return config.children[size_t(i)].get(); }
+    int findBlock(const QString &header) const
+    {
+        const QString wanted = configKey(header);
+        for (int i = 0; i < count(); ++i) {
+            if (!indented(i) && key(i) == wanted)
+                return i;
+        }
+        return -1;
+    }
+    // A global line: unindented, not a block of NetSim's ("interface", "ip dhcp pool").
+    bool isGlobal(int i) const { return !indented(i) && !isBlockHeader(key(i)); }
+    // Before the line configuration at the end ("line con 0", "end").
+    int endOfGlobals() const
+    {
+        for (int i = 0; i < count(); ++i) {
+            if (!indented(i) && (key(i).startsWith(u"line ") || key(i) == u"end"))
+                return i;
+        }
+        return count();
+    }
+    Element *insertLine(int index, const QString &line)
+    {
+        auto element = std::make_unique<Element>();
+        element->name = QStringLiteral("LINE");
+        element->text = line;
+        return &config.insert(index, std::move(element));
+    }
+
+    // Lines in `was` but not `now` go; lines in `now` but not `was` take the place of a removed
+    // line of the same kind, or are placed after the line before them (block) or next to their
+    // group (globals). `header` "" is the global lines.
+    void mergeLines(const QString &header, const QStringList &was, const QStringList &now)
+    {
+        const bool global = header.isEmpty();
+        // The lines of this block (or the global lines), by key.
+        const auto lines = [&]() {
+            std::vector<Element *> found;
+            if (global) {
+                for (int i = 0; i < count(); ++i) {
+                    if (isGlobal(i))
+                        found.push_back(at(i));
+                }
+            } else if (const int start = findBlock(header); start >= 0) {
+                for (int i = start + 1; i < blockEnd(start); ++i)
+                    found.push_back(at(i));
+            }
+            return found;
+        };
+        const auto find = [&](const QString &line, const QSet<Element *> &skip) -> Element * {
+            const QString wanted = configKey(line);
+            for (Element *element : lines()) {
+                if (!skip.contains(element) && configKey(element->text) == wanted)
+                    return element;
+            }
+            return nullptr;
+        };
+
+        // The old lines, found in the file.
+        std::vector<std::pair<QString, Element *>> removed; // kind, line
+        QSet<Element *> claimed;
+        for (const QString &line : was) {
+            if (now.contains(line))
+                continue;
+            if (Element *element = find(line, claimed)) {
+                claimed.insert(element);
+                removed.emplace_back(lineKind(configKey(line)), element);
+            } else if (unmatched && configKey(line) != u"no ip address") { // its absence says the same
+                *unmatched << (global ? line.trimmed() : header + ": " + line.trimmed());
+            }
+        }
+
+        QHash<QString, Element *> placed; // new line -> its element
+        for (int i = 0; i < int(now.size()); ++i) {
+            const QString &line = now[i];
+            if (was.contains(line))
+                continue;
+            const QString kind = lineKind(configKey(line));
+            auto same = std::find_if(removed.begin(), removed.end(), [&](const auto &old) { return old.first == kind; });
+            if (same != removed.end()) {
+                same->second->text = line; // where the old one was
+                placed.insert(line, same->second);
+                removed.erase(same);
+                continue;
+            }
+            int index = -1;
+            if (global) {
+                index = globalPosition(configKey(line));
+            } else {
+                const int start = findBlock(header);
+                if (start < 0)
+                    return; // the caller adds blocks the file does not have
+                index = start + 1;
+                // After the nearest line before it that the file has.
+                for (int j = i - 1; j >= 0; --j) {
+                    Element *previous = placed.value(now[j], nullptr);
+                    if (!previous)
+                        previous = find(now[j], claimed);
+                    if (previous) {
+                        index = indexOf(previous) + 1;
+                        break;
+                    }
+                }
+            }
+            placed.insert(line, insertLine(index, line));
+        }
+        for (const auto &old : removed)
+            config.remove(old.second);
+    }
+
+    // Where a new global line goes.
+    int globalPosition(const QString &key) const
+    {
+        const QString group = lineGroup(key);
+        int last = -1;
+        for (int i = 0; i < count(); ++i) {
+            if (isGlobal(i) && lineGroup(this->key(i)) == group)
+                last = i;
+        }
+        if (last >= 0)
+            return last + 1;
+        // Where Packet Tracer would print the first one.
+        if (group == u"ip route") {
+            for (int i = 0; i < count(); ++i) {
+                if (isGlobal(i) && this->key(i) == u"ip classless")
+                    return i + 1;
+            }
+        } else if (group == u"ip dhcp") {
+            for (int i = 0; i < count(); ++i) {
+                if (isGlobal(i) && lineGroup(this->key(i)) == u"hostname")
+                    return i + 1;
+            }
+        }
+        return endOfGlobals();
+    }
+
+    // Where a block the file does not have goes: interfaces in Packet Tracer's port order, pools
+    // after the pools, anything else before the line configuration.
+    int blockPosition(const QString &header, const std::vector<ConfigBlock> &after) const
+    {
+        const QString wanted = configKey(header);
+        // The file's interface blocks, in its order.
+        std::vector<int> interfaces;
+        for (int i = 0; i < count(); ++i) {
+            if (!indented(i) && key(i).startsWith(u"interface "))
+                interfaces.push_back(i);
+        }
+        const auto nameAt = [&](int i) { return key(i).mid(10); };
+        if (wanted.startsWith(u"interface ")) {
+            const QString name = wanted.mid(10);
+            if (name.contains('.')) {
+                // Right after its port and the subinterfaces numbered below it.
+                const QString port = name.section('.', 0, 0);
+                const int number = name.section('.', 1).toInt();
+                int anchor = -1;
+                for (int i : interfaces) {
+                    const QString other = nameAt(i);
+                    if (other == port || (other.section('.', 0, 0) == port && other.contains('.')
+                                          && other.section('.', 1).toInt() < number))
+                        anchor = i;
+                }
+                if (anchor >= 0)
+                    return afterBlock(anchor);
+            } else if (name.startsWith(u"vlan")) {
+                // VLAN interfaces come last, by number.
+                const int number = trailingNumber(name);
+                for (int i : interfaces) {
+                    if (nameAt(i).startsWith(u"vlan") && trailingNumber(nameAt(i)) > number)
+                        return i;
+                }
+                if (!interfaces.empty())
+                    return afterBlock(interfaces.back());
+            } else {
+                // After the interface NetSim lists before it, and that one's subinterfaces.
+                int previous = -1;
+                for (const ConfigBlock &block : after) {
+                    if (configKey(block.header) == wanted)
+                        break;
+                    if (!configKey(block.header).startsWith(u"interface "))
+                        continue;
+                    if (const int i = findBlock(block.header); i >= 0 && !nameAt(i).contains('.'))
+                        previous = i;
+                }
+                if (previous >= 0) {
+                    int anchor = previous;
+                    for (int i : interfaces) {
+                        if (i > anchor && nameAt(i).section('.', 0, 0) == nameAt(previous) && nameAt(i).contains('.'))
+                            anchor = i;
+                    }
+                    return afterBlock(anchor);
+                }
+                if (!interfaces.empty())
+                    return interfaces.front();
+            }
+            if (!interfaces.empty())
+                return afterBlock(interfaces.back());
+        } else if (wanted.startsWith(u"ip dhcp pool ")) {
+            int anchor = -1;
+            for (int i = 0; i < count(); ++i) {
+                if (!indented(i) && (key(i).startsWith(u"ip dhcp pool ") || key(i).startsWith(u"ip dhcp excluded-address ")))
+                    anchor = i;
+            }
+            if (anchor < 0) {
+                for (int i = 0; i < count() && anchor < 0; ++i) {
+                    if (isGlobal(i) && lineGroup(key(i)) == u"hostname")
+                        anchor = i;
+                }
+            }
+            if (anchor >= 0)
+                return afterBlock(anchor);
+        }
+        return endOfGlobals();
+    }
+
+    void addBlock(const QString &header, const QStringList &lines, const std::vector<ConfigBlock> &after)
+    {
+        int index = blockPosition(header, after);
+        insertLine(index++, header);
+        for (const QString &line : lines)
+            insertLine(index++, line);
+        insertLine(index, QStringLiteral("!"));
+    }
+
+    void removeBlock(const QString &header, const QStringList &was)
+    {
+        const int start = findBlock(header);
+        if (start < 0)
+            return; // already gone
+        if (isVirtualInterface(header)) {
+            // The interface is gone, and with it everything configured on it.
+            const int end = afterBlock(start);
+            for (int i = end - 1; i >= start; --i)
+                config.remove(at(i));
+            return;
+        }
+        mergeLines(header, was, {});
+        // A pool left with nothing goes; one with lines NetSim does not know keeps them (NetSim
+        // shows them too). A physical port's block stays.
+        const int rest = findBlock(header);
+        if (rest >= 0 && !header.startsWith(u"interface ") && blockEnd(rest) == rest + 1) {
+            const int end = afterBlock(rest);
+            for (int i = end - 1; i >= rest; --i)
+                config.remove(at(i));
+        }
+    }
+};
+
+} // namespace
+
+void mergeRunningConfig(Element &runningConfig, const std::vector<ConfigBlock> &before, const std::vector<ConfigBlock> &after,
+                        QStringList *unmatched)
+{
+    if (before == after)
+        return;
+    // Packet Tracer keeps VLANs in ENGINE/VLANS, not in its running configuration.
+    const auto merged = [](const ConfigBlock &block) { return !block.header.startsWith(u"vlan "); };
+    QHash<QString, const ConfigBlock *> was;
+    for (const ConfigBlock &block : before) {
+        if (merged(block))
+            was.insert(block.header, &block);
+    }
+    QSet<QString> now;
+    ConfigEditor editor{runningConfig, unmatched};
+    for (const ConfigBlock &block : after) {
+        if (!merged(block))
+            continue;
+        now.insert(block.header);
+        const ConfigBlock *old = was.value(block.header, nullptr);
+        const bool inFile = block.header.isEmpty() || editor.findBlock(block.header) >= 0;
+        if (old && *old == block)
+            continue;
+        if (inFile)
+            editor.mergeLines(block.header, old ? old->lines : QStringList(), block.lines);
+        else
+            editor.addBlock(block.header, block.lines, after);
+    }
+    for (const ConfigBlock &block : before) {
+        if (merged(block) && !now.contains(block.header))
+            editor.removeBlock(block.header, block.lines);
+    }
+}
 
 PktExport exportPacketTracer(const Topology &topology, const PktDocument &source)
 {

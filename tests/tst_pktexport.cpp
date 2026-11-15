@@ -87,9 +87,9 @@ static QString linkXml(const QString &from, const QString &fromPort, const QStri
                    "<TYPE>eStraightThrough</TYPE></CABLE></LINK>")
         .arg(from, fromPort, to, toPort);
 }
-static QByteArray fixture()
+static QStringList plainRouter()
 {
-    const QStringList router = {"!", "version 12.4", "hostname Router", "!",
+    return {"!", "version 12.4", "hostname Router", "!",
                                 "interface FastEthernet0/0", " ip address 10.0.0.1 255.255.255.0", " duplex auto", "!",
                                 "interface FastEthernet0/1", " no ip address", " shutdown", "!",
                                 "interface Serial0/0/0", " no ip address", " shutdown", "!",
@@ -98,11 +98,37 @@ static QByteArray fixture()
                                 "ip dhcp excluded-address 10.0.0.1 10.0.0.9", "!",
                                 "ip dhcp pool LAN", " network 10.0.0.0 255.255.255.0", " default-router 10.0.0.1", "!",
                                 "line con 0", "!", "end"};
+}
+// An 1841 as Packet Tracer saves one with a subinterface, NAT, routes and a pool with a line
+// NetSim does not know.
+static QStringList natRouter()
+{
+    return {"!", "version 12.4", "no service password-encryption", "!", "hostname Router", "!",
+            "ip dhcp excluded-address 10.0.0.1 10.0.0.9", "!",
+            "ip dhcp pool LAN", " network 10.0.0.0 255.255.255.0", " default-router 10.0.0.1", " domain-name lab.local", "!",
+            "ip cef", "!",
+            "interface FastEthernet0/0", " ip address 10.0.0.1 255.255.255.0", " ip nat inside", " duplex auto", " speed auto", "!",
+            "interface FastEthernet0/0.10", " encapsulation dot1Q 10", " ip address 10.10.0.1 255.255.255.0", "!",
+            "interface FastEthernet0/1", " no ip address", " duplex auto", " speed auto", " shutdown", "!",
+            "interface Serial0/0/0", " no ip address", " shutdown", "!",
+            "interface Serial0/0/1", " no ip address", " shutdown", "!",
+            "interface Vlan1", " no ip address", " shutdown", "!",
+            "router rip", "!",
+            "ip nat inside source list 1 interface Serial0/0/0 overload",
+            "ip classless",
+            "ip route 192.168.1.0 255.255.255.0 10.0.0.2",
+            "ip route 192.168.2.0 255.255.255.0 10.0.0.3 ", // Packet Tracer ends routes with a space
+            "!", "ip flow-export version 9", "!", "access-list 1 permit 10.0.0.0 0.0.0.255", "!",
+            "line con 0", "!", "line vty 0 4", " login", "!", "end"};
+}
+static QByteArray fixture(const QStringList &router = plainRouter())
+{
     const QStringList sw = {"hostname Switch", "!", "interface FastEthernet0/1", "!", "interface FastEthernet0/2", "!",
                             "interface FastEthernet0/3", "!", "interface Vlan1", " no ip address", " shutdown", "!", "end"};
     const QString devices =
         deviceXml("Router", "1841", "Gateway", "r", "{router}", "300", "100.5",
-                  tree1841() + "<SYS_NAME>Router</SYS_NAME>" + configXml(router) + vlansXml())
+                  tree1841() + "<SYS_NAME>Router</SYS_NAME>" + configXml(router)
+                      + QString(configXml(router)).replace("RUNNINGCONFIG", "STARTUPCONFIG") + vlansXml())
         + deviceXml("Switch", "2950-24", "Floor", "s", "{switch}", "300", "150",
                     "<SYS_NAME>Switch</SYS_NAME>" + configXml(sw) + vlansXml("<VLAN number=\"30\" rspan=\"0\" name=\"Lab\"/>"))
         + pcXml("PC0", "p0", "{pc0}", "100", "10.0.0.5")
@@ -187,6 +213,43 @@ static ptxml::Element *nodeNamed(const ptxml::Element &root, const QString &uuid
     return nullptr;
 }
 static ptxml::Element *pcPort(const PktExport &saved, const QString &ref) { return deviceElement(saved, ref)->child(u"ENGINE")->find(u"PORT"); }
+// The LINEs of a device's RUNNINGCONFIG (or another config element).
+static QStringList configLines(const ptxml::Element &root, const QString &ref, QStringView config = u"RUNNINGCONFIG")
+{
+    QStringList lines;
+    for (const auto &device : root.child(u"NETWORK")->child(u"DEVICES")->all(u"DEVICE")) {
+        const ptxml::Element *engine = device->child(u"ENGINE");
+        if (engine->textOf(u"SAVE_REF_ID") != ref)
+            continue;
+        for (const ptxml::Element *line : engine->child(config)->all(u"LINE"))
+            lines << line->text;
+    }
+    return lines;
+}
+static QStringList configLines(const PktExport &saved, const QString &ref, QStringView config = u"RUNNINGCONFIG")
+{
+    return configLines(*saved.document->root, ref, config);
+}
+// `lines` with `inserted` placed before the first occurrence of `before`.
+static QStringList insertedBefore(QStringList lines, const QString &before, const QStringList &inserted)
+{
+    const int at = int(lines.indexOf(before));
+    for (int i = 0; i < int(inserted.size()); ++i)
+        lines.insert(at + i, inserted[i]);
+    return lines;
+}
+static std::unique_ptr<ptxml::Element> configElement(const QStringList &lines)
+{
+    QString error;
+    return ptxml::parse(configXml(lines).toUtf8(), &error);
+}
+static QStringList lineTexts(const ptxml::Element &config)
+{
+    QStringList lines;
+    for (const ptxml::Element *line : config.all(u"LINE"))
+        lines << line->text;
+    return lines;
+}
 static QStringList vlanNumbers(const ptxml::Element &device)
 {
     QStringList numbers;
@@ -315,7 +378,15 @@ private slots:
         serial->description = "to ISP";
         serial->clockRate = 64000;
         PktExport saved;
-        QCOMPARE(o.save(&saved).size(), 6);
+        const QStringList diff = o.save(&saved);
+        QCOMPARE(diff.filter("/RUNNINGCONFIG").size(), diff.size() - 6); // 6 PORT fields, the rest config lines
+        // The address takes the place of "no ip address"; "shutdown" goes.
+        QStringList expected = plainRouter();
+        const int block = int(expected.indexOf("interface Serial0/0/0"));
+        expected[block + 1] = " ip address 10.1.1.1 255.255.255.252";
+        expected[block + 2] = " clock rate 64000";
+        expected.insert(block + 1, " description to ISP");
+        QCOMPARE(configLines(saved, "r"), expected);
         const ptxml::Element *port = deviceElement(saved, "r")->child(u"ENGINE")->find(u"PORT"); // card ports come first
         QCOMPARE(port->textOf(u"IP"), QString("10.1.1.1"));
         QCOMPARE(port->textOf(u"SUBNET"), QString("255.255.255.252"));
@@ -350,9 +421,12 @@ private slots:
             s.execute(line);
         QCOMPARE(o.router->hostname, QString("R1"));
         PktExport saved;
-        QCOMPARE(o.save(&saved).size(), 1); // the running-config is Task 11's
+        QCOMPARE(o.save(&saved).size(), 2); // SYS_NAME and the hostname line, where it was
         QCOMPARE(deviceElement(saved, "r")->child(u"ENGINE")->textOf(u"SYS_NAME"), QString("R1"));
         QCOMPARE(deviceElement(saved, "r")->child(u"ENGINE")->textOf(u"NAME"), QString("Gateway"));
+        QStringList expected = plainRouter();
+        expected.replace(expected.indexOf("hostname Router"), "hostname R1");
+        QCOMPARE(configLines(saved, "r"), expected);
     }
     void writesVlanDatabase()
     {
@@ -429,7 +503,9 @@ private slots:
         Opened o;
         o.sw->interface("FastEthernet0/1")->description = "uplink"; // the 2950 has no module tree: no PORT to name
         PktExport saved;
-        QCOMPARE(o.save(&saved), QStringList());
+        const QStringList diff = o.save(&saved);
+        QCOMPARE(diff.size(), 1); // only the running configuration's description line
+        QVERIFY(diff[0].contains("RUNNINGCONFIG"));
         const QStringList expected = {"Floor: the file has no place for FastEthernet0/1's settings; that change is not saved"};
         QCOMPARE(saved.warnings, expected);
         const PktExport again = exportPacketTracer(o.t, *saved.document);
@@ -448,6 +524,212 @@ private slots:
         QCOMPARE(contexts, QStringList({"Floor:58000", "Gateway:58001"}));
         QCOMPARE(nodeNamed(*saved.document->root, "{router}")->textOf(u"NAME"), QString("Floor"));
         QCOMPARE(nodeNamed(*saved.document->root, "{switch}")->textOf(u"NAME"), QString("Gateway"));
+    }
+    // ---- running-config merge ----
+    void configKeyIgnoresSpelling()
+    {
+        QCOMPARE(configKey(" encapsulation  dot1q 10 "), configKey("encapsulation dot1Q 10"));
+        QCOMPARE(configKey("ip route 0.0.0.0 0.0.0.0 15.0.0.2 "), configKey("ip route 0.0.0.0 0.0.0.0 15.0.0.2"));
+        QCOMPARE(configKey(" switchport trunk allowed vlan 10,11,12,20"), configKey(" switchport trunk allowed vlan 10-12,20"));
+        QCOMPARE(configKey("ip dhcp excluded-address 10.0.0.1 10.0.0.1"), configKey("ip dhcp excluded-address 10.0.0.1"));
+        QVERIFY(configKey("ip route 10.0.0.0 255.0.0.0 1.1.1.1") != configKey("ip route 10.0.0.0 255.0.0.0 1.1.1.2"));
+    }
+    void noEditKeepsRunningConfigBytes()
+    {
+        Opened o(fixture(natRouter()));
+        QVERIFY(o.router);
+        o.t.sim().runUntilIdle();
+        PktExport saved;
+        QCOMPARE(o.save(&saved), QStringList());
+        QCOMPARE(saved.warnings, QStringList());
+        const auto engine = [](const ptxml::Element &root) {
+            return root.child(u"NETWORK")->child(u"DEVICES")->child(u"DEVICE")->child(u"ENGINE");
+        };
+        for (QStringView config : {u"RUNNINGCONFIG", u"STARTUPCONFIG"})
+            QCOMPARE(ptxml::write(*engine(*saved.document->root)->child(config)), ptxml::write(*engine(*o.original)->child(config)));
+    }
+    void addsStaticRouteAfterTheLastRoute()
+    {
+        Opened o(fixture(natRouter()));
+        QVERIFY(o.router->addStaticRoute(Ipv4Network(ip("10.20.0.0"), 16), ip("10.0.0.4")).ok);
+        PktExport saved;
+        QCOMPARE(o.save(&saved).size(), 1);
+        QStringList expected = natRouter();
+        expected.insert(expected.indexOf("ip route 192.168.2.0 255.255.255.0 10.0.0.3 ") + 1, "ip route 10.20.0.0 255.255.0.0 10.0.0.4");
+        QCOMPARE(configLines(saved, "r"), expected);
+        QCOMPARE(saved.warnings, QStringList());
+    }
+    void changesAndRemovesRoutesInPlace()
+    {
+        Opened o(fixture(natRouter()));
+        QVERIFY(o.router->removeStaticRoute(Ipv4Network(ip("192.168.1.0"), 24), ip("10.0.0.2")));
+        QVERIFY(o.router->removeStaticRoute(Ipv4Network(ip("192.168.2.0"), 24), ip("10.0.0.3")));
+        QVERIFY(o.router->addStaticRoute(Ipv4Network(ip("192.168.2.0"), 24), ip("10.0.0.5")).ok);
+        PktExport saved;
+        o.save(&saved);
+        QStringList expected = natRouter();
+        expected.removeOne("ip route 192.168.1.0 255.255.255.0 10.0.0.2");
+        expected.replace(expected.indexOf("ip route 192.168.2.0 255.255.255.0 10.0.0.3 "), "ip route 192.168.2.0 255.255.255.0 10.0.0.5");
+        QCOMPARE(configLines(saved, "r"), expected);
+    }
+    void readdressingKeepsTheNatLine()
+    {
+        Opened o(fixture(natRouter()));
+        QVERIFY(o.router->setInterfaceAddress(*o.router->interface("FastEthernet0/0"), ip("10.0.0.254"), 24).ok);
+        PktExport saved;
+        const QStringList diff = o.save(&saved);
+        QCOMPARE(diff.size(), 2); // the PORT's IP and the address line
+        QCOMPARE(diff.filter("/RUNNINGCONFIG").size(), 1);
+        QStringList expected = natRouter();
+        expected.replace(expected.indexOf(" ip address 10.0.0.1 255.255.255.0"), " ip address 10.0.0.254 255.255.255.0");
+        QCOMPARE(configLines(saved, "r"), expected);
+        QCOMPARE(expected.mid(expected.indexOf("interface FastEthernet0/0"), 6),
+                 QStringList({"interface FastEthernet0/0", " ip address 10.0.0.254 255.255.255.0", " ip nat inside", " duplex auto",
+                              " speed auto", "!"}));
+    }
+    void removesADeletedSubinterface()
+    {
+        Opened o(fixture(natRouter()));
+        o.router->removeSubinterface(*o.router->interface("FastEthernet0/0.10"));
+        PktExport saved;
+        QCOMPARE(o.save(&saved).size(), 4);
+        QStringList expected = natRouter();
+        const int at = int(expected.indexOf("interface FastEthernet0/0.10"));
+        expected.remove(at, 4); // the header, two lines and its "!"
+        QCOMPARE(configLines(saved, "r"), expected);
+    }
+    void addsASubinterfaceAfterItsSiblings()
+    {
+        Opened o(fixture(natRouter()));
+        Interface *sub = nullptr;
+        QVERIFY(o.router->addSubinterface(*o.router->interface("FastEthernet0/0"), 20, &sub).ok);
+        QVERIFY(o.router->setEncapsulation(*sub, 20).ok);
+        QVERIFY(o.router->setInterfaceAddress(*sub, ip("10.20.0.1"), 24).ok);
+        PktExport saved;
+        QCOMPARE(o.save(&saved).size(), 4);
+        // Packet Tracer lists subinterfaces right after their port: after Fa0/0.10, before Fa0/1,
+        // the serial ports and Vlan1.
+        QCOMPARE(configLines(saved, "r"),
+                 insertedBefore(natRouter(), "interface FastEthernet0/1",
+                                {"interface FastEthernet0/0.20", " encapsulation dot1Q 20", " ip address 10.20.0.1 255.255.255.0", "!"}));
+    }
+    void poolsKeepLinesNetSimDoesNotKnow()
+    {
+        {
+            Opened o(fixture(natRouter()));
+            IosSession s(*o.router);
+            for (const char *line : {"enable", "configure terminal", "ip dhcp pool LAN", "default-router 10.0.0.254", "dns-server 10.0.0.53", "end"})
+                s.execute(line);
+            PktExport saved;
+            o.save(&saved);
+            QStringList expected = insertedBefore(natRouter(), " domain-name lab.local", {" dns-server 10.0.0.53"});
+            expected.replace(expected.indexOf(" default-router 10.0.0.1"), " default-router 10.0.0.254");
+            QCOMPARE(configLines(saved, "r"), expected); // the domain name stays in the pool
+        }
+        {
+            Opened o(fixture(natRouter()));
+            QVERIFY(o.router->dhcpServer().removePool("LAN"));
+            PktExport saved;
+            o.save(&saved);
+            QStringList expected = natRouter();
+            expected.removeOne(" network 10.0.0.0 255.255.255.0");
+            expected.removeOne(" default-router 10.0.0.1");
+            QCOMPARE(configLines(saved, "r"), expected); // the pool keeps its domain name
+        }
+        {
+            Opened o; // a pool with only lines NetSim owns disappears
+            QVERIFY(o.router->dhcpServer().removePool("LAN"));
+            PktExport saved;
+            o.save(&saved);
+            QStringList expected = plainRouter();
+            expected.remove(expected.indexOf("ip dhcp pool LAN"), 4);
+            QCOMPARE(configLines(saved, "r"), expected);
+        }
+    }
+    void addsAPool()
+    {
+        Opened o(fixture(natRouter()));
+        IosSession s(*o.router);
+        for (const char *line : {"enable", "configure terminal", "ip dhcp pool GUEST", "network 10.10.0.0 255.255.255.0", "end"})
+            s.execute(line);
+        PktExport saved;
+        o.save(&saved);
+        QCOMPARE(configLines(saved, "r"),
+                 insertedBefore(natRouter(), "ip cef", {"ip dhcp pool GUEST", " network 10.10.0.0 255.255.255.0", "!"}));
+    }
+    void switchVirtualInterfacesComeAndGo()
+    {
+        Opened o;
+        const QStringList original = configLines(*o.original, "s");
+        QVERIFY(o.sw->createVlan(10, "Sales").ok);
+        QVERIFY(o.sw->createVlanInterface(10).ok);
+        PktExport saved;
+        o.save(&saved);
+        QStringList expected = original;
+        expected.insert(expected.indexOf("end"), "interface Vlan10");
+        expected.insert(expected.indexOf("end"), " no ip address");
+        expected.insert(expected.indexOf("end"), "!");
+        QCOMPARE(configLines(saved, "s"), expected); // no "vlan 10": Packet Tracer keeps VLANs in VLANS
+        o.sw->removeVlanInterface(10);
+        const PktExport again = exportPacketTracer(o.t, *saved.document);
+        QCOMPARE(configLines(again, "s"), original);
+    }
+    void startupConfigIsNeverTouched()
+    {
+        Opened o(fixture(natRouter()));
+        IosSession s(*o.router);
+        for (const char *line : {"enable", "configure terminal", "hostname R1", "ip route 10.30.0.0 255.255.0.0 10.0.0.9", "end"})
+            s.execute(line);
+        QVERIFY(o.router->setInterfaceAddress(*o.router->interface("FastEthernet0/0"), ip("10.0.0.254"), 24).ok);
+        o.router->removeSubinterface(*o.router->interface("FastEthernet0/0.10"));
+        PktExport saved;
+        o.save(&saved);
+        QVERIFY(configLines(saved, "r") != natRouter());
+        QCOMPARE(configLines(saved, "r", u"STARTUPCONFIG"), natRouter());
+    }
+    // A line NetSim must remove but cannot find is reported, not guessed.
+    void reportsLinesItCannotFind()
+    {
+        Opened o(fixture(natRouter()));
+        ptxml::Element *config = o.import.document->device("r")->child(u"ENGINE")->child(u"RUNNINGCONFIG");
+        for (ptxml::Element *line : config->all(u"LINE")) {
+            if (line->text == "ip route 192.168.1.0 255.255.255.0 10.0.0.2")
+                line->text = "ip route 192.168.1.0 255.255.255.0 FastEthernet0/0 10.0.0.2"; // spelled another way
+        }
+        QVERIFY(o.router->removeStaticRoute(Ipv4Network(ip("192.168.1.0"), 24), ip("10.0.0.2")));
+        PktExport saved;
+        o.save(&saved);
+        QCOMPARE(saved.warnings,
+                 QStringList({"Gateway: \"ip route 192.168.1.0 255.255.255.0 10.0.0.2\" is not in the file's running configuration "
+                              "as NetSim wrote it; if Packet Tracer spells it differently, it is still there"}));
+        QVERIFY(configLines(saved, "r").contains("ip route 192.168.1.0 255.255.255.0 FastEthernet0/0 10.0.0.2"));
+    }
+    void mergeAnchorsNewGlobals()
+    {
+        const QStringList file = {"hostname R", "!", "interface FastEthernet0/0", " no ip address", "!", "ip classless", "!",
+                                  "line con 0", "!", "end"};
+        const std::vector<ConfigBlock> before = {{"", {"hostname R"}}, {"interface FastEthernet0/0", {" no ip address"}}};
+        std::vector<ConfigBlock> after = before;
+        after[0].lines << "ip route 10.0.0.0 255.0.0.0 1.1.1.1" << "ip dhcp excluded-address 10.0.0.1" << "ip routing";
+        const auto config = configElement(file);
+        QStringList unmatched;
+        mergeRunningConfig(*config, before, after, &unmatched);
+        QCOMPARE(unmatched, QStringList());
+        QCOMPARE(lineTexts(*config),
+                 QStringList({"hostname R", "ip dhcp excluded-address 10.0.0.1", "!", "interface FastEthernet0/0", " no ip address", "!",
+                              "ip classless", "ip route 10.0.0.0 255.0.0.0 1.1.1.1", "!", "ip routing", "line con 0", "!", "end"}));
+        // Equal configurations: nothing is touched.
+        const auto same = configElement(file);
+        mergeRunningConfig(*same, before, before);
+        QCOMPARE(lineTexts(*same), file);
+        // A removed line the file does not have.
+        const auto missing = configElement(file);
+        std::vector<ConfigBlock> fewer = before;
+        fewer[1].lines.clear();
+        std::vector<ConfigBlock> more = before;
+        more[1].lines = QStringList({" no ip address", " shutdown"});
+        mergeRunningConfig(*missing, more, fewer, &unmatched);
+        QCOMPARE(unmatched, QStringList({"interface FastEthernet0/0: shutdown"}));
     }
     // Optional: PKT_SAMPLE names a real Packet Tracer file (or its decoded XML); a save without
     // edits must not change it.
@@ -473,6 +755,58 @@ private slots:
         for (const QString &line : diff.mid(0, 20))
             qInfo().noquote() << " " << line;
         QCOMPARE(diff, QStringList());
+    }
+    // Optional, with PKT_SAMPLE: a route added on the first addressed router and one of its
+    // interfaces readdressed change those LINEs and the PORT's IP, nothing else.
+    void realFileRouterEditStaysLocal()
+    {
+        const QByteArray path = qgetenv("PKT_SAMPLE");
+        if (path.isEmpty())
+            QSKIP("PKT_SAMPLE not set");
+        QFile file(QString::fromLocal8Bit(path));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray data = file.readAll();
+        Topology t;
+        const PktImport import = data.trimmed().startsWith('<') ? importPacketTracerXml(data, t) : importPacketTracerFile(data, t);
+        QVERIFY2(import.result.ok, qPrintable(import.result.error));
+        Router *router = nullptr;
+        Interface *iface = nullptr;
+        for (const auto &d : t.devices()) {
+            if (d->kind() != DeviceKind::Router || !import.document->device(import.document->deviceRef.value(d->id())))
+                continue;
+            for (const auto &candidate : d->interfaces()) {
+                if (!iface && !candidate->isVirtual() && candidate->hasAddress && candidate->network().prefix() <= 29) {
+                    router = dynamic_cast<Router *>(d.get());
+                    iface = candidate.get();
+                }
+            }
+        }
+        if (!router)
+            QSKIP("no addressed router in the file");
+        const Ipv4Network network = iface->network();
+        const Ipv4Address last(network.broadcast().value() - 1), first(network.address().value() + 1);
+        const Ipv4Address moved = iface->address == last ? first : last;
+        const Ipv4Address nextHop = iface->address == first ? Ipv4Address(first.value() + 1) : first;
+        QVERIFY(router->setInterfaceAddress(*iface, moved, network.prefix()).ok);
+        QVERIFY(router->addStaticRoute(Ipv4Network(ip("10.250.0.0"), 16), nextHop).ok);
+        qInfo().noquote() << router->name << iface->name << "->" << moved.toString() << "route via" << nextHop.toString();
+        const PktExport saved = exportPacketTracer(t, *import.document);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QString error;
+        const auto written = ptxml::parse(saved.xml, &error);
+        QVERIFY2(written, qPrintable(error));
+        const QStringList diff = ptxml::diff(*import.document->root, *written);
+        for (const QString &line : diff)
+            qInfo().noquote() << " " << line;
+        QCOMPARE(saved.warnings, QStringList());
+        QCOMPARE(diff.size(), 3); // the PORT's IP, the address line, the route
+        QCOMPARE(diff.filter("/RUNNINGCONFIG").size(), 2);
+        QCOMPARE(diff.filter("/IP: ").size(), 1);
+        const QStringList lines = configLines(*saved.document->root, import.document->deviceRef.value(router->id()));
+        const int route = int(lines.indexOf("ip route 10.250.0.0 255.255.0.0 " + nextHop.toString()));
+        QVERIFY(route > 0);
+        qInfo().noquote() << "  placed:" << lines.mid(route - 2, 5).join(" | ");
+        QVERIFY(lines[route - 1].startsWith("ip route") || lines[route - 1] == "ip classless");
     }
 };
 
