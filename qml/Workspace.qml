@@ -12,6 +12,8 @@ Item {
     property real panY: 0
     property point hover: Qt.point(0, 0) // cursor in world coordinates
     property int liveMarkers: 0
+    // Width on the left that an overlay covers (the device flyout): centred bars keep clear of it.
+    property real leftInset: 0
     readonly property var selectedLink: {
         const links = topology.links
         for (let i = 0; i < links.length; ++i)
@@ -369,6 +371,7 @@ Item {
     // Empty state
     Column {
         anchors.centerIn: parent
+        anchors.horizontalCenterOffset: root.leftInset / 2
         visible: topology.devices.length === 0 && topology.annotations.length === 0
         spacing: 8
         Text {
@@ -381,16 +384,16 @@ Item {
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             horizontalAlignment: Text.AlignHCenter
-            text: "Pick a PC, switch or router on the left, then click here to place it.\nUse the Cable tool (C) to connect two devices. Click a device to configure it."
+            text: "Pick a device on the left, then click here to place it.\nUse the Cable tool (C) to connect two devices. Click a device to configure it."
             color: Theme.textMuted
             font.pixelSize: Theme.fontSize
             lineHeight: 1.3
         }
     }
 
-    // Tool hint
+    // Tool hint: centred in the uncovered part, clear of the zoom controls where possible.
     Rectangle {
-        anchors.horizontalCenter: parent.horizontalCenter
+        x: Math.max(root.leftInset + 8, Math.min((root.leftInset + root.width - width) / 2, zoomRow.x - width - 8))
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 14
         visible: hintText.text !== ""
@@ -407,7 +410,7 @@ Item {
             font.pixelSize: 12
             text: root.app.tool === "cable"
                   ? (root.app.cableFromId >= 0 ? "Now click the device to connect to — Esc to cancel" : "Click the first device to cable")
-                  : root.app.tool === "place" ? "Click on the canvas to place the device — Esc to cancel"
+                  : root.app.tool === "place" ? "Each click on the canvas places one — Esc stops"
                   : root.app.tool === "box" ? "Drag to draw a box — it stays behind your devices"
                   : root.app.tool === "text" ? "Click where the text should go"
                   : root.app.tool === "pan" ? "Drag to move the view"
@@ -420,6 +423,7 @@ Item {
         id: cableBar
         visible: root.selectedLink !== null
         anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenterOffset: root.leftInset / 2
         y: 12
         width: cableRow.implicitWidth + 24
         height: 44
@@ -509,6 +513,7 @@ Item {
     Rectangle {
         visible: root.app.selectedAnnotations.length > 0 && root.selectedLink === null
         anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenterOffset: root.leftInset / 2
         y: 12
         z: 21
         width: noteRow.implicitWidth + 24
@@ -564,6 +569,7 @@ Item {
 
     // Zoom controls
     Row {
+        id: zoomRow
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: 12

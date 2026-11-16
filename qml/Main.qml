@@ -90,7 +90,17 @@ ApplicationWindow {
     property string placeModel: "PC-PT"
     // "auto" | "straight" | "cross" | "fiber" | "serial"
     property string cableType: "auto"
+    // Arms the place tool: every canvas click places one `model` until Esc or another tool.
     function startPlacing(model) { placeModel = model; tool = "place" }
+    // Puts one device down and selects it; the tool stays as it is.
+    function placeDevice(model, worldPos) {
+        const id = topology.addDevice(model, worldPos.x, worldPos.y)
+        if (id >= 0) {
+            selectedLinkId = -1
+            selectedDeviceId = id
+        }
+        return id
+    }
     // Selection. `selectedDeviceId` is the single device shown in the inspector (-1 when
     // none or several are selected); the arrays hold the full selection.
     property int selectedDeviceId: -1
@@ -210,10 +220,7 @@ ApplicationWindow {
 
     function canvasClicked(worldPos) {
         if (tool === "place") {
-            const id = topology.addDevice(placeModel, worldPos.x, worldPos.y)
-            tool = "select"
-            selectedLinkId = -1
-            selectedDeviceId = id
+            placeDevice(placeModel, worldPos) // sticky: the place tool stays armed
         } else if (tool === "cable") {
             cableFromId = -1
         } else if (tool === "text") {
@@ -473,10 +480,12 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         onActivated: {
-            if (app.tool !== "select" || app.cableFromId >= 0)
+            if (app.tool !== "select" || app.cableFromId >= 0 || palette.openCategory !== "") {
                 app.tool = "select"
-            else
+                palette.closeFlyout()
+            } else {
                 app.clearSelection()
+            }
         }
     }
 
@@ -495,6 +504,7 @@ ApplicationWindow {
             DevicePalette {
                 id: palette
                 Layout.fillHeight: true
+                z: 2 // its flyout overlays the canvas
                 app: app
                 onDragMoved: (kind, scenePos) => {
                     ghost.kind = palette.iconOf(kind)
@@ -505,11 +515,11 @@ ApplicationWindow {
                 }
                 onDragDropped: (kind, scenePos) => {
                     ghost.visible = false
-                    if (!canvas.containsScene(scenePos))
+                    if (!canvas.containsScene(scenePos) || palette.flyoutContainsScene(scenePos))
                         return
-                    const w = canvas.sceneToWorld(scenePos)
-                    app.startPlacing(kind)
-                    app.canvasClicked(w)
+                    // Places exactly one device and leaves the tool as it was.
+                    if (app.placeDevice(kind, canvas.sceneToWorld(scenePos)) >= 0)
+                        palette.noteUsed(kind)
                 }
                 onDragCancelled: ghost.visible = false
             }
@@ -518,6 +528,7 @@ ApplicationWindow {
                 id: canvas
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                leftInset: palette.flyoutWidth
                 app: app
             }
 
