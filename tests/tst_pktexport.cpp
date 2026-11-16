@@ -1190,9 +1190,9 @@ private slots:
         mergeRunningConfig(*config, before, after, &unmatched);
         QCOMPARE(unmatched, QStringList());
         // "ip routing" near the top, as Packet Tracer prints it: after "hostname" when there is no
-        // "ip cef" line.
+        // "ip cef" line. The first DHCP line after the "!" that follow the hostname.
         QCOMPARE(lineTexts(*config),
-                 QStringList({"hostname R", "ip routing", "ip dhcp excluded-address 10.0.0.1", "!", "interface FastEthernet0/0",
+                 QStringList({"hostname R", "ip routing", "!", "ip dhcp excluded-address 10.0.0.1", "!", "interface FastEthernet0/0",
                               " no ip address", "!", "ip classless", "ip route 10.0.0.0 255.0.0.0 1.1.1.1", "!", "line con 0", "!",
                               "end"}));
         // With "no ip cef", right after it (before "no ipv6 cef").
@@ -1216,6 +1216,41 @@ private slots:
         more[1].lines = QStringList({" no ip address", " shutdown"});
         mergeRunningConfig(*missing, more, fewer, &unmatched);
         QCOMPARE(unmatched, QStringList({"interface FastEthernet0/0: shutdown"}));
+    }
+    // The first DHCP lines of a router go where Packet Tracer puts them (a 9.0.1 re-save): four
+    // "!" after the hostname, the exclusions, a "!", the pool and a "!" after it.
+    void firstDhcpLinesGoWherePacketTracerPutsThem()
+    {
+        const QStringList file = {"no service password-encryption", "!", "hostname Router", "!", "!", "!", "!", "!", "!", "!", "!",
+                                  "ip cef", "no ipv6 cef", "!", "line con 0", "!", "end"};
+        const std::vector<ConfigBlock> before = {{"", {"hostname Router"}}};
+        std::vector<ConfigBlock> after = before;
+        after[0].lines << "ip dhcp excluded-address 10.0.0.1 10.0.0.9";
+        after.push_back({"ip dhcp pool LAN", {" network 10.0.0.0 255.255.255.0", " default-router 10.0.0.1"}});
+        const auto config = configElement(file);
+        QStringList unmatched;
+        mergeRunningConfig(*config, before, after, &unmatched);
+        QCOMPARE(unmatched, QStringList());
+        QCOMPARE(lineTexts(*config),
+                 QStringList({"no service password-encryption", "!", "hostname Router", "!", "!", "!", "!",
+                              "ip dhcp excluded-address 10.0.0.1 10.0.0.9", "!", "ip dhcp pool LAN", " network 10.0.0.0 255.255.255.0",
+                              " default-router 10.0.0.1", "!", "!", "!", "!", "ip cef", "no ipv6 cef", "!", "line con 0", "!",
+                              "end"}));
+        // A pool alone.
+        std::vector<ConfigBlock> pool = before;
+        pool.push_back(after[1]);
+        const auto alone = configElement(file);
+        mergeRunningConfig(*alone, before, pool);
+        QCOMPARE(lineTexts(*alone),
+                 QStringList({"no service password-encryption", "!", "hostname Router", "!", "!", "!", "!", "ip dhcp pool LAN",
+                              " network 10.0.0.0 255.255.255.0", " default-router 10.0.0.1", "!", "!", "!", "!", "!", "ip cef",
+                              "no ipv6 cef", "!", "line con 0", "!", "end"}));
+        // Fewer "!" than four: right after them, with a "!" between the exclusions and what follows.
+        std::vector<ConfigBlock> excluded = before;
+        excluded[0].lines << "ip dhcp excluded-address 10.0.0.1";
+        const auto tight = configElement({"hostname Router", "!", "ip cef", "end"});
+        mergeRunningConfig(*tight, before, excluded);
+        QCOMPARE(lineTexts(*tight), QStringList({"hostname Router", "!", "ip dhcp excluded-address 10.0.0.1", "!", "ip cef", "end"}));
     }
     // An old line the file spells differently stays; the new line of its kind goes after the
     // last line of that kind, so it is the one IOS applies last.

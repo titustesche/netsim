@@ -576,7 +576,17 @@ struct ConfigEditor {
             }
             int index = -1;
             if (global) {
-                index = globalPosition(configKey(line));
+                const QString key = configKey(line);
+                // The first DHCP line of the file: a "!" after it, as Packet Tracer writes it.
+                if (lineGroup(key) == u"ip dhcp" && !hasDhcpLines()) {
+                    index = globalPosition(key);
+                    Element *first = insertLine(index, line);
+                    if (index + 1 >= count() || text(index + 1).trimmed() != u"!")
+                        insertLine(index + 1, QStringLiteral("!"));
+                    placed.insert(line, first);
+                    continue;
+                }
+                index = globalPosition(key);
             } else {
                 const int start = findBlock(header);
                 if (start < 0)
@@ -636,12 +646,33 @@ struct ConfigEditor {
                     return i + 1;
             }
         } else if (group == u"ip dhcp") {
-            for (int i = 0; i < count(); ++i) {
-                if (isGlobal(i) && lineGroup(this->key(i)) == u"hostname")
-                    return i + 1;
-            }
+            if (const int index = firstDhcpPosition(); index >= 0)
+                return index;
         }
         return endOfGlobals();
+    }
+
+    // Where a router's first DHCP lines go, as Packet Tracer lays them out: after the hostname
+    // and the (up to) four "!" that follow it. -1 without a hostname.
+    int firstDhcpPosition() const
+    {
+        for (int i = 0; i < count(); ++i) {
+            if (isGlobal(i) && lineGroup(key(i)) == u"hostname") {
+                int index = i + 1;
+                for (int separators = 0; separators < 4 && index < count() && text(index).trimmed() == u"!"; ++separators)
+                    ++index;
+                return index;
+            }
+        }
+        return -1;
+    }
+    bool hasDhcpLines() const
+    {
+        for (int i = 0; i < count(); ++i) {
+            if (!indented(i) && key(i).startsWith(u"ip dhcp "))
+                return true;
+        }
+        return false;
     }
 
     // Where a block the file does not have goes: interfaces in Packet Tracer's port order, pools
@@ -710,14 +741,10 @@ struct ConfigEditor {
                 if (!indented(i) && (key(i).startsWith(u"ip dhcp pool ") || key(i).startsWith(u"ip dhcp excluded-address ")))
                     anchor = i;
             }
-            if (anchor < 0) {
-                for (int i = 0; i < count() && anchor < 0; ++i) {
-                    if (isGlobal(i) && lineGroup(key(i)) == u"hostname")
-                        anchor = i;
-                }
-            }
             if (anchor >= 0)
                 return afterBlock(anchor);
+            if (const int index = firstDhcpPosition(); index >= 0)
+                return index; // the router's first DHCP lines
         }
         return endOfGlobals();
     }
