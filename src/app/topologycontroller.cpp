@@ -272,7 +272,21 @@ QVariantMap TopologyController::quickAddOptions(int fromDeviceId, const QString 
 
 QVariantMap TopologyController::quickAdd(int fromDeviceId, const QString &model, qreal x, qreal y, const QString &cable)
 {
-    const int id = addDevice(model, x, y);
+    // Validate first, so a refusal leaves the topology (and the dirty flag) untouched.
+    const QString modelId = model == "pc" ? QStringLiteral("PC-PT")
+        : model == "switch" ? QStringLiteral("2960-24TT")
+        : model == "router" ? QStringLiteral("2911") : model;
+    if (!findModel(modelId))
+        return QVariantMap{{"id", -1}, {"error", QString("Unknown device model")}};
+    const QVariantMap options = quickAddOptions(fromDeviceId, cable);
+    if (!options["problem"].toString().isEmpty())
+        return QVariantMap{{"id", -1}, {"error", options["problem"].toString()}};
+    for (const QVariant &entry : options["models"].toList()) {
+        const QVariantMap m = entry.toMap();
+        if (m["id"].toString() == modelId && !m["ok"].toBool())
+            return QVariantMap{{"id", -1}, {"error", m["reason"].toString()}};
+    }
+    const int id = addDevice(modelId, x, y);
     if (id < 0)
         return QVariantMap{{"id", -1}, {"error", QString("Unknown device model")}};
     const QString error = connectDevices(fromDeviceId, id, cable);

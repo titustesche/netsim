@@ -119,11 +119,23 @@ private slots:
         const int pc = topo.addDevice("PC-PT", 0, 0);
         const int sw = topo.addDevice("2960-24TT", 0, 0);
         QVERIFY(topo.connectDevices(pc, sw).isEmpty());
-        const int count = topo.devices().size();
-        const QVariantMap r = topo.quickAdd(pc, "2911", 0, 0, "auto");
+        topo.newFile(); // fresh state is clean; rebuild the network, then mark it saved
+        const int pc2 = topo.addDevice("PC-PT", 0, 0);
+        const int sw2 = topo.addDevice("2960-24TT", 0, 0);
+        QVERIFY(topo.connectDevices(pc2, sw2).isEmpty());
+        QTemporaryDir dir;
+        QVERIFY(topo.save(QUrl::fromLocalFile(dir.filePath("n.json"))).isEmpty());
+        QVERIFY(!topo.dirty());
+        const int count = topo.devices().size(), links = topo.links().size();
+        QSignalSpy spy(&topo, &TopologyController::devicesChanged);
+        const QVariantMap r = topo.quickAdd(pc2, "2911", 0, 0, "auto");
         QCOMPARE(r["id"].toInt(), -1);
         QVERIFY(!r["error"].toString().isEmpty());
         QCOMPARE(topo.devices().size(), count);
+        QCOMPARE(topo.links().size(), links);
+        QVERIFY(!topo.dirty());
+        QCOMPARE(spy.count(), 0);
+        (void)pc; (void)sw;
     }
     void validation()
     {
