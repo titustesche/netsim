@@ -655,19 +655,30 @@ struct Importer {
                 pool = router->dhcpServer().addPool(line.mid(13).trimmed()).name;
             } else if (router && !pool.isEmpty()) {
                 const QStringList parts = line.trimmed().split(' ', Qt::SkipEmptyParts);
+                const QString keyword = parts.value(0);
                 const auto first = Ipv4Address::parse(parts.value(1));
                 const auto mask = Ipv4Address::parse(parts.value(2));
                 const auto prefix = mask ? Ipv4Network::prefixFromMask(*mask) : std::nullopt;
-                if (parts.value(0) == "network")
-                    applied = first && prefix && router->dhcpServer().setPoolNetwork(pool, Ipv4Network(*first, *prefix));
-                else if (parts.value(0) == "default-router")
-                    applied = first && router->dhcpServer().setPoolRouter(pool, *first);
-                else if (parts.value(0) == "dns-server")
-                    applied = first && router->dhcpServer().setPoolDns(pool, *first);
-                else
-                    applied = false; // lease time, domain name, ...: kept
-                if (!applied && QStringList({"network", "default-router", "dns-server"}).contains(parts.value(0)))
-                    warn(QString("%1: DHCP pool %2: \"%3\" could not be applied").arg(dev.name, pool, line.trimmed()));
+                // Only what NetSim represents exactly: a network and mask, one router, one DNS
+                // server. "default-router A B" is kept as it is, not cut to its first address.
+                const bool oneAddress = keyword == "default-router" || keyword == "dns-server";
+                if (oneAddress && parts.size() > 2 && first) {
+                    applied = false;
+                    warn(QString("%1: DHCP pool %2: \"%3\" is kept but not simulated (NetSim takes one address there)")
+                             .arg(dev.name, pool, line.trimmed()));
+                } else {
+                    if (keyword == "network")
+                        applied = parts.size() == 3 && first && prefix
+                                  && router->dhcpServer().setPoolNetwork(pool, Ipv4Network(*first, *prefix));
+                    else if (keyword == "default-router")
+                        applied = parts.size() == 2 && first && router->dhcpServer().setPoolRouter(pool, *first);
+                    else if (keyword == "dns-server")
+                        applied = parts.size() == 2 && first && router->dhcpServer().setPoolDns(pool, *first);
+                    else
+                        applied = false; // lease time, domain name, ...: kept
+                    if (!applied && QStringList({"network", "default-router", "dns-server"}).contains(keyword))
+                        warn(QString("%1: DHCP pool %2: \"%3\" could not be applied").arg(dev.name, pool, line.trimmed()));
+                }
             } else if (router && line.startsWith("ip dhcp excluded-address ")) {
                 const QStringList parts = line.mid(25).split(' ', Qt::SkipEmptyParts);
                 const auto low = Ipv4Address::parse(parts.value(0));
@@ -681,11 +692,21 @@ struct Importer {
                 const auto mask = parts.size() >= 3 ? Ipv4Address::parse(parts[1]) : std::nullopt;
                 const auto nextHop = parts.size() >= 3 ? Ipv4Address::parse(parts[2]) : std::nullopt;
                 const auto prefix = mask ? Ipv4Network::prefixFromMask(*mask) : std::nullopt;
-                applied = router && network && prefix && nextHop
-                          && router->addStaticRoute(Ipv4Network(*network, *prefix), *nextHop);
-                if (!applied)
-                    warn(QString("%1: route \"%2\" could not be imported (only routes via a next-hop address are supported)")
+                // Only "ip route <network> <mask> <next-hop>": a distance, "permanent", a name or a
+                // tag would be lost (a floating route would become a primary one), so such a
+                // route is kept as text.
+                if (network && prefix && nextHop && parts.size() > 3) {
+                    applied = false;
+                    warn(QString("%1: route \"%2\" is kept but not simulated (NetSim's routes have no distance, name, tag or "
+                                 "permanent flag)")
                              .arg(dev.name, line.trimmed()));
+                } else {
+                    applied = router && network && prefix && nextHop
+                              && router->addStaticRoute(Ipv4Network(*network, *prefix), *nextHop);
+                    if (!applied)
+                        warn(QString("%1: route \"%2\" could not be imported (only routes via a next-hop address are supported)")
+                                 .arg(dev.name, line.trimmed()));
+                }
             } else if (line.startsWith("ip default-gateway ") && router && !layer3) {
                 // A layer 2 switch's way out: a default route for its own traffic.
                 const auto gateway = Ipv4Address::parse(line.mid(19).trimmed());

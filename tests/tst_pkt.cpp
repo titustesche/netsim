@@ -319,7 +319,8 @@ private slots:
             "interface GigabitEthernet0/1", " ip address dhcp", "!",
             "interface TenGigabitEthernet9/9", " ip address 1.1.1.1 255.255.255.0", "!",
             "router ospf 1", " network 10.0.0.0 0.0.0.255 area 0", "router rip", "ip route 0.0.0.0 0.0.0.0 Serial0/1/0",
-            "ip route 172.16.0.0 255.255.0.0 10.0.0.2 5", "access-list 1 permit any", "end"};
+            "ip route 172.16.0.0 255.255.0.0 10.0.0.2 5", "ip route 172.17.0.0 255.255.0.0 10.0.0.2 ", "access-list 1 permit any",
+            "end"};
         const QStringList switchConfig = {"interface FastEthernet0/1", " switchport access vlan 10", "!",
                                           "interface FastEthernet0/2", " switchport access vlan 1", "!",
                                           "interface Vlan1", " ip address 10.0.0.2 255.255.255.0", "end"};
@@ -360,8 +361,10 @@ private slots:
         QCOMPARE(r->moduleInSlot(1), QString("HWIC-2T"));
         QCOMPARE(r->interface("Serial0/1/0")->address, ip("10.9.9.1"));
         QCOMPARE(r->interface("Serial0/1/0")->clockRate, quint32(64000));
-        QCOMPARE(int(r->staticRoutes().size()), 1); // the next-hop route; the interface route is reported
-        QCOMPARE(r->staticRoutes()[0].network.toString(), QString("172.16.0.0/16"));
+        // The next-hop route; the interface route is reported, the floating one (distance 5) kept.
+        QCOMPARE(int(r->staticRoutes().size()), 1);
+        QCOMPARE(r->staticRoutes()[0].network.toString(), QString("172.17.0.0/16"));
+        QVERIFY(r->extraConfig.contains("ip route 172.16.0.0 255.255.0.0 10.0.0.2 5"));
 
         for (const char *expected : {"Edge Router uses NAT, which NetSim keeps but does not simulate yet",
                                      "Edge Router uses dynamic routing, which NetSim keeps but does not simulate yet",
@@ -371,6 +374,7 @@ private slots:
                                      "Edge Router GigabitEthernet0/1 gets its address by DHCP",
                                      "Edge Router: interface TenGigabitEthernet9/9 does not exist on a 2911",
                                      "route \"ip route 0.0.0.0 0.0.0.0 Serial0/1/0\" could not be imported",
+                                     "route \"ip route 172.16.0.0 255.255.0.0 10.0.0.2 5\" is kept but not simulated",
                                      "Edge Router: DHCP pool BROKEN: \"network 10.0.0.0 255.255.255.128\" could not be applied",
                                      "Lap: address 10.0.0.300 255.255.255.0 could not be applied",
                                      "Lap: gateway nonsense could not be applied",
@@ -387,7 +391,8 @@ private slots:
                  QStringList({"ip dhcp pool LAN", " domain-name x.test", "ip dhcp pool BROKEN", " network 10.0.0.0 255.255.255.128", "!",
                               "interface TenGigabitEthernet9/9", " ip address 1.1.1.1 255.255.255.0", "!",
                               "router ospf 1", " network 10.0.0.0 0.0.0.255 area 0", "router rip",
-                              "ip route 0.0.0.0 0.0.0.0 Serial0/1/0", "access-list 1 permit any"}));
+                              "ip route 0.0.0.0 0.0.0.0 Serial0/1/0", "ip route 172.16.0.0 255.255.0.0 10.0.0.2 5",
+                              "access-list 1 permit any"}));
         // The cables are all there; the ones NetSim cannot simulate as placeholder cables.
         QCOMPARE(t.links().size(), size_t(5));
         const Link *console = r->interface("Console")->link;

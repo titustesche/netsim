@@ -1113,6 +1113,62 @@ private slots:
                               "as NetSim wrote it; if Packet Tracer spells it differently, it is still there"}));
         QVERIFY(configLines(saved, "r").contains("ip route 192.168.1.0 255.255.255.0 FastEthernet0/0 10.0.0.2"));
     }
+    // A route with more than a next hop (a distance, "permanent", a name, a tag) is not one of
+    // NetSim's routes: it is kept as text, where it is, and never half applied.
+    void routesWithMoreThanANextHopAreKept()
+    {
+        const QStringList odd = {"ip route 10.1.0.0 255.255.0.0 10.0.0.2 200", "ip route 10.2.0.0 255.255.0.0 10.0.0.2 permanent",
+                                 "ip route 10.3.0.0 255.255.0.0 10.0.0.2 name WAN", "ip route 10.4.0.0 255.255.0.0 10.0.0.2 tag 5"};
+        const QStringList router = insertedBefore(natRouter(), "ip route 192.168.1.0 255.255.255.0 10.0.0.2", odd);
+        Opened o(fixture(router));
+        QVERIFY(o.router);
+        QStringList routes;
+        for (const Route &route : o.router->staticRoutes())
+            routes << route.network.toString() + " " + route.nextHop.toString();
+        QCOMPARE(routes, QStringList({"192.168.1.0/24 10.0.0.2", "192.168.2.0/24 10.0.0.3"}));
+        for (const QString &line : odd) {
+            QVERIFY2(o.router->extraConfig.contains(line), qPrintable(line));
+            const QString warning = QString("Gateway: route \"%1\" is kept but not simulated (NetSim's routes have no distance, "
+                                            "name, tag or permanent flag)")
+                                        .arg(line);
+            QVERIFY2(o.import.warnings.contains(warning), qPrintable(o.import.warnings.join("\n")));
+        }
+        PktExport same;
+        QCOMPARE(o.save(&same), QStringList());
+        // A route NetSim adds for one of those networks is a route of its own; the kept ones stay.
+        QVERIFY(o.router->addStaticRoute(Ipv4Network(ip("10.1.0.0"), 16), ip("10.0.0.9")).ok);
+        QVERIFY(o.router->removeStaticRoute(Ipv4Network(ip("192.168.1.0"), 24), ip("10.0.0.2")));
+        PktExport saved;
+        o.save(&saved);
+        QStringList expected = router; // the new route where the removed one was
+        expected.replace(expected.indexOf("ip route 192.168.1.0 255.255.255.0 10.0.0.2"), "ip route 10.1.0.0 255.255.0.0 10.0.0.9");
+        QCOMPARE(configLines(saved, "r"), expected);
+        QCOMPARE(saved.warnings, QStringList());
+    }
+    // A pool with two default routers (or DNS servers) is not one NetSim represents: the line
+    // is kept in its pool, not cut to its first address.
+    void poolLinesWithSeveralAddressesAreKept()
+    {
+        QStringList router = natRouter();
+        router.replace(router.indexOf(" default-router 10.0.0.1"), " default-router 10.0.0.1 10.0.0.2");
+        router.insert(router.indexOf(" domain-name lab.local"), " dns-server 10.0.0.53 10.0.0.54");
+        Opened o(fixture(router));
+        QVERIFY(o.router);
+        const DhcpPool *pool = o.router->dhcpServer().pool("LAN");
+        QVERIFY(pool);
+        QVERIFY(pool->hasNetwork);
+        QVERIFY(pool->defaultRouter.isNull());
+        QVERIFY(pool->dnsServer.isNull());
+        QCOMPARE(o.router->extraConfig.mid(o.router->extraConfig.indexOf("ip dhcp pool LAN"), 4),
+                 QStringList({"ip dhcp pool LAN", " default-router 10.0.0.1 10.0.0.2", " dns-server 10.0.0.53 10.0.0.54",
+                              " domain-name lab.local"}));
+        for (const QString &line : {"default-router 10.0.0.1 10.0.0.2", "dns-server 10.0.0.53 10.0.0.54"}) {
+            const QString warning = QString("Gateway: DHCP pool LAN: \"%1\" is kept but not simulated (NetSim takes one address there)")
+                                        .arg(line);
+            QVERIFY2(o.import.warnings.contains(warning), qPrintable(o.import.warnings.join("\n")));
+        }
+        QCOMPARE(o.save(), QStringList());
+    }
     void mergeAnchorsNewGlobals()
     {
         const QStringList file = {"hostname R", "!", "interface FastEthernet0/0", " no ip address", "!", "ip classless", "!",
