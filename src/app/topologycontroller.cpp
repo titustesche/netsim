@@ -181,6 +181,29 @@ QVariantList TopologyController::cableTypes() const
     return list;
 }
 
+QVariantList TopologyController::categories() const
+{
+    struct Group { const char *id, *label; DeviceKind kind; };
+    static const Group groups[] = {
+        {"end", "End devices", DeviceKind::Pc},
+        {"routers", "Routers", DeviceKind::Router},
+        {"switches", "Switches", DeviceKind::Switch},
+        {"l3switches", "Layer 3 switches", DeviceKind::MultilayerSwitch},
+        {"hubs", "Hubs", DeviceKind::Hub},
+        {"wireless", "Wireless", DeviceKind::AccessPoint},
+    };
+    QVariantList list;
+    for (const Group &g : groups) {
+        QVariantList models;
+        for (const DeviceModel &m : deviceModels()) {
+            if (m.kind == g.kind)
+                models << QVariantMap{{"id", m.id}, {"name", m.displayName}, {"description", m.description}, {"icon", m.icon}};
+        }
+        list << QVariantMap{{"id", g.id}, {"label", g.label}, {"models", models}};
+    }
+    return list;
+}
+
 int TopologyController::addDevice(const QString &model, qreal x, qreal y)
 {
     const DeviceModel *m = findModel(model);
@@ -193,6 +216,71 @@ int TopologyController::addDevice(const QString &model, qreal x, qreal y)
     if (!m)
         return -1;
     return m_topology.addDevice(*m, x, y)->id();
+}
+
+static std::optional<CableType> parseCable(const QString &cable, bool *ok);
+
+QVariantMap TopologyController::quickAddOptions(int fromDeviceId, const QString &cable) const
+{
+    QVariantList models;
+    QString problem;
+    const Device *from = m_topology.device(fromDeviceId);
+    bool known = false;
+    const std::optional<CableType> type = parseCable(cable, &known);
+    if (!from)
+        problem = "Unknown device";
+    else if (from->kind() == DeviceKind::Placeholder)
+        problem = QString("%1 is not simulated yet: it cannot be cabled in NetSim").arg(from->name);
+    else if (!known)
+        problem = "Unknown cable type";
+    const bool usable = problem.isEmpty();
+
+    QString fromProblem;
+    bool anyOk = false;
+    for (const DeviceModel &m : deviceModels()) {
+        bool ok = false;
+        QString reason = problem;
+        if (usable) {
+            // A fresh device of this model in a scratch network: the same port choice connectDevices makes.
+            Topology scratch;
+            Device *candidate = scratch.addDevice(m);
+            candidate->name = QStringLiteral("\x01candidate");
+            QString error;
+            ok = m_topology.freePortPair(*from, *candidate, type, &error).has_value();
+            if (!ok) {
+                const QString what = type ? portMediaName(cableMedia(*type)) : QString();
+                if (error.startsWith(from->name)) {
+                    reason = QString("no free %1 port on %2").arg(what.isEmpty() ? QStringLiteral("matching") : what, from->name);
+                    if (fromProblem.isEmpty())
+                        fromProblem = reason;
+                } else if (error.startsWith(candidate->name)) {
+                    reason = what.isEmpty() ? QStringLiteral("no usable port") : QString("no %1 port").arg(what);
+                    if (!m.offeredModules.empty())
+                        reason += QString(" — add a %1 module after placing").arg(what.isEmpty() ? QStringLiteral("suitable") : what);
+                } else {
+                    reason = QString("no port of the same kind as %1").arg(from->name);
+                }
+            }
+        }
+        anyOk = anyOk || ok;
+        models << QVariantMap{{"id", m.id}, {"ok", ok}, {"reason", ok ? QString() : reason}};
+    }
+    if (usable && !anyOk)
+        problem = !fromProblem.isEmpty() ? fromProblem : QString("Nothing can be connected to %1 with this cable").arg(from->name);
+    return QVariantMap{{"problem", problem}, {"models", models}};
+}
+
+QVariantMap TopologyController::quickAdd(int fromDeviceId, const QString &model, qreal x, qreal y, const QString &cable)
+{
+    const int id = addDevice(model, x, y);
+    if (id < 0)
+        return QVariantMap{{"id", -1}, {"error", QString("Unknown device model")}};
+    const QString error = connectDevices(fromDeviceId, id, cable);
+    if (!error.isEmpty()) {
+        removeDevice(id);
+        return QVariantMap{{"id", -1}, {"error", error}};
+    }
+    return QVariantMap{{"id", id}, {"error", QString()}};
 }
 
 void TopologyController::removeDevice(int id)

@@ -53,6 +53,78 @@ private slots:
         QVERIFY(l.topo.dirty());
         QCOMPARE(l.topo.addDevice("toaster", 0, 0), -1);
     }
+    void categoriesInSidebarOrder()
+    {
+        TopologyController topo;
+        const QVariantList cats = topo.categories();
+        QStringList ids;
+        for (const QVariant &c : cats)
+            ids << c.toMap()["id"].toString();
+        QCOMPARE(ids, (QStringList{"end", "routers", "switches", "l3switches", "hubs", "wireless"}));
+        QCOMPARE(cats[3].toMap()["label"].toString(), QString("Layer 3 switches"));
+        QStringList endModels;
+        for (const QVariant &m : cats[0].toMap()["models"].toList())
+            endModels << m.toMap()["id"].toString();
+        QVERIFY(endModels.contains("PC-PT") && endModels.contains("Laptop-PT") && endModels.contains("Server-PT"));
+        for (const QVariant &c : cats)
+            for (const QVariant &m : c.toMap()["models"].toList())
+                QVERIFY(!sim::findModel(m.toMap()["id"].toString())->id.isEmpty() && sim::findModel(m.toMap()["id"].toString())->kind != sim::DeviceKind::Placeholder);
+    }
+    void quickAddOptionsGreyOutWhatCannotConnect()
+    {
+        TopologyController topo;
+        const int r = topo.addDevice("2911", 0, 0);
+        const auto find = [](const QVariantMap &opts, const QString &id) {
+            for (const QVariant &m : opts["models"].toList())
+                if (m.toMap()["id"].toString() == id)
+                    return m.toMap();
+            return QVariantMap{};
+        };
+        QVariantMap o = topo.quickAddOptions(r, "serial");
+        QVERIFY(!find(o, "2911")["ok"].toBool());
+        QVERIFY(find(o, "2911")["reason"].toString().contains("serial"));
+        const int pc = topo.addDevice("PC-PT", 0, 0);
+        o = topo.quickAddOptions(pc, "auto");
+        QVERIFY(o["problem"].toString().isEmpty());
+        QVERIFY(find(o, "2911")["ok"].toBool());
+        QVERIFY(find(o, "2960-24TT")["ok"].toBool());
+        QVERIFY(find(o, "Hub-PT")["ok"].toBool());
+        const int sw = topo.addDevice("2960-24TT", 0, 0);
+        QVERIFY(topo.connectDevices(pc, sw).isEmpty());
+        o = topo.quickAddOptions(pc, "auto");
+        QVERIFY(!o["problem"].toString().isEmpty());
+        QVERIFY(o["problem"].toString().contains(dev(topo, pc)->name()));
+        const int ph = topo.topology().addDevice(sim::placeholderModel(), 0, 0)->id();
+        QVERIFY(!topo.quickAddOptions(ph, "auto")["problem"].toString().isEmpty());
+    }
+    void quickAddPlacesAndConnects()
+    {
+        TopologyController topo;
+        const int pc = topo.addDevice("PC-PT", 0, 0);
+        const int before = topo.links().size();
+        const QVariantMap r = topo.quickAdd(pc, "2960-24TT", 300, 200, "auto");
+        const int id = r["id"].toInt();
+        QVERIFY2(id >= 0, qPrintable(r["error"].toString()));
+        QVERIFY(dev(topo, id) != nullptr);
+        const QVariantMap ref = [&] { TopologyController t2; const int d = t2.addDevice("2960-24TT", 300, 200); return QVariantMap{{"x", dev(t2, d)->x()}, {"y", dev(t2, d)->y()}}; }();
+        QCOMPARE(dev(topo, id)->x(), ref["x"].toDouble());
+        QCOMPARE(dev(topo, id)->y(), ref["y"].toDouble());
+        QCOMPARE(topo.links().size(), before + 1);
+        QCOMPARE(topo.links().last().toMap()["cable"].toString(), QString("straight"));
+        QVERIFY(topo.dirty());
+    }
+    void quickAddRollsBackOnFailure()
+    {
+        TopologyController topo;
+        const int pc = topo.addDevice("PC-PT", 0, 0);
+        const int sw = topo.addDevice("2960-24TT", 0, 0);
+        QVERIFY(topo.connectDevices(pc, sw).isEmpty());
+        const int count = topo.devices().size();
+        const QVariantMap r = topo.quickAdd(pc, "2911", 0, 0, "auto");
+        QCOMPARE(r["id"].toInt(), -1);
+        QVERIFY(!r["error"].toString().isEmpty());
+        QCOMPARE(topo.devices().size(), count);
+    }
     void validation()
     {
         Lab l;

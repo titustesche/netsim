@@ -20,6 +20,8 @@ class TopologyController : public QObject {
     Q_PROPERTY(QVariantList diagnostics READ diagnostics NOTIFY changed)
     // Device palette: [{family, models: [{id, name, description, icon}]}]
     Q_PROPERTY(QVariantList catalog READ catalog CONSTANT)
+    // Sidebar groups: [{id, label, models: [{id, name, description, icon}]}] in display order.
+    Q_PROPERTY(QVariantList categories READ categories CONSTANT)
     // Cable choices: [{id, name}] with "auto" first.
     Q_PROPERTY(QVariantList cableTypes READ cableTypes CONSTANT)
     // Boxes and text notes, in drawing order (first = furthest back).
@@ -47,6 +49,7 @@ public:
     QVariantList diagnostics() const;
     QVariantList catalog() const;
     QVariantList cableTypes() const;
+    QVariantList categories() const;
     QList<QObject *> annotations() const { return m_annotations; }
     QString fileName() const { return m_fileName; }
     bool dirty() const { return m_dirty; }
@@ -58,6 +61,12 @@ public:
     // `model` is a catalog id ("2911", "Laptop-PT", ...); "pc", "switch" and "router"
     // pick the usual model of that family. Returns the new device id, or -1.
     Q_INVOKABLE int addDevice(const QString &model, qreal x, qreal y);
+    // For a cable dragged from `fromDeviceId` onto empty canvas: {problem, models: [{id, ok, reason}]}
+    // for every catalog model. `problem` is "" or why nothing at all can be connected.
+    Q_INVOKABLE QVariantMap quickAddOptions(int fromDeviceId, const QString &cable) const;
+    // Places `model` at (x, y) and cables it to `fromDeviceId`: {id, error}. On failure the new
+    // device is removed again and id is -1.
+    Q_INVOKABLE QVariantMap quickAdd(int fromDeviceId, const QString &model, qreal x, qreal y, const QString &cable);
     Q_INVOKABLE void removeDevice(int id);
     Q_INVOKABLE QObject *device(int id) const;
     // Cables the first suitable free ports of two devices. `cable` is "auto" (choose the
