@@ -8,6 +8,7 @@ Rectangle {
     required property var app
     property var device: null
     property int tab: 0
+    property alias configTab: configView // for the developer input scripts
     width: 470
     color: Theme.surface
 
@@ -74,7 +75,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             currentIndex: root.tab
-            ConfigTab { device: root.device; onFailed: message => root.app.toast(message) }
+            ConfigTab { id: configView; device: root.device; onFailed: message => root.app.toast(message) }
             TerminalView { id: terminalView; terminal: root.device ? root.device.terminal : null }
         }
     }

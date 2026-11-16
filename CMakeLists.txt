@@ -47,6 +47,7 @@ qt_add_qml_module(apppackettracer
         qml/PacketMarker.qml
         qml/Inspector.qml
         qml/ConfigTab.qml
+        qml/CollapsibleCard.qml
         qml/TerminalView.qml
         qml/SimulationDock.qml
         qml/DiagnosticsPopup.qml
