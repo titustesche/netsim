@@ -233,10 +233,31 @@ struct DeviceWriter {
             Element *port = elements.value(now.name);
             const QString what = now.name + "'s settings";
             const auto field = [&](QStringView name, const QString &value) { return set(port, name, value, what); };
-            if (now.dhcp != was->dhcp && !field(u"PORT_DHCP_ENABLE", boolText(now.dhcp)))
+            const bool dhcpWritten = now.dhcp == was->dhcp || field(u"PORT_DHCP_ENABLE", boolText(now.dhcp));
+            if (!dhcpWritten)
                 kept.dhcp = was->dhcp;
-            // A DHCP computer keeps whatever address fields the file had. One that stops using
-            // DHCP gets all of them written: the file's are the old lease's, not configuration.
+            // Packet Tracer's own forms (a 9.0.1 re-save): a DHCP computer has empty address
+            // fields and UP_METHOD 1, a static one UP_METHOD 5. A field the file lacks is empty
+            // already; UP_METHOD is written where the file has it.
+            const auto clear = [&](QStringView name) {
+                if (Element *leaf = port ? port->child(name) : nullptr)
+                    leaf->text.clear();
+            };
+            const auto upMethod = [&](const QString &value) {
+                if (Element *leaf = port ? port->child(u"UP_METHOD") : nullptr)
+                    leaf->text = value;
+            };
+            if (computer && now.dhcp && !was->dhcp && dhcpWritten) {
+                clear(u"IP");
+                clear(u"SUBNET");
+                clear(u"PORT_GATEWAY");
+                upMethod(QStringLiteral("1"));
+            }
+            if (computer && !now.dhcp && was->dhcp && dhcpWritten)
+                upMethod(QStringLiteral("5"));
+            // A DHCP computer keeps whatever address fields the file had otherwise (its lease is
+            // the simulation's). One that stops using DHCP gets all of them written: the file's
+            // are the old lease's, not configuration.
             if (!now.dhcp) {
                 const bool leftDhcp = was->dhcp;
                 bool addressWritten = true;

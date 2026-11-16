@@ -815,12 +815,19 @@ private slots:
         QCOMPARE(o.pc0->nic().address, ip("10.0.0.10"));
         QCOMPARE(ownedState(*o.pc0).ports[0].ip, QString());
         QVERIFY(ownedState(*o.pc0).ports[0].dhcp);
+        // Packet Tracer's own form of a DHCP computer (verified in a 9.0.1 re-save): the address
+        // fields empty, UP_METHOD 1. ENGINE/GATEWAY is the lease's business.
         PktExport saved;
-        QCOMPARE(o.save(&saved).size(), 1);
+        QCOMPARE(o.save(&saved).size(), 5);
         const ptxml::Element *port = pcPort(saved, "p0");
         QCOMPARE(port->textOf(u"PORT_DHCP_ENABLE"), QString("true"));
-        QCOMPARE(port->textOf(u"IP"), QString("10.0.0.5"));
+        QCOMPARE(port->textOf(u"IP"), QString());
+        QCOMPARE(port->textOf(u"SUBNET"), QString());
+        QCOMPARE(port->textOf(u"PORT_GATEWAY"), QString());
+        QCOMPARE(port->textOf(u"UP_METHOD"), QString("1"));
+        QCOMPARE(deviceElement(saved, "p0")->child(u"ENGINE")->textOf(u"GATEWAY"), QString("10.0.0.1"));
         QVERIFY(!saved.xml.contains("10.0.0.10"));
+        QCOMPARE(saved.warnings, QStringList());
     }
     void writesHostnameToSysName()
     {
@@ -876,9 +883,10 @@ private slots:
         QVERIFY(ownedState(*o.lease).ports[0].dhcp);
         o.lease->setDhcpEnabled(false);
         PktExport saved;
-        QCOMPARE(o.save(&saved).size(), 5);
+        QCOMPARE(o.save(&saved).size(), 6);
         const ptxml::Element *port = pcPort(saved, "p2");
         QCOMPARE(port->textOf(u"PORT_DHCP_ENABLE"), QString("false"));
+        QCOMPARE(port->textOf(u"UP_METHOD"), QString("5")); // Packet Tracer's static configuration
         QCOMPARE(port->textOf(u"IP"), QString());
         QCOMPARE(port->textOf(u"SUBNET"), QString());
         QCOMPARE(port->textOf(u"PORT_GATEWAY"), QString());
@@ -902,7 +910,8 @@ private slots:
         o.lease->setDhcpEnabled(false);
         QVERIFY(o.lease->setAddress(ip("10.0.0.7"), 24).ok);
         PktExport saved;
-        QCOMPARE(o.save(&saved).size(), 4); // DHCP flag, IP, PORT_GATEWAY, GATEWAY (the mask is the same)
+        QCOMPARE(o.save(&saved).size(), 5); // DHCP flag, UP_METHOD, IP, PORT_GATEWAY, GATEWAY (the mask is the same)
+        QCOMPARE(pcPort(saved, "p2")->textOf(u"UP_METHOD"), QString("5"));
         QCOMPARE(pcPort(saved, "p2")->textOf(u"IP"), QString("10.0.0.7"));
         QCOMPARE(pcPort(saved, "p2")->textOf(u"SUBNET"), QString("255.255.255.0"));
     }
