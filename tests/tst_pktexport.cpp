@@ -1018,6 +1018,80 @@ private slots:
         QCOMPARE(configLines(again, "r"), router);
         QCOMPARE(configLines(again, "m"), core);
     }
+    // Pairing: the DHCP relay is read, so it is written: added, changed and removed in place,
+    // and read back.
+    void writesHelperAddresses()
+    {
+        Opened o(fixture(natRouter()));
+        Interface *lan = o.router->interface("FastEthernet0/0");
+        o.router->setHelperAddress(*lan, ip("10.9.9.9"));
+        PktExport added;
+        o.save(&added);
+        const QStringList withHelper = insertedBefore(natRouter(), " ip nat inside", {" ip helper-address 10.9.9.9"});
+        QCOMPARE(configLines(added, "r"), withHelper);
+        QCOMPARE(added.warnings, QStringList());
+        Topology again;
+        QVERIFY(importPacketTracerXml(added.xml, again).result.ok);
+        bool found = false;
+        for (const auto &d : again.devices()) {
+            if (d->name == "Gateway") {
+                const Interface *reread = d->interface("FastEthernet0/0");
+                found = reread->hasHelper && reread->helperAddress == ip("10.9.9.9") && reread->extraConfig == QStringList({" ip nat inside", " duplex auto", " speed auto"});
+            }
+        }
+        QVERIFY(found);
+
+        o.router->setHelperAddress(*lan, ip("10.9.9.8"));
+        const PktExport changed = exportPacketTracer(o.t, *added.document);
+        QStringList moved = withHelper;
+        moved.replace(moved.indexOf(" ip helper-address 10.9.9.9"), " ip helper-address 10.9.9.8");
+        QCOMPARE(configLines(changed, "r"), moved);
+        QCOMPARE(changed.warnings, QStringList());
+
+        o.router->setHelperAddress(*lan, std::nullopt);
+        const PktExport removed = exportPacketTracer(o.t, *changed.document);
+        QCOMPARE(configLines(removed, "r"), natRouter());
+        QCOMPARE(removed.warnings, QStringList());
+    }
+    // Pairing: a layer 2 switch's "ip default-gateway" (its default route) is written: added,
+    // changed and removed, and read back.
+    void writesTheSwitchDefaultGateway()
+    {
+        Opened o;
+        const QStringList original = configLines(*o.original, "s");
+        const Ipv4Network anywhere(Ipv4Address(), 0);
+        QVERIFY(o.sw->addStaticRoute(anywhere, ip("10.0.0.1")).ok);
+        PktExport added;
+        o.save(&added);
+        QStringList withGateway = original;
+        withGateway.insert(withGateway.indexOf("end"), "ip default-gateway 10.0.0.1");
+        QCOMPARE(configLines(added, "s"), withGateway);
+        QCOMPARE(added.warnings, QStringList());
+        Topology again;
+        QVERIFY(importPacketTracerXml(added.xml, again).result.ok);
+        bool found = false;
+        for (const auto &d : again.devices()) {
+            if (d->name == "Floor") {
+                const auto *reread = dynamic_cast<const Router *>(d.get());
+                found = reread && reread->staticRoutes().size() == 1 && reread->staticRoutes()[0].nextHop == ip("10.0.0.1")
+                        && reread->extraConfig.isEmpty();
+            }
+        }
+        QVERIFY(found);
+
+        QVERIFY(o.sw->removeStaticRoute(anywhere, ip("10.0.0.1")));
+        QVERIFY(o.sw->addStaticRoute(anywhere, ip("10.0.0.254")).ok);
+        const PktExport changed = exportPacketTracer(o.t, *added.document);
+        QStringList moved = withGateway;
+        moved.replace(moved.indexOf("ip default-gateway 10.0.0.1"), "ip default-gateway 10.0.0.254");
+        QCOMPARE(configLines(changed, "s"), moved);
+        QCOMPARE(changed.warnings, QStringList());
+
+        QVERIFY(o.sw->removeStaticRoute(anywhere, ip("10.0.0.254")));
+        const PktExport removed = exportPacketTracer(o.t, *changed.document);
+        QCOMPARE(configLines(removed, "s"), original);
+        QCOMPARE(removed.warnings, QStringList());
+    }
     void addsStaticRouteAfterTheLastRoute()
     {
         Opened o(fixture(natRouter()));
