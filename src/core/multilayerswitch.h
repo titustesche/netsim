@@ -36,6 +36,9 @@ public:
     // Layer 3 switch only: routed port instead of a switchport.
     Result setSwitchport(Interface &port, bool switchport);
     Result setIpRouting(bool enabled);
+    // The configuration says "no ip routing" (a Packet Tracer file may): shown and owned while
+    // routing stays off, so that saving replaces it rather than adding "ip routing" next to it.
+    bool noIpRoutingLine = false;
 
     // ---- VLAN interfaces ----
     Interface *vlanInterfaceFor(int vlan) const;

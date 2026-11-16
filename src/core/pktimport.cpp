@@ -473,8 +473,10 @@ struct Importer {
             }
         }
 
-        if (sw && sw->isLayer3())
+        if (sw && sw->isLayer3()) {
             sw->setIpRouting(lines.contains("ip routing"));
+            sw->noIpRoutingLine = !sw->ipRouting && lines.contains("no ip routing");
+        }
 
         for (const Block &block : blocks) {
             const auto keepBlock = [&] {
@@ -564,8 +566,10 @@ struct Importer {
                     dot1q = parts.value(0).toInt();
                     dot1qNative = parts.value(1).toLower() == "native";
                     dot1qLine = index;
-                } else if (lower == "no ip address" || lower == "no shutdown") {
+                } else if (lower == "no ip address") {
                     // the default: NetSim's running configuration says so by itself
+                } else if (lower == "no shutdown") {
+                    iface->noShutdownLine = true; // the default, owned where the file has it
                 } else {
                     extra << index;
                     noteUnsupported(dev, line);

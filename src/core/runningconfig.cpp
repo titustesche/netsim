@@ -24,7 +24,8 @@ QString vlanList(const QSet<int> &vlans)
 
 namespace {
 
-// Builds the owned blocks and the printed text side by side, so that both always agree.
+// Builds the owned blocks and the printed text side by side, so that both always agree (except
+// for owned lines IOS never prints, such as " no shutdown").
 struct Builder {
     std::vector<ConfigBlock> blocks{ConfigBlock{}};
     QString text;
@@ -45,6 +46,7 @@ struct Builder {
         text += line + "\n";
     }
     void kept(const QString &line) { text += line + "\n"; } // printed, not owned
+    void silent(const QString &line) { blocks.back().lines << line; } // owned, not printed (IOS never shows it)
 };
 
 void build(const Device &device, Builder &out)
@@ -57,6 +59,9 @@ void build(const Device &device, Builder &out)
     out.kept("!");
     if (sw && sw->ipRouting) {
         out.global("ip routing");
+        out.kept("!");
+    } else if (sw && sw->isLayer3() && sw->noIpRoutingLine) {
+        out.global("no ip routing");
         out.kept("!");
     }
     if (router) {
@@ -131,6 +136,8 @@ void build(const Device &device, Builder &out)
             out.line(QString(" clock rate %1").arg(iface->clockRate));
         if (!iface->adminUp)
             out.line(" shutdown");
+        else if (iface->noShutdownLine)
+            out.silent(" no shutdown");
         for (const QString &line : iface->extraConfig) // kept, not simulated: at the end of the block
             out.kept(line);
         out.kept("!");

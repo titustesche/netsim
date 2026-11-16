@@ -966,6 +966,58 @@ private slots:
         for (QStringView config : {u"RUNNINGCONFIG", u"STARTUPCONFIG"})
             QCOMPARE(ptxml::write(*engine(*saved.document->root)->child(config)), ptxml::write(*engine(*o.original)->child(config)));
     }
+    // " no shutdown" and "no ip routing" are read, so they are owned too: an edit replaces them
+    // where they are instead of leaving them next to their opposite.
+    void noShutdownAndNoIpRoutingAreOwned()
+    {
+        QStringList router = plainRouter();
+        router.insert(router.indexOf(" duplex auto") + 1, " no shutdown"); // FastEthernet0/0
+        const QStringList core = {"hostname Core", "!", "no ip routing", "!", "interface FastEthernet0/1", " no shutdown", "!",
+                                  "interface Vlan1", " no ip address", " shutdown", "!", "end"};
+        Extras e;
+        e.devices = deviceXml("MultiLayerSwitch", "3560-24PS", "Core", "m", "{core}", "400", "100",
+                              "<SYS_NAME>Core</SYS_NAME>" + configXml(core) + vlansXml());
+        Opened o(fixture(router, e));
+        QVERIFY(o.router);
+        MultilayerSwitch *ml = nullptr;
+        for (const auto &d : o.t.devices()) {
+            if (d->name == "Core")
+                ml = dynamic_cast<MultilayerSwitch *>(d.get());
+        }
+        QVERIFY(ml && ml->isLayer3() && !ml->ipRouting);
+        const auto block = [](const OwnedState &state, const QString &header) {
+            for (const ConfigBlock &b : state.config) {
+                if (b.header == header)
+                    return b.lines;
+            }
+            return QStringList();
+        };
+        QVERIFY(block(o.import.document->snapshot.value(o.router->id()), "interface FastEthernet0/0").contains(" no shutdown"));
+        QVERIFY(!block(o.import.document->snapshot.value(o.router->id()), "interface FastEthernet0/1").contains(" no shutdown"));
+        QVERIFY(block(o.import.document->snapshot.value(ml->id()), "").contains("no ip routing"));
+        QVERIFY(block(o.import.document->snapshot.value(ml->id()), "interface FastEthernet0/1").contains(" no shutdown"));
+        QCOMPARE(o.save(), QStringList());
+        QVERIFY(!runningConfigText(*o.router).contains(" no shutdown")); // IOS never shows it
+
+        o.router->setAdminUp(*o.router->interface("FastEthernet0/0"), false);
+        QVERIFY(ml->setIpRouting(true).ok);
+        PktExport saved;
+        o.save(&saved);
+        QStringList shut = router;
+        shut.replace(shut.indexOf(" no shutdown"), " shutdown");
+        QCOMPARE(configLines(saved, "r"), shut);
+        QStringList routing = core;
+        routing.replace(routing.indexOf("no ip routing"), "ip routing");
+        QCOMPARE(configLines(saved, "m"), routing);
+        QCOMPARE(saved.warnings, QStringList());
+
+        // And back again.
+        o.router->setAdminUp(*o.router->interface("FastEthernet0/0"), true);
+        QVERIFY(ml->setIpRouting(false).ok);
+        const PktExport again = exportPacketTracer(o.t, *saved.document);
+        QCOMPARE(configLines(again, "r"), router);
+        QCOMPARE(configLines(again, "m"), core);
+    }
     void addsStaticRouteAfterTheLastRoute()
     {
         Opened o(fixture(natRouter()));

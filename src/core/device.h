@@ -80,6 +80,10 @@ public:
     // "switchport trunk encapsulation dot1q" (the only encapsulation NetSim has): shown as set.
     bool modeExplicit = false;
     bool trunkEncapsulation = false;
+    // The configuration says " no shutdown" (a Packet Tracer file may): owned while the port is
+    // enabled, so that saving replaces it with " shutdown" rather than adding one next to it.
+    // IOS never prints it.
+    bool noShutdownLine = false;
     bool carriesVlan(int vlan) const;
 
     // Virtual interfaces have no cable of their own:

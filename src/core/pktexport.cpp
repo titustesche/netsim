@@ -387,6 +387,10 @@ QString lineKind(const QString &key)
 {
     if (key == u"no ip address")
         return QStringLiteral("ip address");
+    if (key == u"no shutdown")
+        return QStringLiteral("shutdown");
+    if (key == u"no ip routing")
+        return QStringLiteral("ip routing");
     static const QStringList kinds = {"hostname", "ip routing", "ip dhcp excluded-address", "ip route", "ip default-gateway",
                                       "network", "default-router", "dns-server", "description", "encapsulation dot1q",
                                       "switchport access vlan", "switchport trunk native vlan", "switchport trunk allowed vlan",
