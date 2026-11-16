@@ -1536,6 +1536,32 @@ private slots:
         QVERIFY(again.result.ok);
         QCOMPARE(ptxml::diff(root, *again.document->root), QStringList());
     }
+    // An industrial control panel (a physical container) lists the devices mounted on it in
+    // ICP_ITEMS by their NODE's UUID (PO_UUID, ID); a deleted device leaves no such item.
+    void deletingADeviceRemovesItsControlPanelItems()
+    {
+        const auto item = [](const QString &type, const QString &po, const QString &id) {
+            return QString("<ICP_ITEM><TYPE>%1</TYPE><PM_PATH/><X_Y>0.1_0.2</X_Y><PO_UUID>%2</PO_UUID><ID>%3</ID>"
+                           "<MOUNT_X_Y>-1_-1</MOUNT_X_Y></ICP_ITEM>")
+                .arg(type, po, id);
+        };
+        Extras e;
+        e.nodes = QString("<NODE><TYPE>13</TYPE><NAME>Panel</NAME><CHILDREN/><UUID_STR>{panel}</UUID_STR><ICP_ITEMS>%1%2%3%4</ICP_ITEMS></NODE>")
+                      .arg(item("1", "{router}", "{router}"), item("3", "", "{din}"), item("1", "", "{router}"),
+                           item("1", "{switch}", "{switch}"));
+        Opened o(fixture(plainRouter(), e));
+        QCOMPARE(countAll(*o.original, u"ICP_ITEM"), 4);
+        o.t.removeDevice(o.router->id());
+        PktExport saved;
+        o.save(&saved);
+        QCOMPARE(saved.warnings, QStringList());
+        const ptxml::Element &root = *saved.document->root;
+        QCOMPARE(mentions(root, "r", "{router}"), QStringList());
+        QStringList left;
+        for (const ptxml::Element *kept : nodeNamed(root, "{panel}")->child(u"ICP_ITEMS")->all(u"ICP_ITEM"))
+            left << kept->textOf(u"ID");
+        QCOMPARE(left, QStringList({"{din}", "{switch}"}));
+    }
     void refusesDevicesAddedInNetSim()
     {
         Opened o;

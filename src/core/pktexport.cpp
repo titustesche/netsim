@@ -857,8 +857,8 @@ void collect(Element &root, QStringView name, std::vector<Element *> &found)
 }
 
 // Removes a device's DEVICE and every element that names it: its LINKs (by save reference, also
-// those to devices NetSim does not show), its physical NODE, the geographic view's lines to it
-// and the scenario PDUs from or to it.
+// those to devices NetSim does not show), its physical NODE, the geographic view's lines to it,
+// the control panel items mounting it and the scenario PDUs from or to it.
 void deleteDevice(Element &root, Element &device, const QString &ref)
 {
     const Element *workspace = device.child(u"WORKSPACE");
@@ -881,6 +881,14 @@ void deleteDevice(Element &root, Element &device, const QString &ref)
         for (Element *line : lines) {
             if (line->parent && (line->textOf(u"PhysicalObject1") == physical || line->textOf(u"PhysicalObject2") == physical))
                 line->parent->remove(line);
+        }
+        // An industrial control panel's items name the devices mounted on it by their NODE.
+        const QString uuid = physical.section(',', -1).trimmed();
+        std::vector<Element *> items;
+        collect(root, u"ICP_ITEM", items);
+        for (Element *item : items) {
+            if (item->parent && !uuid.isEmpty() && (item->textOf(u"PO_UUID") == uuid || item->textOf(u"ID") == uuid))
+                item->parent->remove(item);
         }
     }
     if (Element *scenarios = root.child(u"SCENARIOSET")) {
