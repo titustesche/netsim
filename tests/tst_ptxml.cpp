@@ -5,6 +5,11 @@
 
 using namespace sim::ptxml;
 
+// A bound that only catches a diff gone quadratic-in-memory or worse (these take well under a
+// second): generous, so a loaded machine never fails them. The inputs still take the LCS path
+// and, for the huge list, the in-order fallback.
+static constexpr qint64 kTooSlowMs = 60000;
+
 class TestPtxml : public QObject {
     Q_OBJECT
 private slots:
@@ -241,7 +246,7 @@ private slots:
         QElapsedTimer timer;
         timer.start();
         const QStringList d = diff(*a, *b);
-        QVERIFY2(timer.elapsed() < 5000, "diff too slow");
+        QVERIFY2(timer.elapsed() < kTooSlowMs, "diff too slow");
         QCOMPARE(d.size(), 2);
         QCOMPARE(d.filter("added").size(), 1);
         QCOMPARE(d.filter("removed").size(), 1);
@@ -262,7 +267,7 @@ private slots:
         QElapsedTimer timer;
         timer.start();
         const QStringList d = diff(*a, *b);
-        QVERIFY2(timer.elapsed() < 5000, "diff too slow");
+        QVERIFY2(timer.elapsed() < kTooSlowMs, "diff too slow");
         QCOMPARE(d.filter("added").size(), 1);
         QCOMPARE(d.filter("removed").size(), 0);
         QCOMPARE(d.filter("text").size(), 750);
@@ -283,7 +288,7 @@ private slots:
         QElapsedTimer timer;
         timer.start();
         const QStringList d = diff(*a, *b); // 36 million cells: over the table limit
-        QVERIFY2(timer.elapsed() < 5000, "diff too slow");
+        QVERIFY2(timer.elapsed() < kTooSlowMs, "diff too slow");
         QCOMPARE(d.filter("text").size(), 5999);
         QCOMPARE(d.filter("removed").size(), 1);
     }
