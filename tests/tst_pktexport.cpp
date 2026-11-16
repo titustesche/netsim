@@ -1327,23 +1327,38 @@ private slots:
                               "Desk was added in NetSim; adding devices to Packet Tracer files comes in a later version"}));
     }
     // A module NetSim does not simulate leaves its slot empty in NetSim: as imported, that is no
-    // change. Fitting a module there is.
+    // change. The slot is occupied all the same: no module can be fitted there, so its ports and
+    // their cables stay.
     void unsimulatedModulesAreNoChange()
     {
         const QString port = portXml("eCopperFastEthernet");
         const QStringList router = plainRouter();
-        Opened o(fixture(router).replace(tree1841().toUtf8(),
-                                         tree1841(slotXml("eInterfaceCard", "HWIC-4ESW", port + port + port + port)).toUtf8()));
+        Extras cabled;
+        cabled.links = linkXml("s", "FastEthernet0/4", "r", "FastEthernet0/1/0");
+        Opened o(fixture(router, cabled)
+                     .replace(tree1841().toUtf8(), tree1841(slotXml("eInterfaceCard", "HWIC-4ESW", port + port + port + port)).toUtf8()));
         QVERIFY(o.router);
         QCOMPARE(o.router->moduleInSlot(1), QString());
-        QVERIFY(o.router->interface("FastEthernet0/1/0"));
-        QVERIFY(o.router->interface("FastEthernet0/1/0")->media == PortMedia::Other);
+        QCOMPARE(o.router->unsimulatedModule(1), QString("HWIC-4ESW"));
+        QCOMPARE(o.router->unsimulatedModule(0), QString());
+        Interface *esw = o.router->interface("FastEthernet0/1/0");
+        QVERIFY(esw);
+        QVERIFY(esw->media == PortMedia::Other);
+        QVERIFY(esw->link);
         PktExport saved;
         QCOMPARE(o.save(&saved), QStringList());
         QVERIFY(saved.result.ok);
-        QVERIFY(o.t.setModule(*o.router, 1, "WIC-1T").ok);
-        const PktExport refused = exportPacketTracer(o.t, *o.import.document);
-        QCOMPARE(refused.result.error, QString("Gateway: module changes cannot be saved to Packet Tracer files yet"));
+        const int links = countAll(*o.original, u"LINK");
+
+        const Result fitted = o.t.setModule(*o.router, 1, "WIC-1T");
+        QVERIFY(!fitted.ok);
+        QCOMPARE(fitted.error, QString("Slot 0/1 of Gateway holds a HWIC-4ESW, which NetSim keeps but does not simulate; "
+                                       "it cannot be changed"));
+        QVERIFY(o.t.setModule(*o.router, 1, QString()).ok); // nothing to empty
+        QVERIFY(o.router->interface("FastEthernet0/1/0") && o.router->interface("FastEthernet0/1/0")->link);
+        PktExport after;
+        QCOMPARE(o.save(&after), QStringList());
+        QCOMPARE(countAll(*after.document->root, u"LINK"), links);
     }
     void warnsAboutAnnotations()
     {

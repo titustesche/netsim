@@ -238,8 +238,8 @@ struct Importer {
                 continue;
             if (id.isEmpty())
                 continue; // a slot NetSim cannot leave empty keeps its card
-            if (dev.slotMayBeEmpty(slot))
-                t.setModule(dev, slot, QString());
+            if (dev.slotMayBeEmpty(slot) && t.setModule(dev, slot, QString()))
+                dev.unsimulatedModules.insert(slot, id); // the slot is occupied all the same
             warn(QString("%1 has a %2 module, which NetSim keeps but does not simulate yet").arg(dev.name, id));
         }
         for (const PtPortRef &ref : ports) {

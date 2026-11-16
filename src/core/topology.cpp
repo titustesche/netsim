@@ -329,6 +329,11 @@ Result Topology::setModule(Device &device, int slotIndex, const QString &moduleI
         return Result::fail(QString("%1 has no slot %2").arg(model.displayName).arg(slotIndex));
     if (device.moduleInSlot(slotIndex) == moduleId)
         return Result::success();
+    // A module NetSim keeps but does not simulate: replacing it would pull its ports and cables,
+    // and the Packet Tracer file would lose them.
+    if (const QString kept = device.unsimulatedModule(slotIndex); !kept.isEmpty())
+        return Result::fail(QString("Slot %1 of %2 holds a %3, which NetSim keeps but does not simulate; it cannot be changed")
+                                .arg(model.moduleSlots[size_t(slotIndex)].label, device.name, kept));
     if (moduleId.isEmpty() && !device.slotMayBeEmpty(slotIndex))
         return Result::fail("This slot cannot be left empty");
     if (!moduleId.isEmpty()) {

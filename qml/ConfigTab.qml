@@ -389,11 +389,13 @@ Flickable {
                         Layout.fillWidth: true
                         implicitHeight: 30
                         font.pixelSize: 12
-                        // A computer's card slot cannot be empty.
-                        readonly property var choices: slotRow.info
-                            ? (slotRow.info.required ? [] : [{ id: "", label: "Empty" }])
+                        // A computer's card slot cannot be empty. A module NetSim does not simulate
+                        // is shown as it is and cannot be changed.
+                        enabled: slotRow.info !== null && !slotRow.info.unsimulated
+                        readonly property var choices: !slotRow.info ? []
+                            : slotRow.info.unsimulated ? [{ id: slotRow.info.module, label: slotRow.info.moduleLabel }]
+                            : (slotRow.info.required ? [] : [{ id: "", label: "Empty" }])
                                   .concat(slotRow.info.options.map(o => ({ id: o.id, label: o.id + " — " + o.description })))
-                            : []
                         model: choices
                         textRole: "label"
                         currentIndex: {

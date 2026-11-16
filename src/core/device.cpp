@@ -145,6 +145,17 @@ QString Device::moduleInSlot(int slotIndex) const
     return slotIndex >= 0 && slotIndex < int(m_modules.size()) ? m_modules[size_t(slotIndex)] : QString();
 }
 
+QString Device::unsimulatedModule(int slotIndex) const
+{
+    if (const auto it = unsimulatedModules.constFind(slotIndex); it != unsimulatedModules.constEnd() && !it->isEmpty())
+        return *it;
+    for (const auto &iface : m_interfaces) {
+        if (iface->media == PortMedia::Other && iface->slot == slotIndex && slotIndex >= 0)
+            return QStringLiteral("module");
+    }
+    return {};
+}
+
 Result Device::setModuleUncabled(int slotIndex, const QString &moduleId)
 {
     if (slotIndex < 0 || slotIndex >= int(m_modules.size()))

@@ -542,6 +542,7 @@ private slots:
         l.console->extraConfig = {" kept as is"};
         // A port of a module NetSim does not simulate stays tied to its slot.
         l.r->addOtherPort("FastEthernet0/1/0", "eCopperFastEthernet", 1).extraConfig = {" switchport mode access"};
+        l.r->unsimulatedModules.insert(1, "HWIC-4ESW"); // the module those ports belong to
         const QJsonObject saved = toJson(l.t);
         const QJsonObject savedCloud = saved["devices"].toArray()[1].toObject();
         QCOMPARE(savedCloud["kind"].toString(), QString("placeholder"));
@@ -574,6 +575,8 @@ private slots:
         QVERIFY(esw);
         QCOMPARE(esw->media, PortMedia::Other);
         QCOMPARE(esw->slot, 1);
+        QCOMPARE(router->unsimulatedModule(1), QString("HWIC-4ESW"));
+        QVERIFY(!loaded.setModule(*router, 1, "HWIC-2T").ok);
         QCOMPARE(esw->extraConfig, QStringList({" switchport mode access"}));
         QVERIFY(console->link);
         QCOMPARE(console->link->type, CableType::Placeholder);

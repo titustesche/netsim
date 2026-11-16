@@ -838,6 +838,33 @@ private slots:
         QCOMPARE(t->historyNext(), QString("hostname Core"));
         QCOMPARE(t->historyNext(), QString());
     }
+    // A slot holding a module NetSim does not simulate (its ports are kept as ports NetSim does
+    // not simulate) shows that module and offers nothing: fitting one would pull those ports.
+    void unsimulatedModuleOccupiesItsSlot()
+    {
+        Lab l;
+        const int r = l.topo.addDevice("router", 300, 100);
+        sim::Device *router = l.topo.topology().device(r);
+        router->addOtherPort("FastEthernet0/1/0", "eCopperFastEthernet", 1);
+        router->unsimulatedModules.insert(1, "HWIC-4ESW");
+        router->addOtherPort("FastEthernet0/2/0", "eCopperFastEthernet", 2); // a module whose id is not known
+        const QVariantList offered = dev(l.topo, r)->moduleSlots();
+        QCOMPARE(offered.size(), 4);
+        QVERIFY(!offered[0].toMap()["unsimulated"].toBool());
+        QVERIFY(!offered[0].toMap()["options"].toList().isEmpty());
+        const QVariantMap kept = offered[1].toMap();
+        QVERIFY(kept["unsimulated"].toBool());
+        QCOMPARE(kept["module"].toString(), QString("HWIC-4ESW"));
+        QCOMPARE(kept["moduleLabel"].toString(), QString("HWIC-4ESW (not simulated)"));
+        QCOMPARE(kept["options"].toList().size(), 0);
+        QVERIFY(offered[2].toMap()["unsimulated"].toBool());
+        QCOMPARE(offered[2].toMap()["moduleLabel"].toString(), QString("A module NetSim does not simulate"));
+        QVERIFY(!dev(l.topo, r)->setModule(1, "HWIC-2T").isEmpty());
+        QVERIFY(!dev(l.topo, r)->setModule(2, "HWIC-2T").isEmpty());
+        QVERIFY(router->interface("FastEthernet0/1/0"));
+        QVERIFY(router->interface("FastEthernet0/2/0"));
+        QCOMPARE(dev(l.topo, r)->setModule(0, "HWIC-2T"), QString()); // the other slots are free
+    }
     void placeholderDevicesAndCables()
     {
         QTemporaryDir dir;

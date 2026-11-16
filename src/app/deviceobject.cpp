@@ -340,14 +340,22 @@ QVariantList DeviceObject::moduleSlots() const
         return list;
     const DeviceModel &model = m_device->model();
     for (int slot = 0; slot < model.slotCount(); ++slot) {
+        const QString label = model.moduleSlots[size_t(slot)].label;
+        // A module NetSim keeps but does not simulate occupies its slot: shown, not changeable.
+        if (const QString kept = m_device->unsimulatedModule(slot); !kept.isEmpty()) {
+            const bool known = m_device->unsimulatedModules.contains(slot);
+            list << QVariantMap{{"slot", slot}, {"label", label}, {"module", known ? kept : QString()},
+                                {"moduleLabel", known ? kept + " (not simulated)" : QStringLiteral("A module NetSim does not simulate")},
+                                {"unsimulated", true}, {"options", QVariantList()}, {"required", true}};
+            continue;
+        }
         QVariantList options;
         for (const ModuleSpec *module : modulesFor(model, slot))
             options << QVariantMap{{"id", module->id}, {"description", module->description}};
         if (options.isEmpty())
             continue; // nothing to choose (SFP slots, the access point's wired port)
-        list << QVariantMap{{"slot", slot}, {"label", model.moduleSlots[size_t(slot)].label},
-                            {"module", m_device->moduleInSlot(slot)}, {"options", options},
-                            {"required", !m_device->slotMayBeEmpty(slot)}};
+        list << QVariantMap{{"slot", slot}, {"label", label}, {"module", m_device->moduleInSlot(slot)}, {"options", options},
+                            {"required", !m_device->slotMayBeEmpty(slot)}, {"unsimulated", false}};
     }
     return list;
 }

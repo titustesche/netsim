@@ -137,6 +137,12 @@ QJsonObject toJson(const Topology &topology)
         }
         if (!modules.isEmpty())
             d["modules"] = modules;
+        // Slot index -> a Packet Tracer module NetSim keeps but does not simulate there.
+        QJsonArray unsimulated;
+        for (auto it = dev->unsimulatedModules.cbegin(); it != dev->unsimulatedModules.cend(); ++it)
+            unsimulated.append(QJsonObject{{"slot", it.key()}, {"module", it.value()}});
+        if (!unsimulated.isEmpty())
+            d["unsimulatedModules"] = unsimulated;
         if (dev->kind() == DeviceKind::AccessPoint) {
             const auto *ap = static_cast<const AccessPoint *>(dev.get());
             d["ssid"] = ap->ssid;
@@ -619,6 +625,12 @@ static Result build(const QJsonObject &json, Topology &t)
             const Result fitted = t.setModule(*dev, m["slot"].toInt(-1), m["module"].toString());
             if (!fitted)
                 return fitted;
+        }
+        for (const QJsonValue &moduleValue : d["unsimulatedModules"].toArray()) {
+            const QJsonObject m = moduleValue.toObject();
+            const int slot = m["slot"].toInt(-1);
+            if (slot >= 0 && slot < dev->model().slotCount() && dev->moduleInSlot(slot).isEmpty() && !m["module"].toString().isEmpty())
+                dev->unsimulatedModules.insert(slot, m["module"].toString());
         }
         Router *router = dynamic_cast<Router *>(dev); // routers and multilayer switches
         auto *mls = dynamic_cast<MultilayerSwitch *>(dev);
