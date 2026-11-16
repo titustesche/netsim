@@ -71,7 +71,8 @@ configure it through forms or an IOS-style console, and check it with `ping` and
   `.pkt` yet), no module changes on imported devices, boxes and text notes are not saved
   (a warning says so), and files from Packet Tracer before version 9 can be read but not
   saved back. Devices NetSim does not simulate (cameras, sensors, ...) are shown as
-  placeholders: they can be moved, renamed, cabled and deleted, nothing more.
+  placeholders: they can be moved, renamed and deleted, and keep the cables the file gives
+  them (which can be removed), but cannot be cabled in NetSim.
 - **Files:** save and open networks as `*.netsim.json`. `examples/three-routers.netsim.json`
   is a ready-made lab.
 
