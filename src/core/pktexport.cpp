@@ -203,8 +203,12 @@ struct DeviceWriter {
         const Element *clusters = root.child(u"CLUSTERS");
         const Element *rootCluster = clusters ? clusters->child(u"ROOTCLUSTER") : nullptr;
         const QString cluster = logical->textOf(u"DEVCLUSTERID");
-        if (!cluster.isEmpty() && (!rootCluster || cluster != rootCluster->textOf(u"CLUSTERID")))
+        if (!cluster.isEmpty() && (!rootCluster || cluster != rootCluster->textOf(u"CLUSTERID"))) {
+            warn(QString("%1 is inside a Packet Tracer cluster; its new position is not saved").arg(dev.name));
+            stored.x = before.x; // reported again on the next save
+            stored.y = before.y;
             return;
+        }
         if (after.x != before.x && !set(logical, u"X", positionText(after.x), "the position"))
             stored.x = before.x;
         if (after.y != before.y && !set(logical, u"Y", positionText(after.y), "the position"))

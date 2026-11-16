@@ -763,7 +763,13 @@ private slots:
     {
         Opened o;
         o.pc1->x += 30;
-        QCOMPARE(o.save(), QStringList());
+        PktExport saved;
+        QCOMPARE(o.save(&saved), QStringList());
+        const QStringList expected = {"PC1 is inside a Packet Tracer cluster; its new position is not saved"};
+        QCOMPARE(saved.warnings, expected);
+        QCOMPARE(exportPacketTracer(o.t, *saved.document).warnings, expected); // and again on the next save
+        o.pc1->x -= 30;
+        QCOMPARE(exportPacketTracer(o.t, *saved.document).warnings, QStringList());
     }
     void writesAddresses()
     {
