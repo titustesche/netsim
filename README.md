@@ -89,7 +89,7 @@ inside the window. Set `QT_QUICK_CONTROLS_STYLE` to try another style.
 1. Pick a category on the left (End devices, Routers, Switches, …), then a model in the list
    that opens beside it, and click the canvas: each click places one, until `Esc`. Or drag a
    model onto the canvas to place just one.
-2. Click **Connections** (or press `C` for the automatic cable), then click two devices, or
+2. Open **Connections** and choose a cable type (or press `C` for the automatic cable), then click two devices, or
    drag from one device to the other. Click a cable to change its ports or cable type.
 3. **Quick-add**: finish a cable on empty canvas (click there after the first device, or drag
    the cable out and let go) and a list of devices opens at that spot with a search field.

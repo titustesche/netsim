@@ -61,7 +61,9 @@ Popup {
         const usable = (k >= Qt.Key_A && k <= Qt.Key_Z) || (k >= Qt.Key_0 && k <= Qt.Key_9)
                        || (k >= Qt.Key_F1 && k <= Qt.Key_F35)
         if (!usable && !uiSettings.isReservedKey(key)) {
-            error = key + " cannot be used: use a letter, a digit or an F-key, optionally with Shift"
+            error = (event.modifiers & Qt.ShiftModifier) && /^[^A-Za-z0-9\s]$/.test(event.text) // Shift+digit arrives as a symbol
+                    ? "Shift with a digit types a symbol; use a letter, a digit, an F-key, or Shift with a letter or F-key"
+                    : key + " cannot be used: use a letter, a digit or an F-key, optionally with Shift"
             return
         }
         const refused = uiSettings.assignShortcut(key, model)

@@ -411,7 +411,7 @@ Item {
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             horizontalAlignment: Text.AlignHCenter
-            text: "Pick a device on the left, then click here to place it.\nUse the Cable tool (C) to connect two devices. Click a device to configure it."
+            text: "Pick a device on the left, then click here to place it.\nUse Connections (C) to connect two devices. Click a device to configure it."
             color: Theme.textMuted
             font.pixelSize: Theme.fontSize
             lineHeight: 1.3
