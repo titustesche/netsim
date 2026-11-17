@@ -96,6 +96,27 @@ Rectangle {
     // For the developer scripts.
     readonly property alias flyoutList: list
     readonly property alias rail: railFlick
+    readonly property alias rowMenu: rowMenu
+
+    // Right-click on a model in the flyout.
+    Menu {
+        id: rowMenu
+        popupType: Popup.Item // themed, and a native menu would block the headless checks
+        property string model: ""
+        property string modelName: ""
+        readonly property string key: { uiSettings.shortcuts; return model !== "" ? uiSettings.shortcutFor(model) : "" }
+        MenuItem {
+            text: rowMenu.key !== "" ? "Change shortcut (" + rowMenu.key + ")…" : "Assign shortcut…"
+            onTriggered: root.app.editShortcut(rowMenu.model, rowMenu.modelName)
+        }
+        MenuItem {
+            text: "Remove shortcut"
+            enabled: rowMenu.key !== ""
+            onTriggered: uiSettings.clearShortcut(rowMenu.model)
+        }
+        MenuSeparator { }
+        MenuItem { text: "All device shortcuts…"; onTriggered: root.app.openShortcutsDialog() }
+    }
 
     Connections {
         target: root.app
@@ -103,6 +124,8 @@ Rectangle {
             const tool = root.app.tool
             if (tool === "select" || tool === "pan" || tool === "box" || tool === "text")
                 root.closeFlyout()
+            else if (tool === "cable" && root.openCategory !== "connections")
+                root.closeFlyout() // a device category's flyout; the Connections one stays
             else if (tool === "place")
                 root.noteUsed(root.app.placeModel)
         }
@@ -114,17 +137,27 @@ Rectangle {
 
     Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.border }
 
-    // Click, or drag `dragModel` (when set) onto the canvas.
+    // Click, or drag `dragModel` (when set) onto the canvas. The surrounding list or rail
+    // never takes over a drag (it scrolls with the wheel or its scroll bar instead).
+    // A right-click emits `contextRequested`.
     component DragArea: MouseArea {
         id: area
         property string dragModel: ""
         signal activated()
+        signal contextRequested(point pos)
         hoverEnabled: true
+        preventStealing: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
         property bool dragging: false
         property point start
-        onPressed: mouse => { start = Qt.point(mouse.x, mouse.y); dragging = false }
+        onPressed: mouse => {
+            start = Qt.point(mouse.x, mouse.y)
+            dragging = false
+            if (mouse.button === Qt.RightButton)
+                area.contextRequested(start)
+        }
         onPositionChanged: mouse => {
-            if (!pressed || dragModel === "")
+            if (!pressed || dragModel === "" || !(pressedButtons & Qt.LeftButton))
                 return
             if (!dragging && Math.hypot(mouse.x - start.x, mouse.y - start.y) > 6)
                 dragging = true
@@ -132,6 +165,8 @@ Rectangle {
                 root.dragMoved(dragModel, mapToItem(null, mouse.x, mouse.y))
         }
         onReleased: mouse => {
+            if (mouse.button !== Qt.LeftButton)
+                return
             if (dragging) {
                 dragging = false
                 root.dragDropped(dragModel, mapToItem(null, mouse.x, mouse.y))
@@ -424,6 +459,13 @@ Rectangle {
                     id: rowArea
                     anchors.fill: parent
                     dragModel: row.cable ? "" : row.modelData.id
+                    onContextRequested: pos => {
+                        if (row.cable)
+                            return
+                        rowMenu.model = row.modelData.id
+                        rowMenu.modelName = row.modelData.name
+                        rowMenu.popup(rowArea, pos.x, pos.y)
+                    }
                     onActivated: {
                         if (row.cable) {
                             root.app.cableType = row.modelData.id

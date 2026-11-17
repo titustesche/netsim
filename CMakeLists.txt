@@ -51,6 +51,8 @@ qt_add_qml_module(apppackettracer
         qml/TerminalView.qml
         qml/SimulationDock.qml
         qml/DiagnosticsPopup.qml
+        qml/ShortcutsDialog.qml
+        qml/ShortcutCapture.qml
 )
 
 set_target_properties(apppackettracer PROPERTIES

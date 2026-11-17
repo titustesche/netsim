@@ -4,6 +4,7 @@
 #include "core/ptxml.h"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QCursor>
 #include <QGuiApplication>
@@ -18,17 +19,44 @@
 
 namespace {
 
+// Milliseconds since the first synthetic event, as event timestamps (Flickable reads them).
+quint64 now()
+{
+    static QElapsedTimer timer;
+    if (!timer.isValid())
+        timer.start();
+    return quint64(timer.elapsed()) + 1;
+}
+
 void mouse(QQuickWindow *window, QEvent::Type type, QPointF pos, Qt::MouseButton button, Qt::MouseButtons buttons)
 {
     QMouseEvent event(type, pos, window->mapToGlobal(pos), button, buttons, Qt::NoModifier);
+    event.setTimestamp(now());
     QCoreApplication::sendEvent(window, &event);
+}
+
+// The key a character is typed with (letters, digits, space), so that typing reaches
+// shortcuts like a keyboard does; 0 for anything else (text only).
+int keyFor(QChar c)
+{
+    if (c == QChar('?'))
+        return Qt::Key_Question;
+    if (c.isLetter() && c.unicode() < 128)
+        return Qt::Key_A + (c.toUpper().unicode() - 'A');
+    if (c.isDigit() && c.unicode() < 128)
+        return Qt::Key_0 + (c.unicode() - '0');
+    if (c == QChar(' '))
+        return Qt::Key_Space;
+    return 0;
 }
 
 void key(QQuickWindow *window, int code, const QString &text = {})
 {
     QKeyEvent press(QEvent::KeyPress, code, Qt::NoModifier, text);
+    press.setTimestamp(now());
     QCoreApplication::sendEvent(window, &press);
     QKeyEvent release(QEvent::KeyRelease, code, Qt::NoModifier, text);
+    release.setTimestamp(now());
     QCoreApplication::sendEvent(window, &release);
 }
 
@@ -60,6 +88,32 @@ void next(std::shared_ptr<Script> script)
         mouse(window, QEvent::MouseMove, p, Qt::NoButton, Qt::NoButton);
         mouse(window, QEvent::MouseButtonPress, p, Qt::LeftButton, Qt::LeftButton);
         mouse(window, QEvent::MouseButtonRelease, p, Qt::LeftButton, Qt::NoButton);
+    } else if (name == "rclick" && args.size() == 2) {
+        const QPointF p(args[0].toDouble(), args[1].toDouble());
+        mouse(window, QEvent::MouseMove, p, Qt::NoButton, Qt::NoButton);
+        mouse(window, QEvent::MouseButtonPress, p, Qt::RightButton, Qt::RightButton);
+        mouse(window, QEvent::MouseButtonRelease, p, Qt::RightButton, Qt::NoButton);
+    } else if (name == "press" && args.size() == 2) {
+        const QPointF p(args[0].toDouble(), args[1].toDouble());
+        mouse(window, QEvent::MouseMove, p, Qt::NoButton, Qt::NoButton);
+        mouse(window, QEvent::MouseButtonPress, p, Qt::LeftButton, Qt::LeftButton);
+        pause = 16;
+    } else if (name == "move" && args.size() == 2) {
+        mouse(window, QEvent::MouseMove, QPointF(args[0].toDouble(), args[1].toDouble()), Qt::NoButton, Qt::LeftButton);
+        pause = 16;
+    } else if (name == "release" && args.size() == 2) {
+        mouse(window, QEvent::MouseButtonRelease, QPointF(args[0].toDouble(), args[1].toDouble()), Qt::LeftButton, Qt::NoButton);
+    } else if (name == "slowdrag" && args.size() == 4) {
+        // A drag at hand speed: press, 12 moves 16 ms apart, release (queued as commands).
+        const QPointF a(args[0].toDouble(), args[1].toDouble()), b(args[2].toDouble(), args[3].toDouble());
+        QStringList steps{QStringLiteral("press %1 %2").arg(a.x()).arg(a.y())};
+        for (int i = 1; i <= 12; ++i) {
+            const QPointF p = a + (b - a) * i / 12.0;
+            steps << QStringLiteral("move %1 %2").arg(p.x()).arg(p.y());
+        }
+        steps << QStringLiteral("release %1 %2").arg(b.x()).arg(b.y());
+        script->commands = steps + script->commands;
+        pause = 0;
     } else if (name == "dblclick" && args.size() == 2) {
         const QPointF p(args[0].toDouble(), args[1].toDouble());
         mouse(window, QEvent::MouseMove, p, Qt::NoButton, Qt::NoButton);
@@ -101,7 +155,7 @@ void next(std::shared_ptr<Script> script)
         fflush(stdout);
     } else if (name == "type") {
         for (QChar c : rest)
-            key(window, c == QChar('?') ? Qt::Key_Question : 0, QString(c));
+            key(window, keyFor(c), QString(c));
     } else if (name == "key") {
         static const QHash<QString, int> keys = {
             {"enter", Qt::Key_Return}, {"tab", Qt::Key_Tab}, {"escape", Qt::Key_Escape},

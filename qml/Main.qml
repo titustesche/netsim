@@ -47,6 +47,8 @@ ApplicationWindow {
             Action { text: qsTr("&Actual Size"); shortcut: "Ctrl+0"; onTriggered: canvas.zoomAt(canvas.width / 2, canvas.height / 2, 1 / canvas.zoom) }
             Action { text: qsTr("Zoom to &Fit"); shortcut: "Ctrl+9"; onTriggered: canvas.fitToContent() }
             MenuSeparator { }
+            Action { text: qsTr("&Device Shortcuts…"); onTriggered: app.openShortcutsDialog() }
+            MenuSeparator { }
             Action {
                 text: qsTr("&Realtime Mode"); checkable: true
                 checked: simulation.mode === "realtime"
@@ -62,7 +64,7 @@ ApplicationWindow {
             title: qsTr("&Tools")
             Action { text: qsTr("Select") + "\t(V)"; checkable: true; checked: app.tool === "select"; onTriggered: app.tool = "select" }
             Action { text: qsTr("Pan") + "\t(H)"; checkable: true; checked: app.tool === "pan"; onTriggered: app.tool = "pan" }
-            Action { text: qsTr("Cable") + "\t(C)"; checkable: true; checked: app.tool === "cable"; onTriggered: app.tool = "cable" }
+            Action { text: qsTr("Cable") + "\t(C)"; checkable: true; checked: app.tool === "cable"; onTriggered: app.startCable() }
             MenuSeparator { }
             Action { text: qsTr("Box") + "\t(B)"; checkable: true; checked: app.tool === "box"; onTriggered: app.tool = "box" }
             Action { text: qsTr("Text") + "\t(T)"; checkable: true; checked: app.tool === "text"; onTriggered: app.tool = "text" }
@@ -92,6 +94,17 @@ ApplicationWindow {
     property string cableType: "auto"
     // Arms the place tool: every canvas click places one `model` until Esc or another tool.
     function startPlacing(model) { placeModel = model; tool = "place" }
+    // The automatic cable (the `C` key); other cable types are chosen under Connections.
+    function startCable() { cableType = "auto"; tool = "cable" }
+    // Opens the key capture for one model / the list of all device shortcuts.
+    function editShortcut(model, name) { shortcutCapture.start(model, name) }
+    function openShortcutsDialog() { shortcutsDialog.open() }
+    // True while the keyboard goes to text (a field, the terminal, an editable combo box or
+    // spin box): device shortcuts are then ignored.
+    function typing() {
+        const focused = activeFocusItem
+        return !!focused && (focused instanceof TextInput || focused instanceof TextEdit)
+    }
     // Puts one device down and selects it; the tool stays as it is.
     function placeDevice(model, worldPos) {
         const id = topology.addDevice(model, worldPos.x, worldPos.y)
@@ -472,11 +485,24 @@ ApplicationWindow {
     // ---- shortcuts ----
     // New, Open, Save, Select All, zoom and Quit are menu actions (see menuBar).
     Shortcut { sequences: ["Delete", "Backspace"]; onActivated: app.deleteSelection() }
-    Shortcut { sequence: "C"; onActivated: app.tool = "cable" }
+    Shortcut { sequence: "C"; onActivated: app.startCable() }
     Shortcut { sequence: "V"; onActivated: app.tool = "select" }
     Shortcut { sequence: "H"; onActivated: app.tool = "pan" }
     Shortcut { sequence: "B"; onActivated: app.tool = "box" }
     Shortcut { sequence: "T"; onActivated: app.tool = "text" }
+    // Device shortcuts (uiSettings: key -> model id) start placing that model.
+    Instantiator {
+        model: Object.keys(uiSettings.shortcuts)
+        delegate: Shortcut {
+            required property string modelData
+            sequence: modelData
+            onActivated: {
+                const model = uiSettings.shortcuts[modelData]
+                if (model && !app.typing())
+                    app.startPlacing(model)
+            }
+        }
+    }
     Shortcut {
         sequence: "Escape"
         onActivated: {
@@ -551,6 +577,8 @@ ApplicationWindow {
     DeviceIcon { id: ghost; visible: false; width: 52; height: 52; opacity: 0.7; z: 100 }
 
     DiagnosticsPopup { id: diagnostics; app: app }
+    ShortcutsDialog { id: shortcutsDialog; capture: shortcutCapture }
+    ShortcutCapture { id: shortcutCapture; z: 10 } // above the shortcuts dialog
 
     // Toast
     Rectangle {
