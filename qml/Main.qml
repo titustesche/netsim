@@ -209,7 +209,7 @@ ApplicationWindow {
         topology.devices // re-evaluate when devices come and go
         return selectedDeviceId >= 0 ? topology.device(selectedDeviceId) : null
     }
-    onToolChanged: { cableFromId = -1; quickAdd.close() }
+    onToolChanged: { cableFromId = -1; quickAdd.closeQuietly() }
     // A hidden inspector must not keep the keyboard: Delete would edit an invisible field.
     onSelectedDeviceIdChanged: {
         if (!syncingSelection) {
@@ -232,7 +232,15 @@ ApplicationWindow {
     function pulseDevice(id) { canvas.pulseDevice(id) }
     function selectDevice(id) { selectedLinkId = -1; selectedDeviceId = id; pulseDevice(id) }
 
+    // The press that dismissed the quick-add popup is not a click on the canvas.
+    property bool clickSwallowed: false
+    function swallowCanvasClick() { clickSwallowed = true; swallowTimer.restart() }
+    Timer { id: swallowTimer; interval: 1000; onTriggered: app.clickSwallowed = false }
     function canvasClicked(worldPos) {
+        if (clickSwallowed) {
+            clickSwallowed = false
+            return
+        }
         if (tool === "place") {
             placeDevice(placeModel, worldPos) // sticky: the place tool stays armed
         } else if (tool === "cable") {
@@ -247,6 +255,7 @@ ApplicationWindow {
         }
     }
     function deviceClicked(id, shift) {
+        clickSwallowed = false
         if (tool === "cable") {
             if (cableFromId < 0) {
                 cableFromId = id
@@ -270,7 +279,7 @@ ApplicationWindow {
             setSelection([id], [])
     }
     // Cable tool: a cable pulled out of a device (see DeviceItem). It replaces any first device.
-    function startCableDrag(id) { quickAdd.close(); cableFromId = id }
+    function startCableDrag(id) { quickAdd.closeQuietly(); clickSwallowed = false; cableFromId = id }
     function cableDragMoved(worldPos) { canvas.hover = worldPos }
     // Released on another device: connects; on empty canvas: quick-add; elsewhere: cancelled.
     function cableDragReleased(scenePos) {
@@ -280,6 +289,7 @@ ApplicationWindow {
         }
         const worldPos = canvas.sceneToWorld(scenePos)
         const target = canvas.deviceAt(worldPos)
+        clickSwallowed = false
         if (target === cableFromId)
             return // back on the first device: it stays chosen
         if (target >= 0)

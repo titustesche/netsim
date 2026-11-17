@@ -89,7 +89,7 @@ Popup {
         if (!listShown || index < 0 || index >= entries.length || entries[index].header || !entries[index].ok)
             return
         const model = entries[index].id
-        close()
+        closeQuietly()
         workspace.forceActiveFocus()
         const result = topology.quickAdd(fromId, model, worldPos.x, worldPos.y, cable)
         if (result.error !== "") {
@@ -99,8 +99,15 @@ Popup {
         app.cableFromId = -1 // as after a normal connection; the cable tool stays active
         app.selectDevice(result.id)
     }
-    function cancel() {
+    // Closes for a reason of our own; a close nobody asked for is a press outside (see onClosed).
+    property bool expectClose: false
+    function closeQuietly() {
+        if (visible)
+            expectClose = true
         close()
+    }
+    function cancel() {
+        closeQuietly()
         workspace.forceActiveFocus()
         if (clearOnCancel)
             app.cableFromId = -1
@@ -140,6 +147,16 @@ Popup {
     focus: true
     // Esc is handled by the focused item: the window's Esc shortcut must not also see it.
     closePolicy: Popup.CloseOnPressOutside
+    onClosed: {
+        if (expectClose) {
+            expectClose = false
+            return
+        }
+        // Dismissed by a press outside: the click that follows must not reopen the popup.
+        if (clearOnCancel)
+            app.cableFromId = -1
+        app.swallowCanvasClick()
+    }
     onOpened: {
         (listShown ? search : problemBox).forceActiveFocus()
         if (current >= 0)
@@ -213,7 +230,7 @@ Popup {
             Layout.fillWidth: true
             Layout.preferredHeight: problemText.implicitHeight + 24
             Layout.bottomMargin: 4
-            Keys.onShortcutOverride: event => event.accepted = root.isNavigationKey(event.key)
+            Keys.onShortcutOverride: event => event.accepted = true // nothing else may act while this has focus
             Keys.onPressed: event => root.handleKey(event)
             Rectangle {
                 anchors.fill: parent
