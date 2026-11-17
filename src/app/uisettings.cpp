@@ -2,6 +2,8 @@
 
 #include <QKeySequence>
 
+#include "core/catalog.h"
+
 namespace {
 QVariantMap defaultShortcuts()
 {
@@ -50,9 +52,18 @@ QVariantMap UiSettings::load() const
         return defaultShortcuts();
     QVariantMap out;
     m_s->beginGroup(kGroup);
-    for (const QString &model : m_s->childKeys())
-        out.insert(m_s->value(model).toString(), model);
+    const QStringList models = m_s->childKeys();
+    QVariantMap stored;
+    for (const QString &model : models)
+        stored.insert(model, m_s->value(model).toString());
     m_s->endGroup();
+    // A hand-edited or outdated file must not kill a tool key or hold a key for a removed model.
+    for (const QString &model : models) {
+        const QString key = normalise(stored.value(model).toString());
+        if (key.isEmpty() || isReservedKey(key) || out.contains(key) || !sim::findModel(model))
+            continue;
+        out.insert(key, model);
+    }
     return out;
 }
 

@@ -70,6 +70,30 @@ private slots:
         QCOMPARE(ui.shortcutFor("PC-PT"), QString("1"));
         QCOMPARE(ui.shortcutFor("1941"), QString());
     }
+    void dropsUnusableStoredEntries()
+    {
+        QSettings s(file(), QSettings::IniFormat);
+        s.setValue("shortcutsCustomised", true);
+        s.beginGroup("shortcuts");
+        s.setValue("PC-PT", "V");        // a tool key
+        s.setValue("OLD-MODEL", "3");    // a model that no longer exists
+        s.setValue("1941", "R");         // two models on one key: only one survives
+        s.setValue("2911", "R");
+        s.setValue("Hub-PT", "Ctrl+K");  // invalid
+        s.setValue("Server-PT", "5");    // fine
+        s.endGroup();
+        UiSettings ui(&s);
+        const QVariantMap m = ui.shortcuts();
+        QVERIFY(!m.contains("V"));
+        QVERIFY(!m.contains("3"));
+        QVERIFY(!m.contains("Ctrl+K"));
+        QCOMPARE(m.size(), 2);
+        QCOMPARE(m.value("5").toString(), QString("Server-PT"));
+        QVERIFY(m.value("R").toString() == "1941" || m.value("R").toString() == "2911");
+        // Assigning still works on top of the cleaned map.
+        QCOMPARE(ui.assignShortcut("3", "2960-24TT"), QString());
+        QCOMPARE(ui.shortcutFor("2960-24TT"), QString("3"));
+    }
     void remembersPanelState()
     {
         {
