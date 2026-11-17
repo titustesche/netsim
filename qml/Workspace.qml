@@ -23,6 +23,7 @@ Item {
     }
 
     function toWorld(px, py) { return Qt.point((px - panX) / zoom, (py - panY) / zoom) }
+    function fromWorld(p) { return Qt.point(p.x * zoom + panX, p.y * zoom + panY) }
     function sceneToWorld(scenePos) {
         const local = mapFromItem(null, scenePos.x, scenePos.y)
         return toWorld(local.x, local.y)
@@ -56,6 +57,21 @@ Item {
         panX = width / 2 - (minX + maxX) / 2 * zoom
         panY = height / 2 - (minY + maxY) / 2 * zoom
     }
+    // The device whose click area (see DeviceItem) holds a world point, nearest first; -1 if none.
+    function deviceAt(p) {
+        let best = -1, bestDistance = Infinity
+        for (const d of topology.devices) {
+            const dx = Math.abs(p.x - d.x), dy = Math.abs(p.y - d.y)
+            if (dx <= 38 && dy <= 42 && Math.hypot(dx, dy) < bestDistance) {
+                best = d.deviceId
+                bestDistance = Math.hypot(dx, dy)
+            }
+        }
+        return best
+    }
+    // End of the cable being drawn: pinned to the quick-add spot while that list is open.
+    property var pinnedCableEnd: null
+    readonly property point cableEnd: pinnedCableEnd ? pinnedCableEnd : hover
     function deviceItem(id) {
         for (let i = 0; i < deviceRepeater.count; ++i) {
             const item = deviceRepeater.itemAt(i)
@@ -306,17 +322,28 @@ Item {
 
         // Rubber band while cabling
         Rectangle {
+            id: cableBand
             readonly property var from: root.app.cableFromId >= 0 ? topology.device(root.app.cableFromId) : null
             visible: from !== null
             x: from ? from.x : 0
             y: (from ? from.y : 0) - 1
-            width: from ? Math.hypot(root.hover.x - from.x, root.hover.y - from.y) : 0
+            width: from ? Math.hypot(root.cableEnd.x - from.x, root.cableEnd.y - from.y) : 0
             height: 2
             color: Theme.accent
             opacity: 0.7
             transformOrigin: Item.Left
-            rotation: from ? Math.atan2(root.hover.y - from.y, root.hover.x - from.x) * 180 / Math.PI : 0
+            rotation: from ? Math.atan2(root.cableEnd.y - from.y, root.cableEnd.x - from.x) * 180 / Math.PI : 0
             antialiasing: true
+        }
+        // Where a quick-added device will go
+        Rectangle {
+            visible: cableBand.visible && root.pinnedCableEnd !== null
+            x: root.cableEnd.x - width / 2
+            y: root.cableEnd.y - height / 2
+            width: 14; height: 14; radius: 7
+            color: Qt.alpha(Theme.accent, 0.25)
+            border.color: Theme.accent
+            border.width: 1.5
         }
 
         Repeater {
@@ -409,7 +436,8 @@ Item {
             color: Theme.text
             font.pixelSize: 12
             text: root.app.tool === "cable"
-                  ? (root.app.cableFromId >= 0 ? "Now click the device to connect to — Esc to cancel" : "Click the first device to cable")
+                  ? (root.app.cableFromId >= 0 ? "Click the device to connect to, or empty canvas to add one — Esc to cancel"
+                                                 : "Click the first device, or drag a cable out of it")
                   : root.app.tool === "place" ? "Each click on the canvas places one — Esc stops"
                   : root.app.tool === "box" ? "Drag to draw a box — it stays behind your devices"
                   : root.app.tool === "text" ? "Click where the text should go"

@@ -91,15 +91,31 @@ Item {
         cursorShape: root.app.tool === "cable" ? Qt.CrossCursor : Qt.PointingHandCursor
         property point last
         property bool moved: false
+        // Cable tool: a press here dragged more than 6 px pulls a cable out of this device.
+        property point pressScene
+        property bool cabling: false
 
         onPressed: mouse => {
             root.world.forceActiveFocus() // commits any field being edited
             last = mapToItem(root.world, mouse.x, mouse.y)
+            pressScene = mapToItem(null, mouse.x, mouse.y)
             moved = false
+            cabling = false
         }
         onPositionChanged: mouse => {
-            if (!pressed || root.app.tool === "cable")
+            if (!pressed)
                 return
+            if (root.app.tool === "cable") {
+                if (!cabling) {
+                    const s = mapToItem(null, mouse.x, mouse.y)
+                    if (Math.hypot(s.x - pressScene.x, s.y - pressScene.y) <= 6)
+                        return
+                    cabling = true
+                    root.app.startCableDrag(root.deviceId)
+                }
+                root.app.cableDragMoved(mapToItem(root.world, mouse.x, mouse.y))
+                return
+            }
             const p = mapToItem(root.world, mouse.x, mouse.y)
             if (!moved && Math.hypot(p.x - last.x, p.y - last.y) < 4)
                 return
@@ -112,8 +128,17 @@ Item {
             last = p
         }
         onReleased: mouse => {
-            if (!moved)
+            if (cabling) {
+                cabling = false
+                root.app.cableDragReleased(mapToItem(null, mouse.x, mouse.y))
+            } else if (!moved) {
                 root.app.deviceClicked(root.deviceId, mouse.modifiers & Qt.ShiftModifier)
+            }
+        }
+        onCanceled: {
+            if (cabling)
+                root.app.cableFromId = -1
+            cabling = false
         }
     }
 }

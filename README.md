@@ -86,16 +86,30 @@ inside the window. Set `QT_QUICK_CONTROLS_STYLE` to try another style.
 
 ## Using it
 
-1. Click **PC**, **Switch** or **Router** on the left, then click the canvas (or drag it there).
-2. Click **Cable** (or press `C`), then click two devices. Click a cable to change its ports.
-3. Click a device to configure it. Type an address as `10.0.0.1/24` or fill in the mask.
-   Router interfaces are off by default, as on real hardware: flip the switch.
-4. Open the **Terminal** tab of a PC and run `ping` or `tracert`.
-5. Switch to **Simulation** (top right) and press **Step** to follow each packet.
+1. Pick a category on the left (End devices, Routers, Switches, …), then a model in the list
+   that opens beside it, and click the canvas: each click places one, until `Esc`. Or drag a
+   model onto the canvas to place just one.
+2. Click **Connections** (or press `C` for the automatic cable), then click two devices, or
+   drag from one device to the other. Click a cable to change its ports or cable type.
+3. **Quick-add**: finish a cable on empty canvas (click there after the first device, or drag
+   the cable out and let go) and a list of devices opens at that spot with a search field.
+   Type to filter (`29`, `router`), use the arrow keys and press `Enter`: the device is placed
+   there and cabled. Greyed-out devices cannot take that cable; hover one to see why.
+4. Click a device to configure it. The **Config** tab is split into sub-tabs (General,
+   Interfaces, Routing, VLANs, Services, Tables) of collapsible cards; NetSim remembers the
+   sub-tab and the folded cards per kind of device. Type an address as `10.0.0.1/24` or fill
+   in the mask. Router interfaces are off by default, as on real hardware: flip the switch.
+5. Open the **Terminal** tab of a PC and run `ping` or `tracert`.
+6. Switch to **Simulation** (top right) and press **Step** to follow each packet.
 
 Shortcuts: `V` select, `H` pan, `C` cable, `B` box, `T` text, `Esc` cancel / deselect,
 `Del` delete selection, `Ctrl/Cmd+A`, `N`, `O`, `S`. Two-finger scroll, right-drag or
 the Pan tool move the view; pinch, `Ctrl`+scroll or the mouse wheel zoom.
+
+Device shortcuts start placing a model: `1` PC, `2` 2960 switch, `3` 2911 router,
+`4` 3560 layer 3 switch, `5` server, `6` laptop, `7` access point, `8` hub. Change them
+under **View → Device Shortcuts…** or by right-clicking a model in the list. They are
+ignored while you type in a field or the terminal.
 
 ## Building
 

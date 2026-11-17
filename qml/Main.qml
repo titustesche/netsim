@@ -100,10 +100,11 @@ ApplicationWindow {
     function editShortcut(model, name) { shortcutCapture.start(model, name) }
     function openShortcutsDialog() { shortcutsDialog.open() }
     // True while the keyboard goes to text (a field, the terminal, an editable combo box or
-    // spin box): device shortcuts are then ignored.
+    // spin box): device shortcuts are then ignored. Read-only text (the terminal's output,
+    // focused by selecting in it) takes no typing, so it does not count.
     function typing() {
         const focused = activeFocusItem
-        return !!focused && (focused instanceof TextInput || focused instanceof TextEdit)
+        return !!focused && (focused instanceof TextInput || focused instanceof TextEdit) && !focused.readOnly
     }
     // Puts one device down and selects it; the tool stays as it is.
     function placeDevice(model, worldPos) {
@@ -208,7 +209,7 @@ ApplicationWindow {
         topology.devices // re-evaluate when devices come and go
         return selectedDeviceId >= 0 ? topology.device(selectedDeviceId) : null
     }
-    onToolChanged: cableFromId = -1
+    onToolChanged: { cableFromId = -1; quickAdd.close() }
     // A hidden inspector must not keep the keyboard: Delete would edit an invisible field.
     onSelectedDeviceIdChanged: {
         if (!syncingSelection) {
@@ -235,7 +236,8 @@ ApplicationWindow {
         if (tool === "place") {
             placeDevice(placeModel, worldPos) // sticky: the place tool stays armed
         } else if (tool === "cable") {
-            cableFromId = -1
+            if (cableFromId >= 0)
+                openQuickAdd(worldPos, false)
         } else if (tool === "text") {
             const id = topology.addAnnotation("text", worldPos.x, worldPos.y, 0, 0, annotationColor)
             tool = "select"
@@ -266,6 +268,29 @@ ApplicationWindow {
             setSelection(toggled(selectedDevices, id), selectedAnnotations)
         else
             setSelection([id], [])
+    }
+    // Cable tool: a cable pulled out of a device (see DeviceItem). It replaces any first device.
+    function startCableDrag(id) { quickAdd.close(); cableFromId = id }
+    function cableDragMoved(worldPos) { canvas.hover = worldPos }
+    // Released on another device: connects; on empty canvas: quick-add; elsewhere: cancelled.
+    function cableDragReleased(scenePos) {
+        if (!canvas.containsScene(scenePos) || palette.flyoutContainsScene(scenePos)) {
+            cableFromId = -1
+            return
+        }
+        const worldPos = canvas.sceneToWorld(scenePos)
+        const target = canvas.deviceAt(worldPos)
+        if (target === cableFromId)
+            return // back on the first device: it stays chosen
+        if (target >= 0)
+            deviceClicked(target, false)
+        else
+            openQuickAdd(worldPos, true)
+    }
+    // Lists the devices that can be placed at `worldPos` and cabled to the first device.
+    function openQuickAdd(worldPos, dragged) {
+        quickAdd.clearOnCancel = dragged
+        quickAdd.openAt(worldPos, cableFromId, cableType)
     }
     function linkClicked(id) {
         if (tool !== "select")
@@ -555,6 +580,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 leftInset: palette.flyoutWidth
+                pinnedCableEnd: quickAdd.visible ? quickAdd.worldPos : null
                 app: app
             }
 
@@ -577,6 +603,7 @@ ApplicationWindow {
     DeviceIcon { id: ghost; visible: false; width: 52; height: 52; opacity: 0.7; z: 100 }
 
     DiagnosticsPopup { id: diagnostics; app: app }
+    QuickAddPopup { id: quickAdd; app: app; workspace: canvas }
     ShortcutsDialog { id: shortcutsDialog; capture: shortcutCapture }
     ShortcutCapture { id: shortcutCapture; z: 10 } // above the shortcuts dialog
 

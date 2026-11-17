@@ -53,6 +53,7 @@ qt_add_qml_module(apppackettracer
         qml/DiagnosticsPopup.qml
         qml/ShortcutsDialog.qml
         qml/ShortcutCapture.qml
+        qml/QuickAddPopup.qml
 )
 
 set_target_properties(apppackettracer PROPERTIES
