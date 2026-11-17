@@ -220,6 +220,25 @@ int TopologyController::addDevice(const QString &model, qreal x, qreal y)
 
 static std::optional<CableType> parseCable(const QString &cable, bool *ok);
 
+namespace {
+// True when some module the model offers has a port of the cable's medium (any port for the automatic cable).
+// A PC's network cards are not offered as a fix: its single port is not meant to be swapped.
+bool modelOffersPortFor(const DeviceModel &model, const std::optional<CableType> &type)
+{
+    if (model.kind == DeviceKind::Pc)
+        return false;
+    for (const QString &id : model.offeredModules) {
+        const ModuleSpec *spec = findModule(id);
+        if (!spec)
+            continue;
+        for (const PortSpec &p : spec->ports)
+            if (!type || p.media == cableMedia(*type))
+                return true;
+    }
+    return false;
+}
+} // namespace
+
 QVariantMap TopologyController::quickAddOptions(int fromDeviceId, const QString &cable) const
 {
     QVariantList models;
@@ -255,7 +274,7 @@ QVariantMap TopologyController::quickAddOptions(int fromDeviceId, const QString 
                         fromProblem = reason;
                 } else if (error.startsWith(candidate->name)) {
                     reason = what.isEmpty() ? QStringLiteral("no usable port") : QString("no %1 port").arg(what);
-                    if (!m.offeredModules.empty())
+                    if (modelOffersPortFor(m, type))
                         reason += QString(" — add a %1 module after placing").arg(what.isEmpty() ? QStringLiteral("suitable") : what);
                 } else {
                     reason = QString("no port of the same kind as %1").arg(from->name);
@@ -341,7 +360,7 @@ QString TopologyController::connectDevices(int a, int b, const QString &cable)
     if (!ports) {
         // Point at the fix when a module would provide the missing port.
         for (const Device *dev : {da, db}) {
-            if (error.startsWith(dev->name) && !dev->model().offeredModules.empty() && dev->kind() != DeviceKind::Pc)
+            if (error.startsWith(dev->name) && modelOffersPortFor(dev->model(), type))
                 error += " — add a module in its Config tab";
         }
         return error;

@@ -83,6 +83,15 @@ private slots:
         QVariantMap o = topo.quickAddOptions(r, "serial");
         QVERIFY(!find(o, "2911")["ok"].toBool());
         QVERIFY(find(o, "2911")["reason"].toString().contains("serial"));
+        QVERIFY(!find(o, "PC-PT")["reason"].toString().contains("module"));
+        QVERIFY(!find(o, "Hub-PT")["reason"].toString().contains("module"));
+        const int r19 = topo.addDevice("1941", 0, 0);
+        QCOMPARE(dev(topo, r)->setModule(0, "HWIC-2T"), QString());
+        o = topo.quickAddOptions(r, "serial");
+        QVERIFY(find(o, "2911")["reason"].toString().contains("serial module"));
+        QVERIFY(find(o, "1941")["reason"].toString().contains("serial module"));
+        QVERIFY(topo.connectDevices(r19, r, "serial").contains("module")); // 1941 can be fitted with a serial module
+        QVERIFY(!topo.connectDevices(r, topo.addDevice("Hub-PT", 0, 0), "serial").contains("module"));
         const int pc = topo.addDevice("PC-PT", 0, 0);
         o = topo.quickAddOptions(pc, "auto");
         QVERIFY(o["problem"].toString().isEmpty());
