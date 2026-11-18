@@ -24,5 +24,7 @@ std::vector<PtPortRef> ptPortNames(ptxml::Element &engine);
 
 // One entry per removable slot (document order): the module id fitted in the file, "" = empty.
 std::vector<QString> ptFittedModules(const ptxml::Element &engine);
+// The removable SLOT elements, in ptFittedModules order.
+std::vector<const ptxml::Element *> ptRemovableSlots(const ptxml::Element &engine);
 
 } // namespace sim

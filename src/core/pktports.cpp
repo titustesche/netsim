@@ -29,6 +29,7 @@ struct Walked {
     };
     std::vector<Port> ports; // document order
     std::vector<QString> modules; // per removable slot
+    std::vector<const ptxml::Element *> slotElements; // the removable SLOTs, same order
 };
 
 void walk(const ptxml::Element &module, Walked &out)
@@ -45,6 +46,7 @@ void walk(const ptxml::Element &module, Walked &out)
             } else if (type != "eTrs35") {
                 const int slot = int(out.modules.size());
                 out.modules.push_back(inner ? inner->textOf(u"MODEL") : QString());
+                out.slotElements.push_back(child.get());
                 if (inner) {
                     for (const auto &port : inner->children) {
                         if (port->name == "PORT")
@@ -69,6 +71,11 @@ Walked walkEngine(const ptxml::Element &engine)
 std::vector<QString> ptFittedModules(const ptxml::Element &engine)
 {
     return walkEngine(engine).modules;
+}
+
+std::vector<const ptxml::Element *> ptRemovableSlots(const ptxml::Element &engine)
+{
+    return walkEngine(engine).slotElements;
 }
 
 std::vector<PtPortRef> ptPortNames(ptxml::Element &engine)
