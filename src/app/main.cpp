@@ -16,7 +16,9 @@
 int main(int argc, char *argv[])
 {
     // Packet Tracer file tools never open a window.
-    if (argc >= 2 && (qstrcmp(argv[1], "--pkt-decode") == 0 || qstrcmp(argv[1], "--pkt-diff") == 0)) {
+    if (argc >= 2
+        && (qstrcmp(argv[1], "--pkt-decode") == 0 || qstrcmp(argv[1], "--pkt-diff") == 0
+            || qstrcmp(argv[1], "--pkt-library-build") == 0)) {
         QCoreApplication tool(argc, argv);
         return runPktTool(tool.arguments().mid(1));
     }

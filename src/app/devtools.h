@@ -18,6 +18,8 @@ void runInputScript(QQuickWindow *window, const QString &script, const QString &
 
 // Packet Tracer file tools, run before any window exists. `args` are the arguments after the
 // option: {"--pkt-decode", IN.pkt, OUT.xml} writes the file's XML; {"--pkt-diff", A, B} prints
-// the differences between two files (.pkt or raw XML). Returns the process exit code:
-// 0 on success or equal files, 1 on an error or when the files differ.
+// the differences between two files (.pkt or raw XML); {"--pkt-library-build", SOURCE_DIR, OUT_DIR,
+// "--base", FILE.pkt} builds the template library (ptBuildLibrary), one line per written file.
+// Returns the process exit code: 0 on success or equal files, 1 on an error (on stderr) or when
+// the files differ.
 int runPktTool(const QStringList &args);

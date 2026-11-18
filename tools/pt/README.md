@@ -4,7 +4,9 @@ Packet Tracer keeps its device definitions in its binary, so NetSim learns Packe
 model and module layouts (port order, port types, slots, port names) from saved files.
 `extract_catalog.py` writes them to `src/core/ptcatalog_generated.cpp`, which is committed.
 Packet Tracer files and their decoded XML are never committed: keep them outside the
-repository.
+repository. There is one written exception: the template library in `resources/pt-library/`,
+which holds only files written by `--pkt-library-build` (below), and `examples/*.pkt`, which
+NetSim itself wrote. Every `./bt.sh` checks that each of them passes the privacy gate.
 
 1. Decode the files into a scratch directory with the app's developer option (Packet
    Tracer's bundled samples, its `.ptd` templates and any files of your own):
@@ -70,3 +72,47 @@ deleted) and lists the edits in `README.txt`.
 
 `prepareRoundTwo` does the same for VLANs, a trunk, router-on-a-stick subinterfaces, a DHCP pool,
 a computer switched to DHCP and a re-cabled computer on one lab file (`PKT_ROUND2_OUT`, `PKT_AB11`).
+
+## The template library
+
+NetSim saves new devices, modules and new networks by copying them from Packet Tracer files
+made by the developer: the raw sources `Network Devices.pkt`, `End Devices.pkt`, `modules.pkt`,
+`missing_devices.pkt` and `1841.pkt` in `~/Desktop/NetSim Packet Tracer check/`. They hold
+personal data (recently opened files, logon times), so they are never committed or shipped,
+and are never modified. What ships is the stripped copy in `resources/pt-library/`, under the
+same names, plus `base.pkt`, the blank document new networks start from (made from
+`missing_devices.pkt`: only its location tree, its home rack and that rack's Power Distribution
+Device stay).
+
+1. Stage exactly the named sources (never the folder's other files, such as lab copies):
+
+   ```sh
+   mkdir -p build/pt-library-src
+   for f in "Network Devices" "End Devices" modules missing_devices 1841; do
+       cp "$HOME/Desktop/NetSim Packet Tracer check/$f.pkt" build/pt-library-src/; done
+   ```
+
+2. Build the library. Every `.pkt` directly in the source folder is stripped; nothing is
+   written unless every result passes the privacy gate and `base.pkt` is consistent:
+
+   ```sh
+   APP=build/dev/apppackettracer.app/Contents/MacOS/apppackettracer
+   NETSIM_PRIVATE_STRINGS="$PWD/build/private-strings.txt" \
+       $APP --pkt-library-build build/pt-library-src resources/pt-library --base missing_devices.pkt
+   ```
+
+3. Run `./bt.sh` (the privacy test `pktcheck` and the base test `pktlibrary` must pass), then
+   commit `resources/pt-library/` by file name.
+
+4. Decode the new library files (`--pkt-decode`) and regenerate the catalog from them (see the
+   first section), so the catalog offers what the library can save.
+
+The output is the same byte for byte when the sources are unchanged, so an unchanged library
+gives no diff.
+
+**The deny-list.** `build/private-strings.txt` (gitignored with `build/`) lists strings that
+must never appear in a shipped file, one per line (blank lines and lines starting with `#` are
+skipped): the developer's name, the OneDrive tenant and school folder names exactly as they
+appear in the raw sources' recently opened files. `./bt.sh` passes it to the tests through
+`NETSIM_PRIVATE_STRINGS` when the file exists; `--pkt-library-build` reads the same variable.
+Never copy its contents into a tracked file, a commit message or a report.

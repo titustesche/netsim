@@ -1,6 +1,7 @@
 #include "app/devtools.h"
 
 #include "core/pktfile.h"
+#include "core/pktlibrary.h"
 #include "core/ptxml.h"
 
 #include <QCoreApplication>
@@ -202,8 +203,20 @@ bool readFile(const QString &path, QByteArray *data)
 
 int runPktTool(const QStringList &args)
 {
-    if (args.size() != 3) {
-        fprintf(stderr, "Usage: --pkt-decode IN.pkt OUT.xml | --pkt-diff A B\n");
+    if (args.size() == 5 && args[0] == "--pkt-library-build" && args[3] == "--base") {
+        QStringList log;
+        const sim::Result built = sim::ptBuildLibrary(args[1], args[2], args[4], &log);
+        for (const QString &line : log)
+            fprintf(stdout, "%s\n", qPrintable(line));
+        if (!built.ok) {
+            fprintf(stderr, "%s\n", qPrintable(built.error));
+            return 1;
+        }
+        return 0;
+    }
+    if (args.size() != 3 || (args[0] != "--pkt-decode" && args[0] != "--pkt-diff")) {
+        fprintf(stderr, "Usage: --pkt-decode IN.pkt OUT.xml | --pkt-diff A B"
+                        " | --pkt-library-build SOURCE_DIR OUT_DIR --base FILE.pkt\n");
         return 1;
     }
     QByteArray first;

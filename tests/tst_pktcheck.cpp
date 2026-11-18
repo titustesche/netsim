@@ -1,5 +1,8 @@
 #include "core/pktcheck.h"
+#include "core/pktfile.h"
 #include "core/ptxml.h"
+
+#include <QDir>
 
 #include <QtTest>
 
@@ -216,10 +219,38 @@ private slots:
         QVERIFY(file.open());
         file.write("# names\n\nAcme School\n");
         file.close();
+        const QByteArray configured = qgetenv("NETSIM_PRIVATE_STRINGS"); // ./bt.sh sets the real deny-list
         qputenv("NETSIM_PRIVATE_STRINGS", file.fileName().toUtf8());
         QCOMPARE(ptPrivateStrings(), QStringList{"Acme School"});
         qunsetenv("NETSIM_PRIVATE_STRINGS");
         QVERIFY(ptPrivateStrings().isEmpty());
+        if (!configured.isEmpty())
+            qputenv("NETSIM_PRIVATE_STRINGS", configured);
+    }
+
+    // Every Packet Tracer file in the repository passes the gate, with the local deny-list when set.
+    void shippedFilesArePrivate()
+    {
+        const QString source = QStringLiteral(NETSIM_SOURCE_DIR);
+        const QStringList privateStrings = ptPrivateStrings();
+        QStringList library;
+        for (const QString &folder : {source + "/resources/pt-library", source + "/examples"}) {
+            const QDir dir(folder);
+            for (const QString &name : dir.entryList({"*.pkt"}, QDir::Files, QDir::Name)) {
+                if (folder.endsWith("pt-library"))
+                    library << name;
+                QFile file(dir.filePath(name));
+                QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(name));
+                QByteArray xml;
+                const Result decoded = decodePktFile(file.readAll(), &xml);
+                QVERIFY2(decoded.ok, qPrintable(name + ": " + decoded.error));
+                const auto root = parseDoc(xml);
+                const QStringList problems = ptPrivacyProblems(*root, privateStrings);
+                QVERIFY2(problems.isEmpty(), qPrintable(name + ":\n" + problems.join('\n')));
+            }
+        }
+        QVERIFY2(library.size() >= 2, qPrintable(library.join(", ")));
+        QVERIFY(library.contains("base.pkt"));
     }
 };
 
