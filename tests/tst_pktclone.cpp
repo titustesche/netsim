@@ -303,6 +303,47 @@ private slots:
         QCOMPARE(licenseSerial(*engine), serial);
     }
 
+    // An embedded access point's BVI1 names its first port's MAC in its config (819HGW, 829).
+    void configMacFollowsPort_data()
+    {
+        QTest::addColumn<QString>("model");
+        for (const char *model : {"819HGW", "829"})
+            QTest::newRow(model) << QString(model);
+    }
+    void configMacFollowsPort()
+    {
+        QFETCH(QString, model);
+        const auto tpl = m_library.deviceTemplate("Router", model);
+        QVERIFY(tpl);
+        // " mac-address <mac>" lines of the embedded access point's running config
+        const auto macLines = [](Element &device) {
+            QStringList out;
+            Element *ap = device.child(u"ENGINE")->child(u"EMBEDDED_AP")->child(u"ENGINE");
+            for (const Element *line : ap->child(u"RUNNINGCONFIG")->all(u"LINE"))
+                if (line->text.trimmed().startsWith(u"mac-address "))
+                    out << line->text;
+            return out;
+        };
+        // the access point's first port MAC, as Cisco writes it
+        const auto firstMac = [](Element &device) {
+            Element *ap = device.child(u"ENGINE")->child(u"EMBEDDED_AP")->child(u"ENGINE");
+            for (Element *port : allNamed(*ap->child(u"MODULE"), u"PORT"))
+                if (!port->textOf(u"MACADDRESS").isEmpty())
+                    return port->textOf(u"MACADDRESS").toLower();
+            return QString();
+        };
+        auto templateDevice = tpl->device->clone();
+        const QString templateMac = firstMac(*templateDevice);
+        QVERIFY(!templateMac.isEmpty());
+        QCOMPARE(macLines(*templateDevice), QStringList({" mac-address " + templateMac}));
+
+        PtIds ids(4);
+        auto [device, node] = cloneOf(*tpl, ids);
+        const QString mac = firstMac(*device);
+        QVERIFY(mac != templateMac);
+        QCOMPARE(macLines(*device), QStringList({" mac-address " + mac}));
+    }
+
     void serialPortsTakeTheFirstEthernetMac()
     {
         const auto document = readPkt(kShipped + "/missing_devices.pkt");

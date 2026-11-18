@@ -112,19 +112,41 @@ std::vector<Element *> at(Element &e, const char *path)
     return out;
 }
 
-void rewriteLicenseLines(Element &engine, const QString &serial)
+// Gives every RUNNINGCONFIG and STARTUPCONFIG line of the engine that matches `line` the text
+// `rewrite` makes of the match (unchanged when it returns a null string).
+void rewriteConfigLines(Element &engine, const QRegularExpression &line,
+                        const std::function<QString(const QRegularExpressionMatch &)> &rewrite)
 {
-    static const QRegularExpression udi(R"(^(\s*license udi pid \S+ sn )\S+(\s*)$)");
     for (const char *config : {"RUNNINGCONFIG", "STARTUPCONFIG"}) {
         Element *lines = engine.child(QString::fromLatin1(config));
         if (!lines)
             continue;
-        for (Element *line : lines->all(u"LINE")) {
-            const QRegularExpressionMatch match = udi.match(line->text);
-            if (match.hasMatch())
-                line->text = match.captured(1) + serial + match.captured(2);
+        for (Element *e : lines->all(u"LINE")) {
+            const QRegularExpressionMatch match = line.match(e->text);
+            if (!match.hasMatch())
+                continue;
+            const QString text = rewrite(match);
+            if (!text.isNull())
+                e->text = text;
         }
     }
+}
+
+void rewriteLicenseLines(Element &engine, const QString &serial)
+{
+    static const QRegularExpression udi(R"(^(\s*license udi pid \S+ sn )\S+(\s*)$)");
+    rewriteConfigLines(engine, udi, [&](const QRegularExpressionMatch &m) { return m.captured(1) + serial + m.captured(2); });
+}
+
+// UNVERIFIED (design §3): an embedded access point's `interface BVI1` holds ` mac-address <its first
+// port MAC>` in Cisco's lower-case form (819HGW, 829 templates); the line follows the port's new MAC.
+void rewriteMacLines(Element &engine, const QHash<QString, QString> &newMacs)
+{
+    static const QRegularExpression macLine(R"(^(\s*mac-address )([0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4})(\s*)$)");
+    rewriteConfigLines(engine, macLine, [&](const QRegularExpressionMatch &m) {
+        const QString mac = newMacs.value(m.captured(2).toUpper());
+        return mac.isEmpty() ? QString() : m.captured(1) + mac.toLower() + m.captured(3);
+    });
 }
 
 // MAC rules (design §3, research §2). Each MODULE with two or more MAC-bearing non-serial ports is one
@@ -170,6 +192,10 @@ void regenerateEngine(Element &engine, PtIds &ids)
 {
     EngineParts parts;
     collect(engine, parts);
+    std::vector<QString> oldMacs; // per port: module ports, then loose ports
+    for (const auto *ports : {&parts.modulePorts, &parts.loosePorts})
+        for (Element *port : *ports)
+            oldMacs.push_back(port->textOf(u"MACADDRESS").toUpper());
 
     for (Element *ref : at(engine, "SAVE_REF_ID"))
         ref->text = ids.saveRefId();
@@ -191,6 +217,13 @@ void regenerateEngine(Element &engine, PtIds &ids)
         const bool builtIn = !oldBuiltIn.isEmpty() && port->textOf(u"MACADDRESS") == oldBuiltIn;
         setPortMac(*port, builtIn ? newBuiltIn : ids.mac());
     }
+    QHash<QString, QString> newMacs; // old MAC (upper case) -> new; the first port in document order wins
+    size_t i = 0;
+    for (const auto *ports : {&parts.modulePorts, &parts.loosePorts})
+        for (Element *port : *ports)
+            if (const QString &old = oldMacs[i++]; !newMacs.contains(old))
+                newMacs.insert(old, port->textOf(u"MACADDRESS"));
+    rewriteMacLines(engine, newMacs);
 
     for (Element *clock : at(engine, "PTP_PROCESS/PTP_CLOCK_ID"))
         if (clock->text.trimmed() != kHostClockId)
