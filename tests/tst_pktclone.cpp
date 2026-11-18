@@ -582,6 +582,26 @@ private slots:
         QCOMPARE(containerOf(nodeOf(root, *next)), containerOf(nodeOf(root, *added[0])));
     }
 
+    // A device the library keeps directly in a city (CGR1240) does not pull hosts out of the office.
+    void hostsIgnoreDevicesInOtherPlaces()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        PtIds ids(18);
+        PtTemplateCloner cloner(m_library, ids);
+        Element *cgr = cloner.addDevice(root, "Router", "CGR1240", "Outdoor");
+        QVERIFY(cgr);
+        QCOMPARE(containerOf(nodeOf(root, *cgr))->textOf(u"NAME"), QString("Home City"));
+        Element *pc = cloner.addDevice(root, "Pc", "PC-PT", "PC0");
+        QVERIFY(pc);
+        Element *node = nodeOf(root, *pc);
+        QCOMPARE(containerOf(node)->textOf(u"NAME"), QString("Corporate Office"));
+        QCOMPARE(node->textOf(u"X"), QString("86"));
+        QCOMPARE(node->textOf(u"Y"), QString("215"));
+        QVERIFY(ptConsistencyProblems(root).isEmpty());
+    }
+
     void ownContainerDevices()
     {
         const auto document = m_library.baseDocument();

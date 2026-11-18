@@ -541,13 +541,16 @@ Element *lastUsedRack(Element &workspace, const QHash<QString, Element *> &byNod
     return found;
 }
 
-// The container of the first desk device (a device in an office, ptContainerKind) in document order.
+// The container of the first desk device in document order: a device in an office (ptContainerKind)
+// of the same NODE TYPE as the template's container, so a device kept directly in a city does not
+// pull hosts out of the office.
 // UNVERIFIED (design §4): which office when the document's desk devices are in several.
-Element *deskContainer(Element &workspace, const QHash<QString, Element *> &byNode)
+Element *deskContainer(Element &workspace, const QHash<QString, Element *> &byNode, const Element *templateContainer)
 {
+    const int type = templateContainer ? nodeType(*templateContainer) : -1;
     for (Element *node : allNodes(workspace)) {
         Element *holder = byNode.contains(node->textOf(u"UUID_STR")) ? holderOf(*node) : nullptr;
-        if (holder && ptContainerKind(holder) == PtContainerKind::Office)
+        if (holder && ptContainerKind(holder) == PtContainerKind::Office && nodeType(*holder) == type)
             return holder;
     }
     return nullptr;
@@ -815,7 +818,7 @@ Element *PtTemplateCloner::addDevice(Element &root, const QString &ptType, const
         }
         return &put(root, *devices, *rack, std::move(device), std::move(node), name, QString::number(rackX), QString());
     case PtContainerKind::Office: {
-        Element *office = deskContainer(*workspace, byNode);
+        Element *office = deskContainer(*workspace, byNode, tpl->container);
         if (!office)
             office = &nodeAtNamePath(*workspace, tpl->container, m_ids);
         const QString x = QString::number(kDeskStep * firstFreeDeskSlot(*office));
