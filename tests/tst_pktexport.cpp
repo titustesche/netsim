@@ -1934,6 +1934,31 @@ private slots:
                      "placeholders). The wireless writer is covered by unit tests only.\n");
         QVERIFY2(edits.size() >= 8, qPrintable(edits.join("; ")));
     }
+    // Developer: PKT_ROUND4_OUT (a directory) receives 1-base/base.pkt (NetSim's blank Packet Tracer
+    // file, copied unchanged) and README.txt for the user's Packet Tracer check (stop 1).
+    void prepareStop1()
+    {
+        const QString out = qEnvironmentVariable("PKT_ROUND4_OUT");
+        if (out.isEmpty())
+            QSKIP("set PKT_ROUND4_OUT");
+        const QString dir = QDir(out).filePath("1-base");
+        QVERIFY(QDir().mkpath(dir));
+        const QString target = QDir(dir).filePath("base.pkt");
+        QFile::remove(target);
+        QVERIFY(QFile::copy(QString(NETSIM_SOURCE_DIR) + "/resources/pt-library/base.pkt", target));
+        QFile readme(QDir(dir).filePath("README.txt"));
+        QVERIFY(readme.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        readme.write(QString::fromUtf8(
+            "Stop 1 \xe2\x80\x94 NetSim's blank Packet Tracer file\n"
+            "\n"
+            "Open base.pkt in Packet Tracer 9.0.1.\n"
+            "Check:\n"
+            " 1. It opens without any error or \"repaired\" message.\n"
+            " 2. Logical view: empty \xe2\x80\x94 no devices, no cables.\n"
+            " 3. Physical view: one rack in the wiring closet, holding only the power strip (Power Distribution Device).\n"
+            "Pass = all three are true.\n"
+            "Then File > Save As \"base-pt.pkt\" in this folder and tell Claude \"stop 1 passed\" (or what you saw).\n").toUtf8());
+    }
     // Developer: PKT_ROUND3_OUT (a directory), PKT_GREIFSWALD and PKT_AB11 write the round-3 files
     // for Packet Tracer (what rounds 1 and 2 did not check: hostname, umlaut name, description,
     // interface state, clock rate, routes, DHCP relay, a new serial cable; a computer from DHCP back
