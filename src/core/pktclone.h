@@ -52,4 +52,22 @@ private:
 // line, NODE UUID_STR and ORIGINAL_DEVICE_UUID. Every value is new in `ids`.
 void ptRegenerateDevice(ptxml::Element &device, ptxml::Element &node, PtIds &ids);
 
+class PtTemplateLibrary;
+
+// Adds devices to a Packet Tracer document as copies of the library's templates (design §3), placed
+// physically the way Packet Tracer places them (design §4).
+class PtTemplateCloner {
+public:
+    PtTemplateCloner(PtTemplateLibrary &library, PtIds &ids);
+    // Clones the library's template for (ptType, model) into the document under `root`: the DEVICE is
+    // appended to NETWORK/DEVICES, its NODE placed as design §4 says, ids regenerated, and ENGINE/NAME
+    // and the NODE name set to `name`. Returns the new DEVICE; null (document unchanged) without a template,
+    // or for a rack device when the document has no rack, or a full one and the library no second rack.
+    ptxml::Element *addDevice(ptxml::Element &root, const QString &ptType, const QString &model, const QString &name);
+
+private:
+    PtTemplateLibrary &m_library;
+    PtIds &m_ids;
+};
+
 } // namespace sim

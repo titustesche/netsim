@@ -71,21 +71,6 @@ int nodeType(const Element &node)
     return isNumber ? type : -1;
 }
 
-// The rack HOMERACK names. Every library file's HOMERACK names the main wiring closet, and Packet
-// Tracer put the rack devices of that file in the closet's first rack.
-// UNVERIFIED (design §5): that the home rack is the first rack of the HOMERACK container.
-Element *homeRack(Element &workspace)
-{
-    Element *home = nodeAtPath(workspace, workspace.textOf(u"HOMERACK"));
-    if (!home || nodeType(*home) == kRackType)
-        return home;
-    if (Element *children = home->child(u"CHILDREN"))
-        for (Element *node : children->all(u"NODE"))
-            if (nodeType(*node) == kRackType)
-                return node;
-    return nullptr;
-}
-
 // Keeps the places (NODE TYPE 0 to 3, the location tree), the home rack and the kept device's NODE;
 // removes every other NODE (devices, other racks, tables, control panels) with what it holds.
 void pruneNodes(Element &node, const Element *rack, const QString &keptDevice)
@@ -151,13 +136,42 @@ Result checkedFile(const QString &name, const Element &root, const QStringList &
 
 } // namespace
 
+// Every library file's HOMERACK names the main wiring closet, and Packet Tracer put the rack devices
+// of that file in the closet's first rack.
+// UNVERIFIED (design §5): that the home rack is the first rack of the HOMERACK container.
+Element *ptHomeRack(Element &workspace)
+{
+    Element *home = nodeAtPath(workspace, workspace.textOf(u"HOMERACK"));
+    if (!home || nodeType(*home) == kRackType)
+        return home;
+    if (Element *children = home->child(u"CHILDREN"))
+        for (Element *node : children->all(u"NODE"))
+            if (nodeType(*node) == kRackType)
+                return node;
+    return nullptr;
+}
+
+PtContainerKind ptContainerKind(const Element *container)
+{
+    if (!container)
+        return PtContainerKind::Office;
+    const int type = nodeType(*container);
+    if (type == kRackType)
+        return PtContainerKind::Rack;
+    const bool place = type >= 0 && type <= 3;
+    const Element *children = container->child(u"CHILDREN");
+    if (!place && children && children->all(u"NODE").size() == 1)
+        return PtContainerKind::Own;
+    return PtContainerKind::Office;
+}
+
 std::unique_ptr<Element> ptMakeBaseDocument(const Element &stripped)
 {
     auto root = stripped.clone();
     Element *workspace = root->child(u"PHYSICALWORKSPACE");
     Element *network = root->child(u"NETWORK");
     Element *devices = network ? network->child(u"DEVICES") : nullptr;
-    Element *rack = workspace ? homeRack(*workspace) : nullptr;
+    Element *rack = workspace ? ptHomeRack(*workspace) : nullptr;
     Element *top = workspace ? workspace->child(u"NODE") : nullptr;
     if (!rack || !devices || !top)
         return nullptr;
@@ -300,20 +314,6 @@ const Element *containerOf(const Element *node)
     return container && container->name == u"NODE" ? container : nullptr;
 }
 
-PtContainerKind containerKind(const Element *container)
-{
-    if (!container)
-        return PtContainerKind::Office;
-    const int type = nodeType(*container);
-    if (type == kRackType)
-        return PtContainerKind::Rack;
-    const bool place = type >= 0 && type <= 3;
-    const Element *children = container->child(u"CHILDREN");
-    if (!place && children && children->all(u"NODE").size() == 1)
-        return PtContainerKind::Own;
-    return PtContainerKind::Office;
-}
-
 // Every MODULE that sits in a SLOT below `e`, in document order.
 void collectModules(const Element &e, std::vector<const Element *> &out)
 {
@@ -452,7 +452,7 @@ void PtTemplateLibrary::Index::addFile(const Element &root, const QString &name,
                 modules.insert(module->textOf(u"MODEL"), module);
 
         Candidate candidate;
-        candidate.tpl = {device, node, containerOf(node), containerKind(containerOf(node)), name};
+        candidate.tpl = {device, node, containerOf(node), ptContainerKind(containerOf(node)), name};
         candidate.folder = folder;
         candidate.order = (*order)++;
         for (const Element *slot : ptRemovableSlots(*engine)) {

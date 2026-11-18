@@ -29,6 +29,14 @@ Result ptBuildLibrary(const QString &sourceDir, const QString &outDir, const QSt
 // own outside the location tree (an industrial control panel's cabinet, for example).
 enum class PtContainerKind { Rack, Office, Own };
 
+// The kind of container a device NODE sits in: a rack (NODE TYPE 4); its own when the container is
+// no place (TYPE 0 to 3) and holds that NODE only; the office otherwise, and when there is none.
+PtContainerKind ptContainerKind(const ptxml::Element *container);
+
+// The rack HOMERACK names in this PHYSICALWORKSPACE: the first rack of the NODE it names (the main
+// wiring closet), or that NODE if it is a rack itself; null if there is none.
+ptxml::Element *ptHomeRack(ptxml::Element &workspace);
+
 struct PtDeviceTemplate {
     const ptxml::Element *device = nullptr;    // its DEVICE
     const ptxml::Element *node = nullptr;      // its physical NODE (last uuid of WORKSPACE/PHYSICAL)

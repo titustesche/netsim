@@ -1,10 +1,16 @@
 #include "core/pktclone.h"
 
+#include "core/pktlibrary.h"
+
 #include <QHash>
 #include <QRegularExpression>
+#include <QSet>
 #include <QUuid>
 
+#include <algorithm>
+#include <cmath>
 #include <iterator>
+#include <optional>
 
 namespace sim {
 
@@ -425,6 +431,403 @@ void ptRegenerateDevice(Element &device, Element &node, PtIds &ids)
             physical->text = path.join(u',');
         }
     }
+}
+
+// ---- PtTemplateCloner ----
+
+namespace {
+
+constexpr int kRackType = 4;
+constexpr int kDeviceType = 6;
+// Packet Tracer's row of desk devices in an office: X = 86, 172, 258, …, Y = 215 (research §8).
+constexpr int kDeskStep = 86;
+constexpr int kDeskY = 215;
+// X_PN and Y_PN of a device directly in an office: its position / 2000 (research §3.3).
+constexpr double kOfficeScale = 2000;
+
+int nodeType(const Element &node)
+{
+    bool isNumber = false;
+    const int type = node.textOf(u"TYPE").toInt(&isNumber);
+    return isNumber ? type : -1;
+}
+
+// The NODEs directly in `e`: the workspace's own, or those in a NODE's CHILDREN.
+std::vector<Element *> nodesIn(const Element &e)
+{
+    const Element *list = e.name == u"NODE" ? e.child(u"CHILDREN") : &e;
+    return list ? list->all(u"NODE") : std::vector<Element *>();
+}
+
+// Where NODEs in `e` go: the workspace itself, or a NODE's CHILDREN.
+Element &nodeList(Element &e)
+{
+    if (e.name != u"NODE")
+        return e;
+    if (Element *children = e.child(u"CHILDREN"))
+        return *children;
+    return e.append("CHILDREN");
+}
+
+// The NODE whose CHILDREN hold `node`; null when the workspace holds it.
+Element *holderOf(const Element &node)
+{
+    Element *list = node.parent;
+    Element *holder = list && list->name == u"CHILDREN" ? list->parent : nullptr;
+    return holder && holder->name == u"NODE" ? holder : nullptr;
+}
+
+// The NODEs from the workspace down to `node`, both ends included; empty for the workspace.
+std::vector<const Element *> ancestry(const Element &node)
+{
+    std::vector<const Element *> out;
+    for (const Element *at = node.name == u"NODE" ? &node : nullptr; at; at = holderOf(*at))
+        out.insert(out.begin(), at);
+    return out;
+}
+
+QStringList uuidPath(const Element &node)
+{
+    QStringList out;
+    for (const Element *step : ancestry(node))
+        out << step->textOf(u"UUID_STR");
+    return out;
+}
+
+QString modelOf(const Element &device)
+{
+    const Element *engine = device.child(u"ENGINE");
+    const Element *type = engine ? engine->child(u"TYPE") : nullptr;
+    return type ? type->attribute(u"model") : QString();
+}
+
+QString physicalOf(const Element &device)
+{
+    const Element *workspace = device.child(u"WORKSPACE");
+    return workspace ? workspace->textOf(u"PHYSICAL") : QString();
+}
+
+// Every DEVICE by its NODE's uuid (the last entry of WORKSPACE/PHYSICAL).
+QHash<QString, Element *> devicesByNode(const Element &devices)
+{
+    QHash<QString, Element *> out;
+    for (Element *device : devices.all(u"DEVICE"))
+        if (const QString physical = physicalOf(*device); !physical.isEmpty())
+            out.insert(physical.section(',', -1).trimmed(), device);
+    return out;
+}
+
+// Every NODE below the workspace, in document order.
+std::vector<Element *> allNodes(Element &workspace)
+{
+    std::vector<Element *> out;
+    collectNamed(workspace, u"NODE", out);
+    return out;
+}
+
+bool holdsDevice(const Element &node, const QHash<QString, Element *> &byNode)
+{
+    const auto nodes = nodesIn(node);
+    return std::any_of(nodes.begin(), nodes.end(), [&](const Element *n) { return byNode.contains(n->textOf(u"UUID_STR")); });
+}
+
+// The last rack in document order that holds a device; null if none does.
+Element *lastUsedRack(Element &workspace, const QHash<QString, Element *> &byNode)
+{
+    Element *found = nullptr;
+    for (Element *node : allNodes(workspace))
+        if (nodeType(*node) == kRackType && holdsDevice(*node, byNode))
+            found = node;
+    return found;
+}
+
+// The container of the first desk device (a device in an office, ptContainerKind) in document order.
+// UNVERIFIED (design §4): which office when the document's desk devices are in several.
+Element *deskContainer(Element &workspace, const QHash<QString, Element *> &byNode)
+{
+    for (Element *node : allNodes(workspace)) {
+        Element *holder = byNode.contains(node->textOf(u"UUID_STR")) ? holderOf(*node) : nullptr;
+        if (holder && ptContainerKind(holder) == PtContainerKind::Office)
+            return holder;
+    }
+    return nullptr;
+}
+
+// The X on top of the highest device in `rack`: its X plus its height; 0 for an empty rack.
+int nextRackX(const Element &rack, const QHash<QString, Element *> &byNode, PtTemplateLibrary &library)
+{
+    int top = -1, height = 0;
+    for (const Element *node : nodesIn(rack)) {
+        const Element *device = byNode.value(node->textOf(u"UUID_STR"));
+        const int x = node->textOf(u"X").toInt();
+        const int h = library.rackHeight(device ? modelOf(*device) : QString());
+        if (x > top) {
+            top = x;
+            height = h;
+        } else if (x == top) {
+            height = std::max(height, h);
+        }
+    }
+    return top < 0 ? 0 : top + height;
+}
+
+// The first n >= 1 whose spot in the desk row (86·n, 215) no NODE in `container` takes.
+int firstFreeDeskSlot(const Element &container)
+{
+    QSet<int> taken;
+    for (const Element *node : nodesIn(container))
+        if (node->textOf(u"Y").toDouble() == kDeskY) {
+            const double x = node->textOf(u"X").toDouble();
+            if (x > 0 && std::fmod(x, kDeskStep) == 0)
+                taken.insert(int(x / kDeskStep));
+        }
+    int n = 1;
+    while (taken.contains(n))
+        ++n;
+    return n;
+}
+
+void removeNodes(Element &e)
+{
+    Element &list = nodeList(e);
+    for (Element *node : list.all(u"NODE"))
+        list.remove(node);
+}
+
+// Gives every NODE in `top` a new uuid. Industrial control panel items follow their NODE (`moved`
+// maps further old uuids to new ones); items naming a NODE that was not copied are dropped.
+void renewUuids(Element &top, PtIds &ids, QHash<QString, QString> moved)
+{
+    std::vector<Element *> nodes{&top};
+    collectNamed(top, u"NODE", nodes);
+    for (Element *node : nodes) {
+        const QString uuid = ids.uuid();
+        moved.insert(node->textOf(u"UUID_STR"), uuid);
+        node->setChildText("UUID_STR", uuid);
+    }
+    std::vector<Element *> items;
+    collectNamed(top, u"ICP_ITEM", items);
+    for (Element *item : items) {
+        if (!moved.contains(item->textOf(u"PO_UUID"))) {
+            item->parent->remove(item);
+            continue;
+        }
+        for (const auto *field : {u"PO_UUID", u"ID"})
+            if (Element *e = item->child(field); e && moved.contains(e->text.trimmed()))
+                e->text = moved.value(e->text.trimmed());
+    }
+}
+
+// The document NODE at the name path (NAMEs from the workspace down) of the template's NODE
+// `templateNode`; the workspace for null. A step the document lacks is re-created from the
+// template: a copy of that NODE with new uuids, without the NODEs in it that hold devices.
+// UNVERIFIED (design §4): Packet Tracer's blank document has no industrial control panel; the
+// library files show one created around the first device that needs it, as copied here. Its clock
+// (ENVIRONMENT/TIME_IN_SECONDS) is the document's: every place in a library file shows the same.
+Element &nodeAtNamePath(Element &workspace, const Element *templateNode, PtIds &ids)
+{
+    Element *at = &workspace;
+    if (!templateNode)
+        return *at;
+    for (const Element *step : ancestry(*templateNode)) {
+        const QString name = step->textOf(u"NAME");
+        Element *next = nullptr;
+        for (Element *node : nodesIn(*at))
+            if (node->textOf(u"NAME") == name) {
+                next = node;
+                break;
+            }
+        if (!next) {
+            auto copy = step->clone();
+            Element &list = nodeList(*copy);
+            for (Element *node : list.all(u"NODE")) {
+                std::vector<Element *> below{node};
+                collectNamed(*node, u"NODE", below);
+                if (std::any_of(below.begin(), below.end(), [](const Element *n) { return nodeType(*n) == kDeviceType; }))
+                    list.remove(node);
+            }
+            renewUuids(*copy, ids, {});
+            if (const Element *clock = at->child(u"ENVIRONMENT")) {
+                std::vector<Element *> environments;
+                collectNamed(*copy, u"ENVIRONMENT", environments);
+                for (Element *environment : environments)
+                    if (Element *time = environment->child(u"TIME_IN_SECONDS"))
+                        time->text = clock->textOf(u"TIME_IN_SECONDS");
+            }
+            Element &into = nodeList(*at);
+            next = &into.insert(int(into.children.size()), std::move(copy));
+        }
+        at = next;
+    }
+    return *at;
+}
+
+// A free "Power Distribution Device<n>", n counting from 0.
+QString freePddName(const Element &devices)
+{
+    QSet<QString> names;
+    for (const Element *device : devices.all(u"DEVICE"))
+        if (const Element *engine = device->child(u"ENGINE"))
+            names.insert(engine->textOf(u"NAME"));
+    for (int n = 0;; ++n)
+        if (const QString name = QString("Power Distribution Device%1").arg(n); !names.contains(name))
+            return name;
+}
+
+// Names the cloned device, points its place at `container`, and adds the DEVICE to `devices` and its
+// NODE to `container`. `x` and `y` set the NODE's position (empty: the template's).
+Element &put(Element &root, Element &devices, Element &container, std::unique_ptr<Element> device,
+             std::unique_ptr<Element> node, const QString &name, const QString &x, const QString &y)
+{
+    Element *engine = device->child(u"ENGINE");
+    if (engine)
+        engine->setChildText("NAME", name);
+    node->setChildText("NAME", name);
+
+    const QStringList containerPath = uuidPath(container);
+    const QString containerId = containerPath.isEmpty() ? QString() : containerPath.last();
+    // A sibling's COORD_SETTINGS: every device in a container shares them (research §3.3).
+    if (Element *mine = engine ? engine->child(u"COORD_SETTINGS") : nullptr; mine && !containerId.isEmpty()) {
+        const std::vector<Element *> list = devices.all(u"DEVICE");
+        for (auto it = list.rbegin(); it != list.rend(); ++it) {
+            const QStringList physical = physicalOf(**it).split(',');
+            const Element *theirs = (*it)->child(u"ENGINE") ? (*it)->child(u"ENGINE")->child(u"COORD_SETTINGS") : nullptr;
+            if (physical.size() >= 2 && physical[physical.size() - 2].trimmed() == containerId && theirs) {
+                const int index = engine->indexOf(mine);
+                engine->remove(mine);
+                engine->insert(index, theirs->clone());
+                break;
+            }
+        }
+    }
+
+    if (!x.isEmpty())
+        node->setChildText("X", x);
+    if (!y.isEmpty())
+        node->setChildText("Y", y);
+    Element *workspace = device->child(u"WORKSPACE");
+    if (workspace) {
+        workspace->setChildText("PHYSICAL", (containerPath + QStringList{node->textOf(u"UUID_STR")}).join(','));
+        if (Element *cpur = workspace->child(u"PHYSICAL_CPUR")) {
+            // As Packet Tracer writes it: the container's own path when it is a place (NODE TYPE 0
+            // to 3), its parent's for a rack, table or cabinet.
+            const bool place = nodeType(container) <= 3;
+            if (Element *parentPath = cpur->child(u"PARENT_PATH"))
+                parentPath->text = (place ? containerPath : containerPath.mid(0, containerPath.size() - 1)).join(',');
+            if (Element *containerElement = cpur->child(u"CONTAINER_ID"))
+                containerElement->text = containerId;
+            if (Element *cx = cpur->child(u"X"); cx && !x.isEmpty())
+                cx->text = x;
+            if (Element *cy = cpur->child(u"Y"); cy && !y.isEmpty())
+                cy->text = y;
+            // X_PN, Y_PN (research §3.3): directly in an office the position / 2000. In a rack or a
+            // cabinet they follow the logical position, which the clone keeps, so the template's stay.
+            if (place && container.name == u"NODE") {
+                if (Element *xpn = cpur->child(u"X_PN"))
+                    xpn->text = QString::number(node->textOf(u"X").toDouble() / kOfficeScale);
+                if (Element *ypn = cpur->child(u"Y_PN"))
+                    ypn->text = QString::number(node->textOf(u"Y").toDouble() / kOfficeScale);
+            }
+        }
+        const Element *clusters = root.child(u"CLUSTERS");
+        const Element *rootCluster = clusters ? clusters->child(u"ROOTCLUSTER") : nullptr;
+        Element *logical = workspace->child(u"LOGICAL");
+        if (rootCluster && logical && logical->child(u"DEVCLUSTERID"))
+            logical->setChildText("DEVCLUSTERID", rootCluster->textOf(u"CLUSTERID"));
+    }
+
+    Element &list = nodeList(container);
+    list.insert(int(list.children.size()), std::move(node));
+    return devices.insert(int(devices.children.size()), std::move(device));
+}
+
+// A new rack after the full one in the same parent, copied from the library's second rack, with a
+// new Power Distribution Device at X 0 (design §4). Returns the new rack.
+Element &addRack(Element &root, Element &devices, Element &full, const PtRackTemplate &tpl, PtIds &ids)
+{
+    auto rack = tpl.rack->clone();
+    removeNodes(*rack);
+    renewUuids(*rack, ids, {});
+    Element &added = full.parent->insert(full.parent->indexOf(&full) + 1, std::move(rack));
+    auto pdd = tpl.pddDevice->clone();
+    auto pddNode = tpl.pddNode->clone();
+    ptRegenerateDevice(*pdd, *pddNode, ids);
+    put(root, devices, added, std::move(pdd), std::move(pddNode), freePddName(devices), "0", QString());
+    return added;
+}
+
+// A copy of the template's own container (an industrial control panel's cabinet) in `parent` at
+// (0, 0), with new uuids, holding nothing yet; its items follow the device's new NODE.
+Element &addOwnContainer(Element &parent, const Element &container, const QString &templateNode, const QString &newNode, PtIds &ids)
+{
+    auto copy = container.clone();
+    removeNodes(*copy);
+    renewUuids(*copy, ids, {{templateNode, newNode}});
+    copy->setChildText("X", "0");
+    copy->setChildText("Y", "0");
+    Element &list = nodeList(parent);
+    return list.insert(int(list.children.size()), std::move(copy));
+}
+
+} // namespace
+
+PtTemplateCloner::PtTemplateCloner(PtTemplateLibrary &library, PtIds &ids) : m_library(library), m_ids(ids) {}
+
+Element *PtTemplateCloner::addDevice(Element &root, const QString &ptType, const QString &model, const QString &name)
+{
+    Element *workspace = root.child(u"PHYSICALWORKSPACE");
+    Element *network = root.child(u"NETWORK");
+    Element *devices = network ? network->child(u"DEVICES") : nullptr;
+    const auto tpl = workspace && devices ? m_library.deviceTemplate(ptType, model) : std::nullopt;
+    if (!tpl)
+        return nullptr;
+    const QHash<QString, Element *> byNode = devicesByNode(*devices);
+
+    // Everything that can fail is decided before the document changes.
+    Element *rack = nullptr;
+    int rackX = 0;
+    std::optional<PtRackTemplate> newRack;
+    if (tpl->containerKind == PtContainerKind::Rack) {
+        rack = lastUsedRack(*workspace, byNode);
+        if (!rack)
+            rack = ptHomeRack(*workspace);
+        if (!rack)
+            return nullptr;
+        rackX = nextRackX(*rack, byNode, m_library);
+        // UNVERIFIED (design §4): the rack's capacity, the highest rack top seen in the library.
+        if (rackX + m_library.rackHeight(model) > m_library.rackCapacity()) {
+            newRack = m_library.rackTemplate();
+            if (!newRack)
+                return nullptr;
+        }
+    }
+
+    m_ids.reserve(root);
+    auto device = tpl->device->clone();
+    auto node = tpl->node->clone();
+    ptRegenerateDevice(*device, *node, m_ids);
+
+    switch (tpl->containerKind) {
+    case PtContainerKind::Rack:
+        if (newRack) {
+            rack = &addRack(root, *devices, *rack, *newRack, m_ids);
+            rackX = m_library.rackHeight(modelOf(*newRack->pddDevice));
+        }
+        return &put(root, *devices, *rack, std::move(device), std::move(node), name, QString::number(rackX), QString());
+    case PtContainerKind::Office: {
+        Element *office = deskContainer(*workspace, byNode);
+        if (!office)
+            office = &nodeAtNamePath(*workspace, tpl->container, m_ids);
+        const QString x = QString::number(kDeskStep * firstFreeDeskSlot(*office));
+        return &put(root, *devices, *office, std::move(device), std::move(node), name, x, QString::number(kDeskY));
+    }
+    case PtContainerKind::Own: {
+        Element &parent = nodeAtNamePath(*workspace, holderOf(*tpl->container), m_ids);
+        Element &own = addOwnContainer(parent, *tpl->container, tpl->node->textOf(u"UUID_STR"), node->textOf(u"UUID_STR"), m_ids);
+        return &put(root, *devices, own, std::move(device), std::move(node), name, QString(), QString());
+    }
+    }
+    return nullptr;
 }
 
 } // namespace sim

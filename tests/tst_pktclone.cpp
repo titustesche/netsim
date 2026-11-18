@@ -1,4 +1,7 @@
+#include "core/catalog.h"
+#include "core/pktcheck.h"
 #include "core/pktclone.h"
+#include "core/pktdocument.h"
 #include "core/pktfile.h"
 #include "core/pktlibrary.h"
 #include "core/pktports.h"
@@ -116,6 +119,53 @@ QString sequence(PtIds &ids)
         out << ids.saveRefId() << ids.memoryAddress() << ids.uuid() << ids.mac() << ids.macBlock()
             << ids.serial("FTX1524EKVV-") << ids.hexGroups(4, '-', true) << ids.iaid();
     return out.join(' ');
+}
+
+Element *devicesOf(Element &root)
+{
+    return root.child(u"NETWORK")->child(u"DEVICES");
+}
+
+// The physical NODE of a DEVICE: the last uuid of WORKSPACE/PHYSICAL.
+Element *nodeOf(Element &root, const Element &device)
+{
+    return nodeWithUuid(*root.child(u"PHYSICALWORKSPACE"), device.child(u"WORKSPACE")->textOf(u"PHYSICAL").section(',', -1));
+}
+
+// The NODE whose CHILDREN hold `node`.
+Element *containerOf(const Element *node)
+{
+    return node->parent->parent;
+}
+
+// The first rack inside the NODE HOMERACK names (the main wiring closet).
+Element *homeRack(Element &root)
+{
+    Element *workspace = root.child(u"PHYSICALWORKSPACE");
+    Element *closet = nodeWithUuid(*workspace, workspace->textOf(u"HOMERACK").section(',', -1));
+    for (Element *node : closet->child(u"CHILDREN")->all(u"NODE"))
+        if (node->textOf(u"TYPE") == "4")
+            return node;
+    return nullptr;
+}
+
+QString nodeName(Element &root, const Element &device)
+{
+    return nodeOf(root, device)->textOf(u"NAME");
+}
+
+QString engineName(const Element &device)
+{
+    return device.child(u"ENGINE")->textOf(u"NAME");
+}
+
+std::vector<Element *> racks(Element &root)
+{
+    std::vector<Element *> out;
+    for (Element *node : allNamed(*root.child(u"PHYSICALWORKSPACE"), u"NODE"))
+        if (node->textOf(u"TYPE") == "4")
+            out.push_back(node);
+    return out;
 }
 
 } // namespace
@@ -375,6 +425,219 @@ private slots:
         QVERIFY(!gi00.isEmpty());
         QVERIFY(gi00 != "00D0.58EC.D101"); // the template's GigabitEthernet0/0
         QCOMPARE(serials, QStringList({gi00, gi00}));
+    }
+
+    void clonesEveryModelConsistently()
+    {
+        int cloned = 0;
+        for (const DeviceModel &model : deviceModels()) {
+            if (!m_library.deviceTemplate(model.ptType, model.id))
+                continue;
+            const auto document = m_library.baseDocument();
+            QVERIFY(document);
+            Element &root = *document->root;
+            const size_t devices = devicesOf(root)->all(u"DEVICE").size();
+            const size_t racksBefore = racks(root).size();
+            PtIds ids(11);
+            PtTemplateCloner cloner(m_library, ids);
+            const QString name = "N " + model.id;
+            Element *device = cloner.addDevice(root, model.ptType, model.id, name);
+            QVERIFY2(device, qPrintable(model.id));
+            QCOMPARE(devicesOf(root)->all(u"DEVICE").back(), device);
+            const size_t racksAdded = racks(root).size() - racksBefore;
+            QCOMPARE(devicesOf(root)->all(u"DEVICE").size(), devices + 1 + racksAdded);
+            QCOMPARE(engineName(*device), name);
+            QCOMPARE(nodeName(root, *device), name);
+            QCOMPARE(device->child(u"WORKSPACE")->child(u"LOGICAL")->textOf(u"DEVCLUSTERID"),
+                     root.child(u"CLUSTERS")->child(u"ROOTCLUSTER")->textOf(u"CLUSTERID"));
+            const QStringList problems = ptConsistencyProblems(root);
+            QVERIFY2(problems.isEmpty(), qPrintable(model.id + ": " + problems.join("; ")));
+            ++cloned;
+        }
+        QVERIFY2(cloned >= 20, qPrintable(QString::number(cloned)));
+    }
+
+    void noTemplateLeavesTheDocumentAlone()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        const QByteArray before = ptxml::write(*document->root);
+        PtIds ids(12);
+        PtTemplateCloner cloner(m_library, ids);
+        QCOMPARE(cloner.addDevice(*document->root, "Router", "no-such-model", "Router0"), nullptr);
+        QCOMPARE(ptxml::write(*document->root), before);
+    }
+
+    void stacksRackDevices()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        Element *rack = homeRack(root);
+        QVERIFY(rack);
+        PtIds ids(13);
+        PtTemplateCloner cloner(m_library, ids);
+        const QList<QPair<QString, QString>> models = {{"Router", "2911"}, {"Router", "1941"}, {"Switch", "2960-24TT"}};
+        QList<int> xs;
+        for (const auto &[type, model] : models) {
+            Element *device = cloner.addDevice(root, type, model, model);
+            QVERIFY(device);
+            Element *node = nodeOf(root, *device);
+            QCOMPARE(containerOf(node), rack);
+            const Element *cpur = device->child(u"WORKSPACE")->child(u"PHYSICAL_CPUR");
+            QCOMPARE(cpur->textOf(u"X"), node->textOf(u"X"));
+            QCOMPARE(cpur->textOf(u"CONTAINER_ID"), rack->textOf(u"UUID_STR"));
+            xs << node->textOf(u"X").toInt();
+        }
+        QCOMPARE(xs, QList<int>({4, 11, 18}));
+        QVERIFY(ptConsistencyProblems(root).isEmpty());
+    }
+
+    void fullRackStartsANewOne()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        Element *home = homeRack(root);
+        PtIds ids(14);
+        PtTemplateCloner cloner(m_library, ids);
+        Element *device = nullptr;
+        int lastX = -1;
+        for (int i = 0; i < 60; ++i) {
+            device = cloner.addDevice(root, "Switch", "2960-24TT", QString("Switch%1").arg(i));
+            QVERIFY(device);
+            if (containerOf(nodeOf(root, *device)) != home)
+                break;
+            lastX = nodeOf(root, *device)->textOf(u"X").toInt();
+        }
+        Element *rack = containerOf(nodeOf(root, *device));
+        QVERIFY(rack != home);
+        const int capacity = m_library.rackCapacity();
+        QVERIFY2(lastX + 4 <= capacity && lastX + 8 > capacity, qPrintable(QString::number(lastX)));
+
+        // the new rack follows the full one in the same parent
+        QCOMPARE(rack->textOf(u"TYPE"), QString("4"));
+        QCOMPARE(rack->parent, home->parent);
+        QCOMPARE(home->parent->indexOf(rack), home->parent->indexOf(home) + 1);
+        int rackNodes = 0;
+        for (Element *node : home->parent->all(u"NODE"))
+            rackNodes += node->textOf(u"TYPE") == "4";
+        QCOMPARE(rackNodes, 2);
+
+        // holding a new Power Distribution Device at 0 and the switch on top of it
+        const std::vector<Element *> held = rack->child(u"CHILDREN")->all(u"NODE");
+        QCOMPARE(held.size(), size_t(2));
+        QCOMPARE(held[0]->textOf(u"NAME"), QString("Power Distribution Device1"));
+        QCOMPARE(held[0]->textOf(u"X"), QString("0"));
+        QCOMPARE(held[1], nodeOf(root, *device));
+        QCOMPARE(held[1]->textOf(u"X"), QString("4"));
+        const std::vector<Element *> devices = devicesOf(root)->all(u"DEVICE");
+        Element *pdd = devices[devices.size() - 2];
+        QCOMPARE(engineName(*pdd), QString("Power Distribution Device1"));
+        QCOMPARE(nodeOf(root, *pdd), held[0]);
+        QVERIFY(held[0]->textOf(u"UUID_STR") != m_library.rackTemplate()->pddNode->textOf(u"UUID_STR"));
+        QVERIFY(rack->textOf(u"UUID_STR") != m_library.rackTemplate()->rack->textOf(u"UUID_STR"));
+        const QStringList problems = ptConsistencyProblems(root);
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
+
+        // the next one goes on top in the new rack
+        Element *next = cloner.addDevice(root, "Switch", "2960-24TT", "Next");
+        QCOMPARE(containerOf(nodeOf(root, *next)), rack);
+        QCOMPARE(nodeOf(root, *next)->textOf(u"X"), QString("8"));
+    }
+
+    void hostsGoInTheOfficeRow()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        PtIds ids(15);
+        PtTemplateCloner cloner(m_library, ids);
+        const QList<QPair<QString, QString>> models = {{"Pc", "PC-PT"}, {"Laptop", "Laptop-PT"}, {"Pc", "PC-PT"}};
+        std::vector<Element *> added;
+        QList<QPair<QString, QString>> places;
+        for (const auto &[type, model] : models) {
+            Element *device = cloner.addDevice(root, type, model, QString("Host%1").arg(added.size()));
+            QVERIFY(device);
+            added.push_back(device);
+            Element *node = nodeOf(root, *device);
+            QCOMPARE(containerOf(node)->textOf(u"NAME"), QString("Corporate Office"));
+            places << qMakePair(node->textOf(u"X"), node->textOf(u"Y"));
+            const Element *cpur = device->child(u"WORKSPACE")->child(u"PHYSICAL_CPUR");
+            QCOMPARE(cpur->textOf(u"X"), node->textOf(u"X"));
+            QCOMPARE(cpur->textOf(u"Y"), node->textOf(u"Y"));
+            // directly in an office: X_PN, Y_PN = NODE position / 2000 (research §3.3)
+            QCOMPARE(cpur->textOf(u"X_PN").toDouble(), node->textOf(u"X").toDouble() / 2000);
+            QCOMPARE(cpur->textOf(u"Y_PN").toDouble(), node->textOf(u"Y").toDouble() / 2000);
+        }
+        QCOMPARE(places, (QList<QPair<QString, QString>>{{"86", "215"}, {"172", "215"}, {"258", "215"}}));
+        QVERIFY(ptConsistencyProblems(root).isEmpty());
+
+        Element *second = nodeOf(root, *added[1]);
+        second->parent->remove(second);
+        devicesOf(root)->remove(added[1]);
+        Element *next = cloner.addDevice(root, "Pc", "PC-PT", "Next");
+        QCOMPARE(nodeOf(root, *next)->textOf(u"X"), QString("172"));
+        QCOMPARE(nodeOf(root, *next)->textOf(u"Y"), QString("215"));
+        QCOMPARE(containerOf(nodeOf(root, *next)), containerOf(nodeOf(root, *added[0])));
+    }
+
+    void ownContainerDevices()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        const auto tpl = m_library.deviceTemplate("MultiLayerSwitch", "IE-3400");
+        QVERIFY(tpl);
+        PtIds ids(16);
+        PtTemplateCloner cloner(m_library, ids);
+        std::vector<Element *> containers;
+        for (const QString name : {"Industrial0", "Industrial1"}) {
+            Element *device = cloner.addDevice(root, "MultiLayerSwitch", "IE-3400", name);
+            QVERIFY(device);
+            Element *node = nodeOf(root, *device);
+            Element *container = containerOf(node);
+            QCOMPARE(container->textOf(u"TYPE"), tpl->container->textOf(u"TYPE"));
+            QCOMPARE(container->textOf(u"NAME"), tpl->container->textOf(u"NAME"));
+            QVERIFY(container->textOf(u"UUID_STR") != tpl->container->textOf(u"UUID_STR"));
+            QCOMPARE(container->textOf(u"X"), QString("0"));
+            QCOMPARE(container->textOf(u"Y"), QString("0"));
+            QCOMPARE(container->child(u"CHILDREN")->all(u"NODE"), std::vector<Element *>({node}));
+            // its item follows the device's new NODE
+            const std::vector<Element *> items = allNamed(*container->child(u"ICP_ITEMS"), u"ICP_ITEM");
+            QCOMPARE(items.size(), size_t(1));
+            QCOMPARE(items[0]->textOf(u"PO_UUID"), node->textOf(u"UUID_STR"));
+            QCOMPARE(items[0]->textOf(u"ID"), node->textOf(u"UUID_STR"));
+            // in a parent with the template container's parent's name
+            QCOMPARE(containerOf(container)->textOf(u"NAME"), containerOf(tpl->container)->textOf(u"NAME"));
+            // a panel re-created from the template keeps the document's clock
+            const Element *panelClock = containerOf(container)->child(u"ENVIRONMENT");
+            QVERIFY(panelClock);
+            QCOMPARE(panelClock->textOf(u"TIME_IN_SECONDS"),
+                     containerOf(containerOf(container))->child(u"ENVIRONMENT")->textOf(u"TIME_IN_SECONDS"));
+            containers.push_back(container);
+            const QStringList problems = ptConsistencyProblems(root);
+            QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
+        }
+        QVERIFY(containers[0] != containers[1]);
+        QCOMPARE(containerOf(containers[0]), containerOf(containers[1]));
+    }
+
+    void coordSettingsComeFromASibling()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        PtIds ids(17);
+        PtTemplateCloner cloner(m_library, ids);
+        Element *first = cloner.addDevice(root, "Router", "2911", "First");
+        QVERIFY(first);
+        Element *coords = first->child(u"ENGINE")->child(u"COORD_SETTINGS");
+        QVERIFY(coords);
+        coords->setChildText("X_COORD", "1111.5"); // so a copy of the template's would differ
+        Element *second = cloner.addDevice(root, "Router", "2911", "Second");
+        QVERIFY(second);
+        QCOMPARE(ptxml::write(*second->child(u"ENGINE")->child(u"COORD_SETTINGS")), ptxml::write(*coords));
     }
 };
 
