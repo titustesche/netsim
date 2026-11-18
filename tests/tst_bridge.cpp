@@ -871,14 +871,20 @@ private slots:
     void failedPacketTracerSavesLeaveTheFileAlone()
     {
         QTemporaryDir dir;
-        const QString path = writePkt(dir, "lab.pkt", pktXml());
+        const QByteArray router = "<DEVICE><ENGINE><TYPE model=\"1841\">Router</TYPE><NAME>Gate</NAME><SAVE_REF_ID>g</SAVE_REF_ID>"
+                                  "</ENGINE><WORKSPACE><LOGICAL><X>200</X><Y>300</Y></LOGICAL></WORKSPACE></DEVICE></DEVICES>";
+        const QString path = writePkt(dir, "lab.pkt", pktXml().replace("</DEVICES>", router));
         const QByteArray original = bytesOf(path);
         Lab l;
         QCOMPARE(l.topo.load(QUrl::fromLocalFile(path)), QString());
-        // A device added in NetSim cannot be written yet.
-        l.topo.addDevice("pc", 0, 0);
+        // A module change cannot be written yet.
+        sim::Device *gate = nullptr;
+        for (const auto &d : l.topo.topology().devices())
+            gate = d->name == "Gate" ? d.get() : gate;
+        QVERIFY(gate);
+        QVERIFY(l.topo.topology().setModule(*gate, 0, "WIC-1T").ok);
         const QString error = l.topo.save(QUrl::fromLocalFile(path));
-        QVERIFY(!error.isEmpty());
+        QVERIFY2(error.contains("module changes"), qPrintable(error));
         QCOMPARE(bytesOf(path), original);
         QVERIFY(l.topo.dirty());
         // A directory that cannot be written to.

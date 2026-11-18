@@ -63,11 +63,14 @@ public:
     // appended to NETWORK/DEVICES, its NODE placed as design §4 says, ids regenerated, and ENGINE/NAME
     // and the NODE name set to `name`. Returns the new DEVICE; null (document unchanged) without a template,
     // or for a rack device when the document has no rack, or a full one and the library no second rack.
+    // The first add into a document reserves its values in `ids` (PtIds::reserve); later adds into the
+    // same document rely on that, so values written into it meanwhile must come from `ids` too.
     ptxml::Element *addDevice(ptxml::Element &root, const QString &ptType, const QString &model, const QString &name);
 
 private:
     PtTemplateLibrary &m_library;
     PtIds &m_ids;
+    const ptxml::Element *m_reserved = nullptr; // the document whose values m_ids holds
 };
 
 } // namespace sim

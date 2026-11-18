@@ -901,4 +901,14 @@ PktImport importPacketTracerFile(const QByteArray &file, Topology &target)
     return importPacketTracerXml(xml, target);
 }
 
+std::optional<OwnedState> snapshotPtDevice(Element &device, int majorVersion)
+{
+    Topology scratch;
+    Importer importer(scratch, majorVersion);
+    importer.importDevice(device, {});
+    if (scratch.devices().empty() || scratch.devices().front()->kind() == DeviceKind::Placeholder)
+        return std::nullopt;
+    return ownedState(*scratch.devices().front());
+}
+
 } // namespace sim

@@ -1,16 +1,23 @@
 #include "testutil.h"
 
 #include "cli/iossession.h"
+#include "core/catalog.h"
 #include "core/multilayerswitch.h"
+#include "core/pktcheck.h"
+#include "core/pktclone.h"
 #include "core/pktdocument.h"
 #include "core/pktexport.h"
 #include "core/pktfile.h"
 #include "core/pktimport.h"
+#include "core/pktlibrary.h"
+#include "core/pktports.h"
+#include "core/placeholder.h"
 #include "core/ptxml.h"
 #include "core/runningconfig.h"
 
 #include <QDir>
 #include <QFile>
+#include <QTemporaryDir>
 
 using namespace sim;
 using namespace testutil;
@@ -573,8 +580,91 @@ static QString writeRoundOneFile(const QString &inputPath, const QString &output
     return {};
 }
 
+// ---- networks built in NetSim, saved with the shipped template library ----
+static QString libraryFolder() { return QStringLiteral(NETSIM_SOURCE_DIR "/resources/pt-library"); }
+static const QString kSwitch3Warning = "Switch3 (IE-9320-26S2C) was left out of the saved file: NetSim has no Packet "
+                                       "Tracer 9.0.1 template for this model yet.";
+
+static Device *addModel(Topology &t, const QString &model, const QString &name, double x = 150, double y = 150)
+{
+    const DeviceModel *found = findModel(model);
+    Device *dev = found ? t.addDevice(*found, x, y) : nullptr;
+    if (dev)
+        dev->name = name;
+    return dev;
+}
+// PC "PC-A" (10.0.0.10/24, gateway 10.0.0.1) cabled to a 2911 "R1" serving it on GigabitEthernet0/0.
+struct BuiltNetwork {
+    Topology t;
+    Pc *pc = nullptr;
+    Router *router = nullptr;
+    BuiltNetwork()
+    {
+        pc = static_cast<Pc *>(addModel(t, "PC-PT", "PC-A", 150, 300));
+        pc->setAddress(ip("10.0.0.10"), 24);
+        pc->setGateway(ip("10.0.0.1"));
+        router = dynamic_cast<Router *>(addModel(t, "2911", "R1", 450, 150));
+        IosSession s(*router);
+        for (const char *line : {"enable", "configure terminal", "hostname R1", "interface GigabitEthernet0/0",
+                                 "ip address 10.0.0.1 255.255.255.0", "no shutdown", "end"})
+            s.execute(line);
+        t.connect(pc->nic(), *router->interface("GigabitEthernet0/0"));
+    }
+};
+static Device *deviceNamed(const Topology &t, const QString &name)
+{
+    for (const auto &dev : t.devices()) {
+        if (dev->name == name)
+            return dev.get();
+    }
+    return nullptr;
+}
+static std::vector<ptxml::Element *> devicesOf(const ptxml::Element &root)
+{
+    return root.child(u"NETWORK")->child(u"DEVICES")->all(u"DEVICE");
+}
+static ptxml::Element *deviceNamed(const ptxml::Element &root, const QString &name)
+{
+    for (ptxml::Element *device : devicesOf(root)) {
+        if (device->child(u"ENGINE")->textOf(u"NAME") == name)
+            return device;
+    }
+    return nullptr;
+}
+// The NODE a DEVICE's WORKSPACE/PHYSICAL ends in.
+static ptxml::Element *physicalNode(const ptxml::Element &root, const ptxml::Element &device)
+{
+    return nodeNamed(root, device.child(u"WORKSPACE")->textOf(u"PHYSICAL").section(',', -1).trimmed());
+}
+// A device's port names as NetSim has them, sorted.
+static QStringList portNamesOf(const Device &dev)
+{
+    QStringList names;
+    for (const auto &iface : dev.interfaces()) {
+        if (!iface->internal && !iface->isVirtual())
+            names << iface->name;
+    }
+    names.sort();
+    return names;
+}
+static bool sameModules(const std::vector<QString> &a, const std::vector<QString> &b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].compare(b[i], Qt::CaseInsensitive) != 0)
+            return false;
+    }
+    return true;
+}
+static QStringList consistencyOf(const PktExport &saved)
+{
+    return saved.document ? ptConsistencyProblems(*saved.document->root) : QStringList{"no document"};
+}
+
 class TestPktExport : public QObject {
     Q_OBJECT
+    PtTemplateLibrary m_library{{libraryFolder()}}; // the shipped one, loaded once
 private slots:
     void importerKeepsOwnedState()
     {
@@ -1527,6 +1617,11 @@ private slots:
         QCOMPARE(countAll(root, u"GEOCONNECTIONITEM"), 1);
         QCOMPARE(root.child(u"SCENARIOSET")->child(u"SCENARIO")->all(u"PDU").size(), size_t(1));
         QVERIFY(nodeNamed(root, "{router2}"));
+        // Its external port settings go too (they name it by its name), so the file stays consistent.
+        QStringList contexts;
+        for (const ptxml::Element *context : root.child(u"EXT_PORT_MGR")->all(u"CONTEXT"))
+            contexts << context->textOf(u"DEV_NAME");
+        QCOMPARE(contexts, QStringList{"Floor"});
         QVERIFY(!saved.document->deviceRef.contains(id));
         QVERIFY(!saved.document->snapshot.contains(id));
         for (const PtLinkKey &key : saved.document->linkKey)
@@ -1562,27 +1657,281 @@ private slots:
             left << kept->textOf(u"ID");
         QCOMPARE(left, QStringList({"{din}", "{switch}"}));
     }
-    void refusesDevicesAddedInNetSim()
-    {
-        Opened o;
-        Device *added = o.t.addDevice(DeviceKind::Pc, 10, 10);
-        added->name = "Desk";
-        const PktExport saved = exportPacketTracer(o.t, *o.import.document);
-        QVERIFY(!saved.result.ok);
-        QCOMPARE(saved.result.error, QString("Desk was added in NetSim; adding devices to Packet Tracer files comes in a later version"));
-        QVERIFY(saved.xml.isEmpty());
-    }
     void refusesModuleChanges()
     {
         Opened o;
         QVERIFY(o.t.setModule(*o.router, 0, "WIC-1T").ok);
-        Device *added = o.t.addDevice(DeviceKind::Pc, 10, 10);
-        added->name = "Desk";
         const PktExport saved = exportPacketTracer(o.t, *o.import.document);
         QVERIFY(!saved.result.ok);
-        QCOMPARE(saved.result.error.split('\n'),
-                 QStringList({"Gateway: module changes cannot be saved to Packet Tracer files yet",
-                              "Desk was added in NetSim; adding devices to Packet Tracer files comes in a later version"}));
+        QCOMPARE(saved.result.error, QString("Gateway: module changes cannot be saved to Packet Tracer files yet"));
+        QVERIFY(saved.xml.isEmpty());
+    }
+    // ---- devices added in NetSim and networks built in NetSim (design §9.1) ----
+    void fromScratchSavesNewDevices()
+    {
+        BuiltNetwork n;
+        PtIds ids(7);
+        const PktExport saved = exportPacketTracerFromScratch(n.t, 0, &m_library, &ids);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QCOMPARE(saved.warnings, QStringList());
+        QCOMPARE(consistencyOf(saved), QStringList());
+        const ptxml::Element &root = *saved.document->root;
+        QCOMPARE(countAll(root, u"DEVICE"), 3); // the base's Power Distribution Device and the two
+        QCOMPARE(countAll(root, u"LINK"), 1);
+
+        Topology reopened;
+        const PktImport imported = importPacketTracerXml(saved.xml, reopened);
+        QVERIFY2(imported.result.ok, qPrintable(imported.result.error));
+        QCOMPARE(reopened.devices().size(), size_t(2));
+        QCOMPARE(reopened.links().size(), size_t(1));
+        auto *router = dynamic_cast<Router *>(deviceNamed(reopened, "R1"));
+        QVERIFY(router);
+        QCOMPARE(router->model().id, QString("2911"));
+        QCOMPARE(router->hostname, QString("R1"));
+        const Interface *gi = router->interface("GigabitEthernet0/0");
+        QVERIFY(gi && gi->hasAddress && gi->adminUp);
+        QCOMPARE(gi->address, ip("10.0.0.1"));
+        QCOMPARE(gi->prefix, 24);
+        auto *pc = dynamic_cast<Pc *>(deviceNamed(reopened, "PC-A"));
+        QVERIFY(pc);
+        QCOMPARE(pc->nic().address, ip("10.0.0.10"));
+        QCOMPARE(pc->nic().prefix, 24);
+        QCOMPARE(pc->gateway, ip("10.0.0.1"));
+        QCOMPARE(router->x, n.router->x);
+        QCOMPARE(router->y, n.router->y);
+        QCOMPARE(pc->x, n.pc->x);
+        QCOMPARE(pc->y, n.pc->y);
+
+        const ptxml::Element *r1 = deviceNamed(root, "R1");
+        const QStringList lines = lineTexts(*r1->child(u"ENGINE")->child(u"RUNNINGCONFIG"));
+        QVERIFY(lines.contains("hostname R1"));
+        const int block = int(lines.indexOf("interface GigabitEthernet0/0"));
+        QVERIFY(block >= 0);
+        int end = block + 1;
+        while (end < lines.size() && lines[end].startsWith(' '))
+            ++end;
+        QVERIFY2(lines.mid(block + 1, end - block - 1).contains(" ip address 10.0.0.1 255.255.255.0"), qPrintable(lines.join('\n')));
+
+        // In a rack X_PN and Y_PN follow the logical position (1/4000 per unit) as Packet Tracer
+        // moves them: the template's offset stays.
+        const auto tpl = m_library.deviceTemplate("Router", "2911");
+        QVERIFY(tpl);
+        const auto offset = [](const ptxml::Element &device, QStringView pn, QStringView logical) {
+            const ptxml::Element *workspace = device.child(u"WORKSPACE");
+            return workspace->child(u"PHYSICAL_CPUR")->textOf(pn).toDouble() * 4000 - workspace->child(u"LOGICAL")->textOf(logical).toDouble();
+        };
+        QVERIFY(r1->child(u"WORKSPACE")->child(u"LOGICAL")->textOf(u"X") != tpl->device->child(u"WORKSPACE")->child(u"LOGICAL")->textOf(u"X"));
+        QVERIFY(qAbs(offset(*r1, u"X_PN", u"X") - offset(*tpl->device, u"X_PN", u"X")) < 1e-6);
+        QVERIFY(qAbs(offset(*r1, u"Y_PN", u"Y") - offset(*tpl->device, u"Y_PN", u"Y")) < 1e-6);
+    }
+    void fixedSeedIsByteIdentical()
+    {
+        BuiltNetwork n;
+        PtIds first(7), second(7);
+        const PktExport a = exportPacketTracerFromScratch(n.t, 0, &m_library, &first);
+        const PktExport b = exportPacketTracerFromScratch(n.t, 0, &m_library, &second);
+        QVERIFY(a.result.ok && b.result.ok);
+        QVERIFY(!a.xml.isEmpty());
+        QVERIFY(a.xml == b.xml);
+    }
+    void everyModelSurvivesAReimport()
+    {
+        QStringList notYet;
+        int saved = 0;
+        for (const DeviceModel &model : deviceModels()) {
+            const auto tpl = m_library.deviceTemplate(model.ptType, model.id);
+            if (!tpl || !sameModules(ptFittedModules(*tpl->device->child(u"ENGINE")), model.defaultModules)) {
+                notYet << model.id;
+                continue;
+            }
+            Topology t;
+            const Device *dev = addModel(t, model.id, "N1");
+            PtIds ids(7);
+            const PktExport out = exportPacketTracerFromScratch(t, 0, &m_library, &ids);
+            QVERIFY2(out.result.ok, qPrintable(model.id + ": " + out.result.error));
+            QVERIFY2(out.warnings.isEmpty(), qPrintable(model.id + ": " + out.warnings.join("; ")));
+            Topology reopened;
+            QVERIFY(importPacketTracerXml(out.xml, reopened).result.ok);
+            QCOMPARE(reopened.devices().size(), size_t(1));
+            const Device &back = *reopened.devices().front();
+            QCOMPARE(back.model().id, model.id);
+            QCOMPARE(back.name, QString("N1"));
+            QCOMPARE(portNamesOf(back), portNamesOf(*dev));
+            ++saved;
+        }
+        qInfo() << "models not saved yet (no template, or other modules than NetSim's defaults):" << notYet;
+        QVERIFY2(saved >= 20, qPrintable(QString::number(saved)));
+    }
+    // Review Focus 4.
+    void newDeviceNamesSurvive()
+    {
+        Topology t;
+        addModel(t, "PC-PT", "Büro & Lager <1>", 150, 150);
+        addModel(t, "PC-PT", "Büro & Lager <1>", 300, 150);
+        addModel(t, "2911", "ISP ROUTER", 450, 150);
+        PtIds ids(7);
+        const PktExport saved = exportPacketTracerFromScratch(t, 0, &m_library, &ids);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QCOMPARE(consistencyOf(saved), QStringList());
+        const ptxml::Element &root = *saved.document->root;
+        QStringList engineNames, nodeNames;
+        for (const ptxml::Element *device : devicesOf(root)) {
+            if (device->child(u"ENGINE")->textOf(u"TYPE") == "Power Distribution Device")
+                continue;
+            engineNames << device->child(u"ENGINE")->textOf(u"NAME");
+            nodeNames << physicalNode(root, *device)->textOf(u"NAME");
+        }
+        const QStringList expected = {"Büro & Lager <1>", "Büro & Lager <1>", "ISP ROUTER"};
+        engineNames.sort();
+        nodeNames.sort();
+        QCOMPARE(engineNames, expected);
+        QCOMPARE(nodeNames, expected);
+        Topology reopened;
+        QVERIFY(importPacketTracerXml(saved.xml, reopened).result.ok);
+        QStringList reopenedNames;
+        for (const auto &dev : reopened.devices())
+            reopenedNames << dev->name;
+        reopenedNames.sort();
+        QCOMPARE(reopenedNames, expected);
+    }
+    void leavesOutWhatHasNoTemplate_data()
+    {
+        QTest::addColumn<int>("cables");
+        QTest::addColumn<QString>("warning");
+        const QString why = " left out of the saved file: NetSim has no Packet Tracer 9.0.1 template for this model yet.";
+        QTest::newRow("no cable") << 0 << kSwitch3Warning;
+        QTest::newRow("1 cable") << 1 << "Switch3 (IE-9320-26S2C) and its 1 cable were" + why;
+        QTest::newRow("2 cables") << 2 << "Switch3 (IE-9320-26S2C) and its 2 cables were" + why;
+    }
+    void leavesOutWhatHasNoTemplate()
+    {
+        QFETCH(int, cables);
+        QFETCH(QString, warning);
+        QVERIFY(!m_library.deviceTemplate("MultiLayerSwitch", "IE-9320-26S2C"));
+        Topology t;
+        Device *sw = addModel(t, "IE-9320-26S2C", "Switch3");
+        QVERIFY(sw);
+        for (int i = 0; i < cables; ++i) {
+            auto *pc = static_cast<Pc *>(addModel(t, "PC-PT", QString("PC%1").arg(i)));
+            QVERIFY(t.connect(pc->nic(), *sw->firstFreeInterface()).ok);
+        }
+        PtIds ids(7);
+        const PktExport saved = exportPacketTracerFromScratch(t, 0, &m_library, &ids);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QCOMPARE(saved.warnings, QStringList{warning});
+        QCOMPARE(countAll(*saved.document->root, u"DEVICE"), 1 + cables);
+        QCOMPARE(countAll(*saved.document->root, u"LINK"), 0);
+        QCOMPARE(consistencyOf(saved), QStringList());
+    }
+    void leavesOutPlaceholdersFromScratch()
+    {
+        Topology t;
+        PlaceholderDevice *cloud = t.addPlaceholder("Cloud", "Cloud-PT");
+        cloud->name = "Cloud0";
+        cloud->addPort("Ethernet6", "eCopperFastEthernet");
+        auto *pc = static_cast<Pc *>(addModel(t, "PC-PT", "PC0"));
+        QVERIFY(t.connectPlaceholder(*cloud->interface("Ethernet6"), pc->nic(), "eCopper", "eStraightThrough").ok);
+        PtIds ids(7);
+        const PktExport saved = exportPacketTracerFromScratch(t, 0, &m_library, &ids);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QCOMPARE(saved.warnings, QStringList{"Cloud0 (Cloud-PT) and its cables were left out of the saved file: NetSim cannot "
+                                             "create this device in Packet Tracer files yet."});
+        QCOMPARE(countAll(*saved.document->root, u"DEVICE"), 2);
+        QCOMPARE(countAll(*saved.document->root, u"LINK"), 0);
+    }
+    // Review Focus 2.
+    void secondSaveIsIncremental()
+    {
+        BuiltNetwork n;
+        addModel(n.t, "IE-9320-26S2C", "Switch3");
+        PtIds ids(7);
+        const PktExport first = exportPacketTracerFromScratch(n.t, 0, &m_library, &ids);
+        QVERIFY2(first.result.ok, qPrintable(first.result.error));
+        QCOMPARE(first.warnings, QStringList{kSwitch3Warning});
+        const PktExport second = exportPacketTracer(n.t, *first.document, 0, &m_library);
+        QVERIFY2(second.result.ok, qPrintable(second.result.error));
+        QCOMPARE(second.warnings, QStringList{kSwitch3Warning});
+        QString error;
+        const auto a = ptxml::parse(first.xml, &error);
+        const auto b = ptxml::parse(second.xml, &error);
+        QVERIFY(a && b);
+        QCOMPARE(ptxml::diff(*a, *b), QStringList());
+        QCOMPARE(countAll(*b, u"DEVICE"), countAll(*a, u"DEVICE"));
+    }
+    void missingLibrary()
+    {
+        PtTemplateLibrary lib({"/nonexistent"});
+        BuiltNetwork n;
+        const PktExport scratch = exportPacketTracerFromScratch(n.t, 0, &lib);
+        QVERIFY(!scratch.result.ok);
+        QCOMPARE(scratch.result.error, QString("NetSim's blank Packet Tracer document is missing, so this network cannot be "
+                                               "saved. Reinstalling NetSim restores it."));
+        QVERIFY(scratch.xml.isEmpty());
+
+        Opened o;
+        addModel(o.t, "PC-PT", "PC9", 10, 10);
+        const PktExport saved = exportPacketTracer(o.t, *o.import.document, 0, &lib);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QCOMPARE(saved.warnings, QStringList({"PC9 (PC-PT) was left out of the saved file: NetSim has no Packet Tracer 9.0.1 "
+                                              "template for this model yet.",
+                                              "NetSim's device templates are missing (looked in /nonexistent); reinstalling "
+                                              "NetSim restores them."}));
+    }
+    void unchangedSaveDoesNotLoadTheLibrary()
+    {
+        PtTemplateLibrary lib({libraryFolder()});
+        Opened o;
+        o.pc0->name = "Desk";
+        const PktExport saved = exportPacketTracer(o.t, *o.import.document, 0, &lib);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QVERIFY(!lib.loaded());
+    }
+    void refusesAnInconsistentResult()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QFile::copy(libraryFolder() + "/base.pkt", dir.filePath("base.pkt")));
+        QFile source(libraryFolder() + "/End Devices.pkt");
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        QByteArray xml;
+        QVERIFY(decodePktFile(source.readAll(), &xml).ok);
+        QString error;
+        const auto root = ptxml::parse(xml, &error);
+        QVERIFY(root);
+        ptxml::Element *pc0 = deviceNamed(*root, "PC0");
+        QVERIFY(pc0);
+        ptxml::Element *map = pc0->child(u"ENGINE")->child(u"DHCP_CLIENT")->child(u"PORT_DATA_MAP");
+        QVERIFY(map);
+        map->append("PORT_DATA_ENTRY").append("PORT", "Bogus0");
+        QFile damaged(dir.filePath("End Devices.pkt"));
+        QVERIFY(damaged.open(QIODevice::WriteOnly));
+        QVERIFY(damaged.write(encodePktFile(ptxml::write(*root))) > 0);
+        damaged.close();
+
+        PtTemplateLibrary lib({dir.path()});
+        Topology t;
+        addModel(t, "PC-PT", "PC-A");
+        PtIds ids(7);
+        const PktExport saved = exportPacketTracerFromScratch(t, 0, &lib, &ids);
+        QVERIFY(!saved.result.ok);
+        QCOMPARE(saved.result.error, QString("NetSim could not build a valid Packet Tracer file (PC-A's DHCP settings name a "
+                                             "port it does not have). Nothing was saved. Please report this."));
+        QVERIFY(saved.xml.isEmpty());
+    }
+    void existingProblemsDoNotBlock()
+    {
+        Opened o; // every device of the fixture has the same memory address; PC1's cluster is missing
+        const QStringList existing = ptConsistencyProblems(*o.original);
+        QVERIFY(existing.contains("two devices share the memory address 4237498880"));
+        QVERIFY(existing.contains("PC1 is in a cluster that does not exist"));
+        const PktExport saved = exportPacketTracer(o.t, *o.import.document, 0, &m_library);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QCOMPARE(ptxml::diff(*o.original, *saved.document->root), QStringList());
+        // Renamed, the device still has the problem it had, under its new name.
+        o.pc1->name = "Desk 1";
+        const PktExport renamed = exportPacketTracer(o.t, *o.import.document, 0, &m_library);
+        QVERIFY2(renamed.result.ok, qPrintable(renamed.result.error));
+        QVERIFY(consistencyOf(renamed).contains("Desk 1 is in a cluster that does not exist"));
     }
     // A module NetSim does not simulate leaves its slot empty in NetSim: as imported, that is no
     // change. The slot is occupied all the same: no module can be fitted there, so its ports and

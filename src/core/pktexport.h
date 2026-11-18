@@ -19,14 +19,25 @@ struct PktExport {
     std::unique_ptr<PktDocument> document; // the updated copy; its snapshot is what was written (null when refused)
 };
 
-// Writes NetSim's edits into a copy of the document a Packet Tracer file was imported from. Each
-// value NetSim owns is recomputed and written only where it differs from the snapshot taken at
-// import (or at the previous save); everything else stays as it was. Cables are added, removed
-// or retyped, deleted devices go with every element that names them.
-// Fails, naming the devices, for devices placed in NetSim and for module changes on imported
-// devices. `annotationCount` (NetSim's boxes and text notes) only adds a warning: Packet Tracer
-// files do not get them.
-PktExport exportPacketTracer(const Topology &topology, const PktDocument &source, int annotationCount = 0);
+class PtIds;
+class PtTemplateLibrary;
+
+// Writes NetSim's edits into a copy of the document a Packet Tracer file was imported from
+// (design §9.1). Each value NetSim owns is recomputed and written only where it differs from the
+// snapshot taken at import (or at the previous save); everything else stays as it was. Cables are
+// added, removed or retyped, deleted devices go with every element that names them. Devices added
+// in NetSim are cloned from `library`'s templates (null: none available), with values from `ids`
+// (null: a randomly seeded one); what cannot be created (placeholders, models without a template)
+// is left out with its cables and a warning. Fails, naming the devices, for module changes, and
+// for a result that breaks the document's consistency in a way the source did not.
+// `annotationCount` (NetSim's boxes and text notes) only adds a warning: Packet Tracer files do
+// not get them. The library is loaded only when a device is added.
+PktExport exportPacketTracer(const Topology &topology, const PktDocument &source, int annotationCount = 0,
+                             PtTemplateLibrary *library = nullptr, PtIds *ids = nullptr);
+// A network without a source document: exported into library->baseDocument(); every device is new.
+// Fails when there is no base document.
+PktExport exportPacketTracerFromScratch(const Topology &topology, int annotationCount, PtTemplateLibrary *library,
+                                        PtIds *ids = nullptr);
 
 // A configuration line as compared with the file's: trimmed, whitespace collapsed, lower case
 // (so "dot1Q" and "dot1q" are the same), VLAN lists and single-address exclusions in one spelling.

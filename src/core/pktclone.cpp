@@ -805,7 +805,11 @@ Element *PtTemplateCloner::addDevice(Element &root, const QString &ptType, const
         }
     }
 
-    m_ids.reserve(root);
+    // The document's values are reserved once: every value added since came from m_ids.
+    if (m_reserved != &root) {
+        m_ids.reserve(root);
+        m_reserved = &root;
+    }
     auto device = tpl->device->clone();
     auto node = tpl->node->clone();
     ptRegenerateDevice(*device, *node, m_ids);

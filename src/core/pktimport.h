@@ -4,6 +4,7 @@
 #include "core/topology.h"
 
 #include <QStringList>
+#include <optional>
 
 namespace sim {
 
@@ -25,5 +26,8 @@ struct PktImport {
 PktImport importPacketTracerXml(const QByteArray &xml, Topology &target);
 // Decodes a .pkt / .pka file and imports it.
 PktImport importPacketTracerFile(const QByteArray &file, Topology &target);
+// Imports one DEVICE element alone, as importPacketTracerXml would inside a version `majorVersion`
+// file: what NetSim owns of it, or nullopt when it would import as a placeholder (or not at all).
+std::optional<OwnedState> snapshotPtDevice(ptxml::Element &device, int majorVersion = 9);
 
 } // namespace sim
