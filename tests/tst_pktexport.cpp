@@ -2308,6 +2308,49 @@ private slots:
             "Pass = all three are true.\n"
             "Then File > Save As \"base-pt.pkt\" in this folder and tell Claude \"stop 1 passed\" (or what you saw).\n").toUtf8());
     }
+    // Developer: PKT_ROUND4_OUT (a directory) receives 2-clone/pc-and-2911.pkt (a 2911 "R1" and a PC-PT
+    // "PC-A" cloned from the library, saved from scratch) and README.txt for the user's Packet Tracer
+    // check (stop 2). Runs outside ctest, so it loads the library from the source tree.
+    void prepareStop2()
+    {
+        const QString out = qEnvironmentVariable("PKT_ROUND4_OUT");
+        if (out.isEmpty())
+            QSKIP("set PKT_ROUND4_OUT");
+        PtTemplateLibrary library({QString(NETSIM_SOURCE_DIR) + "/resources/pt-library"});
+        Topology t;
+        addModel(t, "PC-PT", "PC-A", 150, 300);
+        auto *router = dynamic_cast<Router *>(addModel(t, "2911", "R1", 450, 150));
+        QVERIFY(router);
+        IosSession s(*router);
+        for (const char *line : {"enable", "configure terminal", "hostname R1", "end"})
+            s.execute(line);
+        PtIds ids(2);
+        const PktExport saved = exportPacketTracerFromScratch(t, 0, &library, &ids);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QCOMPARE(saved.warnings, QStringList());
+        QCOMPARE(consistencyOf(saved), QStringList());
+        QCOMPARE(countAll(*saved.document->root, u"DEVICE"), 3); // the base's power strip and the two
+        const QString dir = QDir(out).filePath("2-clone");
+        QVERIFY(QDir().mkpath(dir));
+        QFile pkt(QDir(dir).filePath("pc-and-2911.pkt"));
+        QVERIFY(pkt.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QVERIFY(pkt.write(encodePktFile(saved.xml)) > 0);
+        pkt.close();
+        QFile readme(QDir(dir).filePath("README.txt"));
+        QVERIFY(readme.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        readme.write(QString::fromUtf8(
+            "Stop 2 \xe2\x80\x94 two devices made by NetSim\n"
+            "\n"
+            "Open pc-and-2911.pkt in Packet Tracer 9.0.1.\n"
+            "Check:\n"
+            " 1. It opens without any error or \"repaired\" message.\n"
+            " 2. Logical view: a router \"R1\" and a PC \"PC-A\", both switched on.\n"
+            " 3. R1 > CLI: the prompt is R1>, and \"enable\" then \"show running-config\" shows \"hostname R1\".\n"
+            " 4. Physical view: R1 sits in the rack under the power strip; PC-A stands in the office in the first desk spot.\n"
+            "Pass = all four are true.\n"
+            "Then File > Save As \"pc-and-2911-pt.pkt\" in this folder and tell Claude \"stop 2 passed\" (or what you saw).\n").toUtf8());
+        readme.close();
+    }
     // Developer: PKT_ROUND3_OUT (a directory), PKT_GREIFSWALD and PKT_AB11 write the round-3 files
     // for Packet Tracer (what rounds 1 and 2 did not check: hostname, umlaut name, description,
     // interface state, clock rate, routes, DHCP relay, a new serial cable; a computer from DHCP back
