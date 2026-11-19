@@ -570,15 +570,15 @@ private slots:
             QCOMPARE(cpur->textOf(u"X_PN").toDouble(), node->textOf(u"X").toDouble() / 2000);
             QCOMPARE(cpur->textOf(u"Y_PN").toDouble(), node->textOf(u"Y").toDouble() / 2000);
         }
-        QCOMPARE(places, (QList<QPair<QString, QString>>{{"172", "215"}, {"258", "215"}, {"344", "215"}}));
+        QCOMPARE(places, (QList<QPair<QString, QString>>{{"337", "341"}, {"445", "341"}, {"553", "341"}}));
         QVERIFY(ptConsistencyProblems(root).isEmpty());
 
         Element *second = nodeOf(root, *added[1]);
         second->parent->remove(second);
         devicesOf(root)->remove(added[1]);
         Element *next = cloner.addDevice(root, "Pc", "PC-PT", "Next");
-        QCOMPARE(nodeOf(root, *next)->textOf(u"X"), QString("258"));
-        QCOMPARE(nodeOf(root, *next)->textOf(u"Y"), QString("215"));
+        QCOMPARE(nodeOf(root, *next)->textOf(u"X"), QString("445"));
+        QCOMPARE(nodeOf(root, *next)->textOf(u"Y"), QString("341"));
         QCOMPARE(containerOf(nodeOf(root, *next)), containerOf(nodeOf(root, *added[0])));
     }
 
@@ -597,29 +597,32 @@ private slots:
         QVERIFY(pc);
         Element *node = nodeOf(root, *pc);
         QCOMPARE(containerOf(node)->textOf(u"NAME"), QString("Corporate Office"));
-        QCOMPARE(node->textOf(u"X"), QString("172"));
-        QCOMPARE(node->textOf(u"Y"), QString("215"));
+        QCOMPARE(node->textOf(u"X"), QString("337"));
+        QCOMPARE(node->textOf(u"Y"), QString("341"));
         QVERIFY(ptConsistencyProblems(root).isEmpty());
     }
 
-    // The office background image (3444x2157) has a 108 px black frame; a host's 45x37 icon,
-    // centred on its NODE, must lie inside the picture.
-    void hostsAreDrawnInsideTheOffice()
+    // The user placed hosts in Packet Tracer inside the office's large left room (next to the Main
+    // Wiring Closet's room). Its interior in office pixels (gGeoViewBuilding.png, 3444x2157), measured
+    // from the image: x 297-812, y 300-881. A host's 45x37 icon is drawn centred on its NODE.
+    void hostsAreDrawnInsideTheLeftRoom()
     {
         const auto document = m_library.baseDocument();
         QVERIFY(document);
         Element &root = *document->root;
         PtIds ids(19);
         PtTemplateCloner cloner(m_library, ids);
-        const QList<QPair<QString, QString>> models = {{"Pc", "PC-PT"}, {"Laptop", "Laptop-PT"}, {"Printer", "Printer-PT"}};
-        for (const auto &[type, model] : models) {
-            Element *device = cloner.addDevice(root, type, model, model);
-            QVERIFY2(device, qPrintable(model));
+        for (int i = 0; i < 12; ++i) {
+            const QString name = QString("PC%1").arg(i);
+            Element *device = cloner.addDevice(root, "Pc", "PC-PT", name);
+            QVERIFY2(device, qPrintable(name));
             const Element *node = nodeOf(root, *device);
+            QCOMPARE(containerOf(node)->textOf(u"NAME"), QString("Corporate Office"));
             const double x = node->textOf(u"X").toDouble(), y = node->textOf(u"Y").toDouble();
-            QVERIFY2(x - 22.5 >= 108 && x + 22.5 <= 3444 - 108, qPrintable(model));
-            QVERIFY2(y - 18.5 >= 108 && y + 18.5 <= 2157 - 108, qPrintable(model));
+            QVERIFY2(x - 22.5 >= 297 && x + 22.5 <= 812, qPrintable(name + " X " + node->textOf(u"X")));
+            QVERIFY2(y - 18.5 >= 300 && y + 18.5 <= 881, qPrintable(name + " Y " + node->textOf(u"Y")));
         }
+        QVERIFY(ptConsistencyProblems(root).isEmpty());
     }
 
     void ownContainerDevices()

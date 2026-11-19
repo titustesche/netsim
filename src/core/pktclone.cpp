@@ -3,12 +3,12 @@
 #include "core/pktlibrary.h"
 
 #include <QHash>
+#include <QPoint>
 #include <QRegularExpression>
 #include <QSet>
 #include <QUuid>
 
 #include <algorithm>
-#include <cmath>
 #include <iterator>
 #include <optional>
 
@@ -439,9 +439,19 @@ namespace {
 
 constexpr int kRackType = 4;
 constexpr int kDeviceType = 6;
-// Packet Tracer's row of desk devices in an office: X = 86, 172, 258, …, Y = 215 (research §8).
-constexpr int kDeskStep = 86;
-constexpr int kDeskY = 215;
+// Desk devices in an office fill a grid in the office's large left room (next to the Main Wiring
+// Closet's room), where the user placed hosts in Packet Tracer: the first at (337, 341), 108 apart.
+// Packet Tracer's own row (X = 86·n, Y = 215, research §8) lies above the rooms, in the open lot.
+// Office X/Y are pixels of art/Background/gGeoViewBuilding.png (3444×2157); the left room's interior,
+// measured on that image as the run of floor grey (245) between its walls, is x 297-812, y 300-881.
+constexpr int kDeskFirstX = 337;
+constexpr int kDeskFirstY = 341;
+constexpr int kDeskStep = 108;
+constexpr int kLeftRoomRight = 812;
+// Packet Tracer draws a host's 45×37 icon centred on its NODE.
+constexpr double kHostIconHalfWidth = 22.5;
+// Spots per row whose icon stays inside the left room: 337, 445, 553, 661, 769.
+constexpr int kDeskColumns = int((kLeftRoomRight - kHostIconHalfWidth - kDeskFirstX) / kDeskStep) + 1;
 // X_PN and Y_PN of a device directly in an office: its position / 2000 (research §3.3).
 constexpr double kOfficeScale = 2000;
 
@@ -574,20 +584,19 @@ int nextRackX(const Element &rack, const QHash<QString, Element *> &byNode, PtTe
     return top < 0 ? 0 : top + height;
 }
 
-// The first n >= 2 whose spot in the desk row (86·n, 215) no NODE in `container` takes.
-int firstFreeDeskSlot(const Element &container)
+// The first spot of the desk grid that no NODE in `container` sits on. Rows of kDeskColumns spots,
+// 108 apart: the left room holds 5 rows (Y 341-773); further rows continue down the same columns
+// (through the corridor and the lower left rooms), inside the office drawing up to Y 1961.
+QPoint firstFreeDeskSpot(const Element &container)
 {
-    QSet<int> taken;
+    QSet<QPair<double, double>> taken;
     for (const Element *node : nodesIn(container))
-        if (node->textOf(u"Y").toDouble() == kDeskY) {
-            const double x = node->textOf(u"X").toDouble();
-            if (x > 0 && std::fmod(x, kDeskStep) == 0)
-                taken.insert(int(x / kDeskStep));
-        }
-    int n = 2; // X = 86 lies inside the black frame of the office image (pixels 0-107)
-    while (taken.contains(n))
-        ++n;
-    return n;
+        taken.insert({node->textOf(u"X").toDouble(), node->textOf(u"Y").toDouble()});
+    for (int i = 0;; ++i) {
+        const QPoint spot(kDeskFirstX + kDeskStep * (i % kDeskColumns), kDeskFirstY + kDeskStep * (i / kDeskColumns));
+        if (!taken.contains({double(spot.x()), double(spot.y())}))
+            return spot;
+    }
 }
 
 void removeNodes(Element &e)
@@ -825,8 +834,8 @@ Element *PtTemplateCloner::addDevice(Element &root, const QString &ptType, const
         Element *office = deskContainer(*workspace, byNode, tpl->container);
         if (!office)
             office = &nodeAtNamePath(*workspace, tpl->container, m_ids);
-        const QString x = QString::number(kDeskStep * firstFreeDeskSlot(*office));
-        return &put(root, *devices, *office, std::move(device), std::move(node), name, x, QString::number(kDeskY));
+        const QPoint spot = firstFreeDeskSpot(*office);
+        return &put(root, *devices, *office, std::move(device), std::move(node), name, QString::number(spot.x()), QString::number(spot.y()));
     }
     case PtContainerKind::Own: {
         Element &parent = nodeAtNamePath(*workspace, holderOf(*tpl->container), m_ids);
