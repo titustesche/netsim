@@ -574,7 +574,7 @@ int nextRackX(const Element &rack, const QHash<QString, Element *> &byNode, PtTe
     return top < 0 ? 0 : top + height;
 }
 
-// The first n >= 1 whose spot in the desk row (86·n, 215) no NODE in `container` takes.
+// The first n >= 2 whose spot in the desk row (86·n, 215) no NODE in `container` takes.
 int firstFreeDeskSlot(const Element &container)
 {
     QSet<int> taken;
@@ -584,7 +584,7 @@ int firstFreeDeskSlot(const Element &container)
             if (x > 0 && std::fmod(x, kDeskStep) == 0)
                 taken.insert(int(x / kDeskStep));
         }
-    int n = 1;
+    int n = 2; // X = 86 lies inside the black frame of the office image (pixels 0-107)
     while (taken.contains(n))
         ++n;
     return n;
