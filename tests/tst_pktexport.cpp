@@ -661,6 +661,48 @@ static QStringList consistencyOf(const PktExport &saved)
 {
     return saved.document ? ptConsistencyProblems(*saved.document->root) : QStringList{"no document"};
 }
+// A realistic opened document: BuiltNetwork saved from scratch and opened again, so it has Packet
+// Tracer's location tree. `edit` changes the saved XML before it is opened.
+struct Reopened {
+    Topology t;
+    PktImport import;
+    std::unique_ptr<ptxml::Element> original;
+    explicit Reopened(PtTemplateLibrary &library, const std::function<void(ptxml::Element &)> &edit = {})
+    {
+        BuiltNetwork n;
+        PtIds ids(7);
+        const PktExport scratch = exportPacketTracerFromScratch(n.t, 0, &library, &ids);
+        QString error;
+        std::unique_ptr<ptxml::Element> root = ptxml::parse(scratch.xml, &error);
+        if (!root)
+            return;
+        if (edit)
+            edit(*root);
+        const QByteArray xml = ptxml::write(*root);
+        import = importPacketTracerXml(xml, t);
+        original = ptxml::parse(xml, &error);
+    }
+};
+// The SAVE_REF_ID and NODE uuid of a device in a document.
+static QString refOf(const ptxml::Element &device) { return device.child(u"ENGINE")->textOf(u"SAVE_REF_ID"); }
+static QString uuidOf(const ptxml::Element &device)
+{
+    return device.child(u"WORKSPACE")->textOf(u"PHYSICAL").section(',', -1).trimmed();
+}
+static QString devAddrOf(const ptxml::Element &device)
+{
+    return device.child(u"WORKSPACE")->child(u"LOGICAL")->textOf(u"DEV_ADDR");
+}
+// "PC-A FastEthernet0 - S1 FastEthernet0/1 (straight)" for every cable, sorted.
+static QStringList cablesOf(const Topology &t)
+{
+    QStringList cables;
+    for (const auto &link : t.links())
+        cables << QString("%1 %2 - %3 %4 (%5)")
+                      .arg(link->a->device->name, link->a->name, link->b->device->name, link->b->name, cableTypeName(link->type));
+    cables.sort();
+    return cables;
+}
 
 class TestPktExport : public QObject {
     Q_OBJECT
@@ -1933,6 +1975,135 @@ private slots:
         QVERIFY2(renamed.result.ok, qPrintable(renamed.result.error));
         QVERIFY(consistencyOf(renamed).contains("Desk 1 is in a cluster that does not exist"));
     }
+    // ---- new devices and cables in opened files (Task 10) ----
+    void addingADeviceChangesOnlyItsElements()
+    {
+        Reopened o(m_library);
+        QVERIFY2(o.import.result.ok, qPrintable(o.import.result.error));
+        Device *r1 = deviceNamed(o.t, "R1");
+        QVERIFY(r1);
+        Device *s1 = addModel(o.t, "2960-24TT", "S1", 600, 150);
+        QVERIFY(s1);
+        QVERIFY(o.t.connect(*r1->interface("GigabitEthernet0/1"), *s1->interface("GigabitEthernet0/1")).ok);
+        PtIds ids(11);
+        const PktExport saved = exportPacketTracer(o.t, *o.import.document, 0, &m_library, &ids);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QCOMPARE(saved.warnings, QStringList());
+        QString error;
+        const auto written = ptxml::parse(saved.xml, &error);
+        QVERIFY2(written, qPrintable(error));
+        const QStringList diff = ptxml::diff(*o.original, *written);
+        QCOMPARE(diff.size(), 3);
+        QCOMPARE(diff.filter(QRegularExpression(": added DEVICE$")).size(), 1);
+        QCOMPARE(diff.filter(QRegularExpression(": added NODE$")).size(), 1);
+        QCOMPARE(diff.filter(QRegularExpression(": added LINK$")).size(), 1);
+        QCOMPARE(consistencyOf(saved), QStringList());
+    }
+    void cablesBetweenNewDevices()
+    {
+        Topology t;
+        auto *pc = static_cast<Pc *>(addModel(t, "PC-PT", "PC-A", 150, 300));
+        Device *s1 = addModel(t, "2960-24TT", "S1", 300, 300);
+        Device *r1 = addModel(t, "2911", "R1", 450, 150);
+        QVERIFY(pc && s1 && r1);
+        QVERIFY(t.connect(pc->nic(), *s1->interface("FastEthernet0/1")).ok);
+        QVERIFY(t.connect(*s1->interface("GigabitEthernet0/1"), *r1->interface("GigabitEthernet0/0")).ok);
+        PtIds ids(7);
+        const PktExport saved = exportPacketTracerFromScratch(t, 0, &m_library, &ids);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QCOMPARE(saved.warnings, QStringList());
+        QCOMPARE(consistencyOf(saved), QStringList());
+        const ptxml::Element &root = *saved.document->root;
+        const auto links = root.child(u"NETWORK")->child(u"LINKS")->all(u"LINK");
+        QCOMPARE(links.size(), size_t(2));
+        const ptxml::Element *pcDevice = deviceNamed(root, "PC-A");
+        const ptxml::Element *s1Device = deviceNamed(root, "S1");
+        const ptxml::Element *r1Device = deviceNamed(root, "R1");
+        QVERIFY(pcDevice && s1Device && r1Device);
+        QCOMPARE(saved.document->deviceRef.value(s1->id()), refOf(*s1Device));
+        const auto checkEnds = [](const ptxml::Element &link, const ptxml::Element &from, const QString &fromPort,
+                                  const ptxml::Element &to, const QString &toPort) {
+            const ptxml::Element *cable = link.child(u"CABLE");
+            const auto ports = cable->all(u"PORT");
+            return cable->textOf(u"FROM") == refOf(from) && cable->textOf(u"TO") == refOf(to) && ports.size() == 2
+                && ports[0]->text == fromPort && ports[1]->text == toPort
+                && cable->textOf(u"FROM_DEVICE_MEM_ADDR") == devAddrOf(from) && cable->textOf(u"TO_DEVICE_MEM_ADDR") == devAddrOf(to)
+                && !devAddrOf(from).isEmpty() && !devAddrOf(to).isEmpty();
+        };
+        QVERIFY2(checkEnds(*links[0], *pcDevice, pc->nic().name, *s1Device, "FastEthernet0/1"), qPrintable(cableFields(*links[0]).join(' ')));
+        QVERIFY2(checkEnds(*links[1], *s1Device, "GigabitEthernet0/1", *r1Device, "GigabitEthernet0/0"),
+                 qPrintable(cableFields(*links[1]).join(' ')));
+
+        Topology reopened;
+        const PktImport imported = importPacketTracerXml(saved.xml, reopened);
+        QVERIFY2(imported.result.ok, qPrintable(imported.result.error));
+        QCOMPARE(cablesOf(reopened), cablesOf(t));
+    }
+    // Review Focus 1: the 2911 template is named "Router6"; an opened file has its own "Router6".
+    void newDeviceLeavesOtherContextsAlone()
+    {
+        Reopened o(m_library, [](ptxml::Element &root) {
+            ptxml::Element *r1 = deviceNamed(root, "R1");
+            r1->child(u"ENGINE")->child(u"NAME")->text = "Router6";
+            nodeNamed(root, uuidOf(*r1))->child(u"NAME")->text = "Router6";
+            ptxml::Element *manager = root.child(u"EXT_PORT_MGR");
+            if (!manager)
+                manager = &root.append("EXT_PORT_MGR");
+            ptxml::Element &context = manager->append("CONTEXT");
+            context.append("PORT_TYPE", "NETCON");
+            context.append("DEV_NAME", "Router6");
+            context.append("PORT", "58000");
+            context.append("ENABLED", "NO");
+        });
+        QVERIFY2(o.import.result.ok, qPrintable(o.import.result.error));
+        QVERIFY(deviceNamed(o.t, "Router6"));
+        QCOMPARE(m_library.deviceTemplate("Router", "2911")->device->child(u"ENGINE")->textOf(u"NAME"), QString("Router6"));
+        addModel(o.t, "2911", "R9", 600, 150);
+        PtIds ids(11);
+        const PktExport saved = exportPacketTracer(o.t, *o.import.document, 0, &m_library, &ids);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QCOMPARE(saved.warnings, QStringList());
+        QStringList contexts;
+        for (const ptxml::Element *context : saved.document->root->child(u"EXT_PORT_MGR")->all(u"CONTEXT"))
+            contexts << context->textOf(u"DEV_NAME");
+        QCOMPARE(contexts, QStringList{"Router6"});
+        QVERIFY(deviceNamed(*saved.document->root, "Router6"));
+        QVERIFY(deviceNamed(*saved.document->root, "R9"));
+        QCOMPARE(consistencyOf(saved), QStringList());
+    }
+    // Review Focus 3.
+    void deletingASavedNewDeviceLeavesNoTrace()
+    {
+        Topology t;
+        auto *pc1 = static_cast<Pc *>(addModel(t, "PC-PT", "PC-A", 150, 300));
+        auto *pc2 = static_cast<Pc *>(addModel(t, "PC-PT", "PC-B", 300, 300));
+        Device *s1 = addModel(t, "2960-24TT", "S1", 225, 150);
+        QVERIFY(pc1 && pc2 && s1);
+        QVERIFY(t.connect(pc1->nic(), *s1->interface("FastEthernet0/1")).ok);
+        QVERIFY(t.connect(pc2->nic(), *s1->interface("FastEthernet0/2")).ok);
+        PtIds ids(7);
+        const PktExport first = exportPacketTracerFromScratch(t, 0, &m_library, &ids);
+        QVERIFY2(first.result.ok, qPrintable(first.result.error));
+        const ptxml::Element *switchDevice = deviceNamed(*first.document->root, "S1");
+        QVERIFY(switchDevice);
+        const QString ref = refOf(*switchDevice), uuid = uuidOf(*switchDevice);
+        QVERIFY(!ref.isEmpty() && !uuid.isEmpty());
+        QCOMPARE(countAll(*first.document->root, u"LINK"), 2);
+
+        t.removeDevice(s1->id());
+        const PktExport second = exportPacketTracer(t, *first.document, 0, &m_library);
+        QVERIFY2(second.result.ok, qPrintable(second.result.error));
+        QCOMPARE(second.warnings, QStringList());
+        const ptxml::Element &root = *second.document->root;
+        QCOMPARE(mentions(root, ref, {}), QStringList());
+        QCOMPARE(mentions(root, uuid, uuid), QStringList());
+        QCOMPARE(countAll(root, u"LINK"), 0);
+        QCOMPARE(countAll(root, u"DEVICE"), countAll(*first.document->root, u"DEVICE") - 1);
+        QCOMPARE(consistencyOf(second), QStringList());
+        const PktExport third = exportPacketTracer(t, *second.document, 0, &m_library);
+        QVERIFY2(third.result.ok, qPrintable(third.result.error));
+        QCOMPARE(ptxml::diff(root, *third.document->root), QStringList());
+    }
     // A module NetSim does not simulate leaves its slot empty in NetSim: as imported, that is no
     // change. The slot is occupied all the same: no module can be fitted there, so its ports and
     // their cables stay.
@@ -2801,6 +2972,49 @@ private slots:
         QCOMPARE(mentions(*written, ref, {}), QStringList());
         const QString physical = doc.device(ref)->child(u"WORKSPACE")->textOf(u"PHYSICAL");
         QCOMPARE(mentions(*written, physical, physical.section(',', -1)), QStringList());
+    }
+    // Optional, with PKT_SAMPLE: a 2960-24TT and two PCs cabled to it are saved into the file
+    // without new consistency problems, and the file opens again with them.
+    void realFileTakesNewDevices()
+    {
+        const QByteArray path = qgetenv("PKT_SAMPLE");
+        if (path.isEmpty())
+            QSKIP("PKT_SAMPLE not set");
+        QByteArray data;
+        QVERIFY(readAll(QString::fromLocal8Bit(path), &data));
+        Topology t;
+        const PktImport import = importAny(data, t);
+        QVERIFY2(import.result.ok, qPrintable(import.result.error));
+        t.sim().runUntilIdle();
+        const QStringList existing = ptConsistencyProblems(*import.document->root);
+        const size_t devices = t.devices().size(), links = t.links().size();
+        Device *sw = addModel(t, "2960-24TT", "NetSim Switch", 200, 200);
+        auto *pc1 = static_cast<Pc *>(addModel(t, "PC-PT", "NetSim PC1", 150, 350));
+        auto *pc2 = static_cast<Pc *>(addModel(t, "PC-PT", "NetSim PC2", 250, 350));
+        QVERIFY(sw && pc1 && pc2);
+        QVERIFY(t.connect(pc1->nic(), *sw->interface("FastEthernet0/1")).ok);
+        QVERIFY(t.connect(pc2->nic(), *sw->interface("FastEthernet0/2")).ok);
+        PtIds ids(7);
+        const PktExport saved = exportPacketTracer(t, *import.document, 0, &m_library, &ids);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QCOMPARE(saved.warnings, QStringList());
+        QStringList added;
+        for (const QString &problem : consistencyOf(saved)) {
+            if (!existing.contains(problem))
+                added << problem;
+        }
+        QCOMPARE(added, QStringList());
+
+        Topology reopened;
+        const PktImport again = importPacketTracerXml(saved.xml, reopened);
+        QVERIFY2(again.result.ok, qPrintable(again.result.error));
+        QCOMPARE(reopened.devices().size(), devices + 3);
+        QCOMPARE(reopened.links().size(), links + 2);
+        QVERIFY(deviceNamed(reopened, "NetSim Switch") && deviceNamed(reopened, "NetSim PC1") && deviceNamed(reopened, "NetSim PC2"));
+        const QStringList cables = cablesOf(reopened);
+        QCOMPARE(cables.filter("NetSim Switch FastEthernet0/1 ").size(), qsizetype(1)); // not 0/10 to 0/19
+        QCOMPARE(cables.filter("NetSim Switch FastEthernet0/2 ").size(), qsizetype(1));
+        QCOMPARE(cables.filter("NetSim PC").size(), qsizetype(2));
     }
 };
 
