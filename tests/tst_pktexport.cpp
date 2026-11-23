@@ -652,6 +652,26 @@ static QStringList consistencyOf(const PktExport &saved)
 {
     return saved.document ? ptConsistencyProblems(*saved.document->root) : QStringList{"no document"};
 }
+// The fixture with an HWIC-4ESW (which NetSim does not simulate) in the 1841's slot 0/1, its
+// FastEthernet0/1/0 cabled to the switch.
+static QByteArray cabledHwic4esw()
+{
+    const QString port = portXml("eCopperFastEthernet");
+    Extras cabled;
+    cabled.links = linkXml("s", "FastEthernet0/4", "r", "FastEthernet0/1/0");
+    return fixture(plainRouter(), cabled)
+        .replace(tree1841().toUtf8(), tree1841(slotXml("eInterfaceCard", "HWIC-4ESW", port + port + port + port)).toUtf8());
+}
+// The LINKs below `root` whose cable names the port `port`.
+static int cablesNaming(const ptxml::Element &root, const QString &port)
+{
+    int count = 0;
+    for (const ptxml::Element *link : root.child(u"NETWORK")->child(u"LINKS")->all(u"LINK")) {
+        for (const ptxml::Element *name : link->child(u"CABLE")->all(u"PORT"))
+            count += name->text == port ? 1 : 0;
+    }
+    return count;
+}
 // The elements named `name` below `e`, depth first.
 static void allNamed(ptxml::Element &e, QStringView name, std::vector<ptxml::Element *> &found)
 {
@@ -2424,16 +2444,10 @@ private slots:
         QCOMPARE(ptxml::diff(root, *third.document->root), QStringList());
     }
     // A module NetSim does not simulate leaves its slot empty in NetSim: as imported, that is no
-    // change. The slot is occupied all the same: no module can be fitted there, so its ports and
-    // their cables stay.
+    // change, so its ports and their cables stay.
     void unsimulatedModulesAreNoChange()
     {
-        const QString port = portXml("eCopperFastEthernet");
-        const QStringList router = plainRouter();
-        Extras cabled;
-        cabled.links = linkXml("s", "FastEthernet0/4", "r", "FastEthernet0/1/0");
-        Opened o(fixture(router, cabled)
-                     .replace(tree1841().toUtf8(), tree1841(slotXml("eInterfaceCard", "HWIC-4ESW", port + port + port + port)).toUtf8()));
+        Opened o(cabledHwic4esw());
         QVERIFY(o.router);
         QCOMPARE(o.router->moduleInSlot(1), QString());
         QCOMPARE(o.router->unsimulatedModule(1), QString("HWIC-4ESW"));
@@ -2445,17 +2459,57 @@ private slots:
         PktExport saved;
         QCOMPARE(o.save(&saved), QStringList());
         QVERIFY(saved.result.ok);
+        QCOMPARE(countAll(*saved.document->root, u"LINK"), countAll(*o.original, u"LINK"));
+    }
+    // Design §7: emptying a slot that holds a module NetSim does not simulate removes the module and
+    // its cables from the file, as Packet Tracer does; it never loads the library.
+    void emptyingAnUnsimulatedSlot()
+    {
+        Opened o(cabledHwic4esw());
+        QVERIFY(o.router);
+        PktExport unedited;
+        QCOMPARE(o.save(&unedited), QStringList());
+        const QStringList problemsBefore = consistencyOf(unedited);
         const int links = countAll(*o.original, u"LINK");
+        QCOMPARE(cablesNaming(*o.original, "FastEthernet0/1/0"), 1);
 
-        const Result fitted = o.t.setModule(*o.router, 1, "WIC-1T");
-        QVERIFY(!fitted.ok);
-        QCOMPARE(fitted.error, QString("Slot 0/1 of Gateway holds a HWIC-4ESW, which NetSim keeps but does not simulate; "
-                                       "it cannot be changed"));
-        QVERIFY(o.t.setModule(*o.router, 1, QString()).ok); // nothing to empty
-        QVERIFY(o.router->interface("FastEthernet0/1/0") && o.router->interface("FastEthernet0/1/0")->link);
-        PktExport after;
-        QCOMPARE(o.save(&after), QStringList());
-        QCOMPARE(countAll(*after.document->root, u"LINK"), links);
+        QVERIFY(o.t.setModule(*o.router, 1, QString()).ok);
+        QVERIFY(!o.router->interface("FastEthernet0/1/0"));
+        const PktExport without = exportPacketTracer(o.t, *o.import.document, 0, nullptr);
+        QVERIFY2(without.result.ok, qPrintable(without.result.error));
+        QCOMPARE(without.warnings, QStringList());
+        ptxml::Element &root = *without.document->root;
+        const ptxml::Element *router = deviceElement(without, "r");
+        QVERIFY(router);
+        QVERIFY(!ptRemovableSlots(*router->child(u"ENGINE"))[1]->child(u"MODULE"));
+        QCOMPARE(cablesNaming(root, "FastEthernet0/1/0"), 0);
+        QCOMPARE(countAll(root, u"LINK"), links - 1);
+        for (const QString &problem : consistencyOf(without))
+            QVERIFY2(problemsBefore.contains(problem), qPrintable(problem));
+
+        PtTemplateLibrary lib({libraryFolder()});
+        const PktExport with = exportPacketTracer(o.t, *o.import.document, 0, &lib);
+        QVERIFY2(with.result.ok, qPrintable(with.result.error));
+        QVERIFY(with.xml == without.xml);
+        QVERIFY(!lib.loaded());
+    }
+    // Design §7: a slot with a simulated module and a kept port NetSim does not simulate can be changed.
+    void simulatedModuleWithKeptOtherPort()
+    {
+        Opened o;
+        QVERIFY(o.router);
+        QCOMPARE(o.router->moduleInSlot(0), QString("WIC-2T"));
+        o.router->addOtherPort("Console0/0/9", "eSerial", 0);
+        QVERIFY(o.t.setModule(*o.router, 0, "WIC-2T").ok); // the module it holds: nothing changes
+        QVERIFY(o.router->interface("Console0/0/9"));
+        const Result fitted = o.t.setModule(*o.router, 0, "WIC-1T");
+        QVERIFY2(fitted.ok, qPrintable(fitted.error));
+        QCOMPARE(o.router->moduleInSlot(0), QString("WIC-1T"));
+        PtIds ids(7);
+        const PktExport saved = exportPacketTracer(o.t, *o.import.document, 0, &m_library, &ids);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QCOMPARE(saved.warnings, QStringList());
+        QCOMPARE(ptFittedModules(*deviceElement(saved, "r")->child(u"ENGINE"))[0], QString("WIC-1T"));
     }
     void warnsAboutAnnotations()
     {

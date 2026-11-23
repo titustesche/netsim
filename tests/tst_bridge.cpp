@@ -949,8 +949,9 @@ private slots:
         QCOMPARE(t->historyNext(), QString());
     }
     // A slot holding a module NetSim does not simulate (its ports are kept as ports NetSim does
-    // not simulate) shows that module and offers nothing: fitting one would pull those ports.
-    void unsimulatedModuleOccupiesItsSlot()
+    // not simulate) shows that module and offers Empty and the modules the slot takes, as Packet
+    // Tracer does (design §7): removing or replacing it removes its kept ports.
+    void unsimulatedModuleCanBeReplaced()
     {
         Lab l;
         const int r = l.topo.addDevice("router", 300, 100);
@@ -966,14 +967,26 @@ private slots:
         QVERIFY(kept["unsimulated"].toBool());
         QCOMPARE(kept["module"].toString(), QString("HWIC-4ESW"));
         QCOMPARE(kept["moduleLabel"].toString(), QString("HWIC-4ESW (not simulated)"));
-        QCOMPARE(kept["options"].toList().size(), 0);
-        QVERIFY(offered[2].toMap()["unsimulated"].toBool());
-        QCOMPARE(offered[2].toMap()["moduleLabel"].toString(), QString("A module NetSim does not simulate"));
-        QVERIFY(!dev(l.topo, r)->setModule(1, "HWIC-2T").isEmpty());
-        QVERIFY(!dev(l.topo, r)->setModule(2, "HWIC-2T").isEmpty());
-        QVERIFY(router->interface("FastEthernet0/1/0"));
-        QVERIFY(router->interface("FastEthernet0/2/0"));
-        QCOMPARE(dev(l.topo, r)->setModule(0, "HWIC-2T"), QString()); // the other slots are free
+        QVERIFY(!kept["required"].toBool());
+        QStringList options;
+        for (const QVariant &option : kept["options"].toList())
+            options << option.toMap()["id"].toString();
+        QCOMPARE(options, QStringList({"HWIC-1GE-SFP", "HWIC-2T"}));
+        const QVariantMap unknown = offered[2].toMap();
+        QVERIFY(unknown["unsimulated"].toBool());
+        QCOMPARE(unknown["module"].toString(), QString());
+        QCOMPARE(unknown["moduleLabel"].toString(), QString("A module NetSim does not simulate"));
+        QCOMPARE(unknown["options"].toList().size(), 2);
+
+        QCOMPARE(dev(l.topo, r)->setModule(1, ""), QString());
+        QVERIFY(!router->interface("FastEthernet0/1/0"));
+        QCOMPARE(router->unsimulatedModule(1), QString());
+        QVERIFY(!dev(l.topo, r)->moduleSlots()[1].toMap()["unsimulated"].toBool());
+        QCOMPARE(dev(l.topo, r)->setModule(2, "HWIC-2T"), QString());
+        QVERIFY(router->interface("Serial0/2/0"));
+        QVERIFY(!router->interface("FastEthernet0/2/0"));
+        QCOMPARE(router->unsimulatedModule(2), QString());
+        QCOMPARE(router->moduleInSlot(2), QString("HWIC-2T"));
     }
     void placeholderDevicesAndCables()
     {

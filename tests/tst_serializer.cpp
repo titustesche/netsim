@@ -576,7 +576,6 @@ private slots:
         QCOMPARE(esw->media, PortMedia::Other);
         QCOMPARE(esw->slot, 1);
         QCOMPARE(router->unsimulatedModule(1), QString("HWIC-4ESW"));
-        QVERIFY(!loaded.setModule(*router, 1, "HWIC-2T").ok);
         QCOMPARE(esw->extraConfig, QStringList({" switchport mode access"}));
         QVERIFY(console->link);
         QCOMPARE(console->link->type, CableType::Placeholder);
