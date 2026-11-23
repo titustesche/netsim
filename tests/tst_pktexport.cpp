@@ -3073,6 +3073,140 @@ private slots:
             "Pass = everything above is true.\n"
             "Then Save As \"lab-2911-2960-pc-pt.pkt\" and \"ab11-plus-pt.pkt\" in this folder and tell Claude \"stop 3 passed\" (or what you saw).\n").toUtf8());
     }
+    // Developer: PKT_ROUND4_OUT (a directory) and PKT_GREIFSWALD write 4-modules/module-fits.pkt (routers and
+    // computers with cards fitted by NetSim, saved from scratch), 4-modules/greifswald-one-esw-removed.pkt
+    // (Greifswald opened, Router3's HWIC-4ESW slot emptied) and README.txt for the user's Packet Tracer check
+    // (stop 4). Each file is opened again: it imports, is consistent, and an unedited save changes nothing.
+    // Runs outside ctest, so it loads the library from the source tree. Greifswald is only read.
+    void prepareStop4()
+    {
+        const QString out = qEnvironmentVariable("PKT_ROUND4_OUT"), greifswald = qEnvironmentVariable("PKT_GREIFSWALD");
+        if (out.isEmpty() || greifswald.isEmpty())
+            QSKIP("set PKT_ROUND4_OUT and PKT_GREIFSWALD");
+        PtTemplateLibrary library({QString(NETSIM_SOURCE_DIR) + "/resources/pt-library"});
+        const QString dir = QDir(out).filePath("4-modules");
+        QVERIFY(QDir().mkpath(dir));
+        // Writes the file, opens it again and returns its consistency problems; an unedited save of
+        // the reopened file must leave it as it is.
+        const auto writeAndReopen = [&](const QString &name, const QByteArray &xml, QStringList *problems) {
+            const QByteArray bytes = encodePktFile(xml);
+            QFile file(QDir(dir).filePath(name));
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(file.write(bytes) > 0);
+            file.close();
+            QByteArray written;
+            QVERIFY(readAll(file.fileName(), &written));
+            Topology reopened;
+            const PktImport again = importPacketTracerFile(written, reopened);
+            QVERIFY2(again.result.ok, qPrintable(again.result.error));
+            reopened.sim().runUntilIdle();
+            *problems = ptConsistencyProblems(*again.document->root);
+            const PktExport resaved = exportPacketTracer(reopened, *again.document, 0, &library);
+            QVERIFY2(resaved.result.ok, qPrintable(resaved.result.error));
+            QString error;
+            QCOMPARE(ptxml::diffPktFiles(written, resaved.xml, &error), QString());
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+        };
+        const auto cli = [](Device &device, const QStringList &lines) {
+            IosSession s(device);
+            for (const QString &line : QStringList{"enable", "configure terminal"} + lines + QStringList{"end"})
+                s.execute(line);
+        };
+        // (a) from scratch: a card in every kind of slot NetSim fills
+        {
+            Topology t;
+            auto *r1941 = dynamic_cast<Router *>(addModel(t, "1941", "R1941", 450, 150));
+            Device *r2911 = addModel(t, "2911", "R2911", 600, 150);
+            Device *r4331 = addModel(t, "ISR4331", "R4331", 750, 150);
+            Device *r8200 = addModel(t, "PT8200", "R8200", 900, 150);
+            auto *r1841 = dynamic_cast<Router *>(addModel(t, "1841", "R1841", 300, 150));
+            Device *laptop = addModel(t, "Laptop-PT", "Laptop1", 150, 350);
+            Device *pc = addModel(t, "PC-PT", "PC1", 300, 350);
+            QVERIFY(r1941 && r2911 && r4331 && r8200 && r1841 && laptop && pc);
+            // UNVERIFIED (design §6): a fresh card's power follows the template's first built-in port
+            // (the PT8200's is off, so its NIM-2T ports are written off, with " shutdown"); the user's
+            // check reports what Packet Tracer shows for Serial0/1/0 and 0/1/1.
+            for (const auto &[dev, slot, module] :
+                 {std::tuple<Device *, int, const char *>{r1941, 0, "HWIC-1GE-SFP"}, {r1941, 1, "HWIC-2T"}, {r2911, 2, "HWIC-1GE-SFP"},
+                  {r2911, 3, "HWIC-2T"}, {r4331, 2, "NIM-2T"}, {r8200, 2, "NIM-2T"}, {r1841, 0, "WIC-2T"}, {r1841, 1, "WIC-1T"},
+                  {laptop, 0, "PT-LAPTOP-NM-1W"}, {pc, 0, "PT-HOST-NM-1CGE"}}) {
+                const Result fitted = t.setModule(*dev, slot, module);
+                QVERIFY2(fitted.ok, qPrintable(dev->name + ": " + fitted.error));
+            }
+            QVERIFY(r8200->interface("Serial0/1/0") && r8200->interface("Serial0/1/1"));
+            QVERIFY(r1841->interface("Serial0/0/0") && r1941->interface("Serial0/1/0"));
+            cli(*r1841, {"interface Serial0/0/0", "ip address 10.0.0.1 255.255.255.252", "clock rate 64000", "no shutdown"});
+            cli(*r1941, {"interface Serial0/1/0", "ip address 10.0.0.2 255.255.255.252", "no shutdown"});
+            QCOMPARE(r1841->interface("Serial0/0/0")->clockRate, quint32(64000));
+            // NetSim's serial cables: the first end is the DCE end.
+            QVERIFY(t.connect(*r1841->interface("Serial0/0/0"), *r1941->interface("Serial0/1/0"), CableType::Serial).ok);
+            t.sim().runUntilIdle();
+            PtIds ids(4);
+            const PktExport saved = exportPacketTracerFromScratch(t, 0, &library, &ids);
+            QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+            QCOMPARE(saved.warnings, QStringList());
+            QCOMPARE(consistencyOf(saved), QStringList());
+            QStringList problems;
+            writeAndReopen("module-fits.pkt", saved.xml, &problems);
+            if (QTest::currentTestFailed())
+                return;
+            QCOMPARE(problems, QStringList());
+        }
+        // (b) Greifswald opened, Router3's HWIC-4ESW slot emptied
+        {
+            QByteArray original;
+            QVERIFY(readAll(greifswald, &original));
+            Topology t;
+            const PktImport import = importPacketTracerFile(original, t);
+            QVERIFY2(import.result.ok, qPrintable(import.result.error));
+            t.sim().runUntilIdle();
+            const QStringList existing = ptConsistencyProblems(*import.document->root);
+            Device *router3 = deviceNamed(t, "Router3");
+            QVERIFY(router3);
+            int slot = -1;
+            for (int i = 0; i < router3->model().slotCount(); ++i) {
+                if (router3->unsimulatedModule(i) == "HWIC-4ESW")
+                    slot = i;
+            }
+            QVERIFY2(slot >= 0, "Router3 has no HWIC-4ESW");
+            QVERIFY(t.setModule(*router3, slot, QString()).ok);
+            QCOMPARE(router3->unsimulatedModule(slot), QString());
+            t.sim().runUntilIdle();
+            PtIds ids(4);
+            const PktExport saved = exportPacketTracer(t, *import.document, 0, &library, &ids);
+            QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+            QCOMPARE(saved.warnings, QStringList());
+            const auto added = [&](const QStringList &problems) {
+                QStringList found;
+                for (const QString &problem : problems) {
+                    if (!existing.contains(problem))
+                        found << problem;
+                }
+                return found;
+            };
+            QCOMPARE(added(consistencyOf(saved)), QStringList());
+            QStringList problems;
+            writeAndReopen("greifswald-one-esw-removed.pkt", saved.xml, &problems);
+            if (QTest::currentTestFailed())
+                return;
+            QCOMPARE(added(problems), QStringList());
+        }
+        QFile readme(QDir(dir).filePath("README.txt"));
+        QVERIFY(readme.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        readme.write(QString::fromUtf8(
+            "Stop 4 \xe2\x80\x94 modules fitted by NetSim\n"
+            "\n"
+            "1. Open module-fits.pkt. Check: opens without error or \"repaired\" message; every device is on.\n"
+            "   In each router's Physical tab the cards are in these slots: R1941 HWIC-1GE-SFP + HWIC-2T; R2911 cards in\n"
+            "   slots 2 and 3; R4331 NIM-2T; R8200 NIM-2T; R1841 WIC-2T + WIC-1T. Laptop1 has the wireless card, PC1 the gigabit card.\n"
+            "   \"show ip interface brief\" on each router lists the card ports (Serial0/1/0, GigabitEthernet0/0/0, ...).\n"
+            "   R8200: note whether Serial0/1/0 and Serial0/1/1 show \"administratively down\" or not (either is fine; tell Claude which).\n"
+            "   The serial cable R1841\xe2\x80\x93R1941 turns green; R1841: \"ping 10.0.0.2\" gets replies.\n"
+            "2. Open greifswald-one-esw-removed.pkt. Check: opens without error; Router3 (R\xc3\xbcgen-R1) has an empty slot\n"
+            "   where the HWIC-4ESW was; the other routers keep theirs; nothing else changed.\n"
+            "Pass = everything above is true and Packet Tracer repaired nothing (no card missing, no port renamed).\n"
+            "Then Save As \"module-fits-pt.pkt\" and \"greifswald-one-esw-removed-pt.pkt\" here and tell Claude \"stop 4 passed\" (or what you saw).\n").toUtf8());
+    }
     // Developer: PKT_ROUND3_OUT (a directory), PKT_GREIFSWALD and PKT_AB11 write the round-3 files
     // for Packet Tracer (what rounds 1 and 2 did not check: hostname, umlaut name, description,
     // interface state, clock rate, routes, DHCP relay, a new serial cable; a computer from DHCP back
