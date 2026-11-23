@@ -586,6 +586,16 @@ static QString libraryFolder() { return QStringLiteral(NETSIM_SOURCE_DIR "/resou
 static const QString kSwitch3Warning = "Switch3 (IE-9320-26S2C) was left out of the saved file: NetSim has no Packet "
                                        "Tracer 9.0.1 template for this model yet.";
 
+// Copies the shipped library's files into `folder`, all but `left`.
+static bool copyLibraryWithout(const QString &folder, const QString &left)
+{
+    const QDir shipped(libraryFolder());
+    for (const QString &name : shipped.entryList({"*.pkt"}, QDir::Files)) {
+        if (name != left && !QFile::copy(shipped.filePath(name), QDir(folder).filePath(name)))
+            return false;
+    }
+    return QFile::exists(QDir(folder).filePath("base.pkt")) && !QFile::exists(QDir(folder).filePath(left));
+}
 static Device *addModel(Topology &t, const QString &model, const QString &name, double x = 150, double y = 150)
 {
     const DeviceModel *found = findModel(model);
@@ -2219,6 +2229,92 @@ private slots:
                                              "create this device in Packet Tracer files yet."});
         QCOMPARE(countAll(*saved.document->root, u"DEVICE"), 2);
         QCOMPARE(countAll(*saved.document->root, u"LINK"), 0);
+    }
+    // ---- adding a component later needs no code change (design §13) ----
+    void addingAModuleLaterNeedsNoCode()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(copyLibraryWithout(dir.path(), "1841.pkt"));
+        Topology t;
+        Device *r1 = addModel(t, "1841", "R1");
+        QVERIFY(r1);
+        QVERIFY(t.setModule(*r1, 0, "WIC-2T").ok);
+
+        PtTemplateLibrary without({dir.path()});
+        PtIds firstIds(9);
+        const PktExport first = exportPacketTracerFromScratch(t, 0, &without, &firstIds);
+        QVERIFY2(first.result.ok, qPrintable(first.result.error));
+        QCOMPARE(first.warnings, QStringList{"R1: the WIC-2T in slot 0/0 was left out of the saved file (the slot is empty "
+                                             "there): NetSim has no Packet Tracer 9.0.1 copy of this module yet."});
+        ptxml::Element *before = deviceNamed(*first.document->root, "R1");
+        QVERIFY(before);
+        QCOMPARE(ptFittedModules(*before->child(u"ENGINE"))[0], QString());
+        QCOMPARE(consistencyOf(first), QStringList());
+
+        QVERIFY(QFile::copy(libraryFolder() + "/1841.pkt", dir.filePath("1841.pkt")));
+        PtTemplateLibrary with({dir.path()});
+        PtIds secondIds(9);
+        const PktExport second = exportPacketTracerFromScratch(t, 0, &with, &secondIds);
+        QVERIFY2(second.result.ok, qPrintable(second.result.error));
+        QCOMPARE(second.warnings, QStringList());
+        ptxml::Element *after = deviceNamed(*second.document->root, "R1");
+        QVERIFY(after);
+        QCOMPARE(ptFittedModules(*after->child(u"ENGINE"))[0], QString("WIC-2T"));
+        QCOMPARE(consistencyOf(second), QStringList());
+
+        // Every difference lies in slot 0 or in the card's Serial0/0/* blocks of the running config.
+        const QString slotPath = ptRemovableSlots(*after->child(u"ENGINE"))[0]->path();
+        const ptxml::Element *config = after->child(u"ENGINE")->child(u"RUNNINGCONFIG");
+        const QStringList lines = ptxml::diff(*first.document->root, *second.document->root);
+        QVERIFY(!lines.isEmpty());
+        int addedLines = 0;
+        for (const QString &line : lines) {
+            if (line == config->path() + ": added LINE")
+                ++addedLines;
+            else
+                QVERIFY2(line.startsWith(slotPath + ":") || line.startsWith(slotPath + "/"), qPrintable(line));
+        }
+        QStringList kept, serial;
+        bool inSerial = false;
+        for (const QString &line : lineTexts(*config)) {
+            if (line.startsWith("interface "))
+                inSerial = line.startsWith("interface Serial0/0/");
+            (inSerial ? serial : kept) << line;
+            if (line == "!")
+                inSerial = false;
+        }
+        QVERIFY(serial.contains("interface Serial0/0/0") && serial.contains("interface Serial0/0/1"));
+        QCOMPARE(addedLines, int(serial.size()));
+        QCOMPARE(kept, lineTexts(*before->child(u"ENGINE")->child(u"RUNNINGCONFIG")));
+    }
+    void addingAModelLaterNeedsNoCode()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(copyLibraryWithout(dir.path(), "missing_devices.pkt"));
+        Topology t;
+        QVERIFY(addModel(t, "3650-24PS", "MLS1"));
+
+        PtTemplateLibrary without({dir.path()});
+        PtIds firstIds(9);
+        const PktExport first = exportPacketTracerFromScratch(t, 0, &without, &firstIds);
+        QVERIFY2(first.result.ok, qPrintable(first.result.error));
+        QCOMPARE(first.warnings, QStringList{"MLS1 (3650-24PS) was left out of the saved file: NetSim has no Packet Tracer "
+                                             "9.0.1 template for this model yet."});
+        QVERIFY(!deviceNamed(*first.document->root, "MLS1"));
+        QCOMPARE(consistencyOf(first), QStringList());
+
+        QVERIFY(QFile::copy(libraryFolder() + "/missing_devices.pkt", dir.filePath("missing_devices.pkt")));
+        PtTemplateLibrary with({dir.path()});
+        PtIds secondIds(9);
+        const PktExport second = exportPacketTracerFromScratch(t, 0, &with, &secondIds);
+        QVERIFY2(second.result.ok, qPrintable(second.result.error));
+        QCOMPARE(second.warnings, QStringList());
+        ptxml::Element *saved = deviceNamed(*second.document->root, "MLS1");
+        QVERIFY(saved);
+        QCOMPARE(saved->child(u"ENGINE")->child(u"TYPE")->attribute(u"model"), QString("3650-24PS"));
+        QCOMPARE(consistencyOf(second), QStringList());
     }
     // Review Focus 2.
     void secondSaveIsIncremental()
