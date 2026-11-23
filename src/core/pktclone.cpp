@@ -966,6 +966,18 @@ std::vector<Element *> portNameEntries(Element &engine)
     return out;
 }
 
+// UNVERIFIED (design §6): Packet Tracer keeps the portNameEntries per port (one per port of every
+// Server-PT in the library), so an entry whose port went with its card goes too, with the element
+// holding it (PORT_DATA_ENTRY, PORT, ASSOCIATED_PORT or PORT_DATA_PAIR).
+void dropPortEntries(Element &engine, const QStringList &gone)
+{
+    for (Element *entry : portNameEntries(engine)) {
+        Element *holder = entry->parent;
+        if (gone.contains(entry->text.trimmed()) && holder && holder->parent)
+            holder->parent->remove(holder);
+    }
+}
+
 QStringList named(const QStringList &names)
 {
     QStringList out;
@@ -1007,8 +1019,10 @@ bool PtModuleSwapper::swap(Element &root, Element &device, int slotIndex, const 
             removeInterfaceBlocks(*config, named(oldPorts));
         slot.remove(old);
     }
-    if (!card)
+    if (!card) {
+        dropPortEntries(*engine, named(oldPorts));
         return true;
+    }
 
     // The library's card, after the slot's TYPE, with new MACs.
     if (m_reserved != &root) {
@@ -1059,7 +1073,6 @@ bool PtModuleSwapper::swap(Element &root, Element &device, int slotIndex, const 
         insertInterfaceBlocks(*config, blocks, portOrder);
 
     // Device-level entries naming an old port name its successor on the new card.
-    // UNVERIFIED (design §6): entries naming a port the new card does not replace are kept.
     QHash<QString, QString> renamed;
     for (qsizetype i = 0; i < std::min(oldPorts.size(), newPorts.size()); ++i)
         if (!oldPorts[i].isEmpty() && !newPorts[i].isEmpty())
@@ -1067,6 +1080,10 @@ bool PtModuleSwapper::swap(Element &root, Element &device, int slotIndex, const 
     for (Element *entry : portNameEntries(*engine))
         if (const auto it = renamed.constFind(entry->text.trimmed()); it != renamed.constEnd())
             entry->text = *it;
+    QStringList gone = named(oldPorts);
+    for (const QString &port : newPorts)
+        gone.removeAll(port);
+    dropPortEntries(*engine, gone);
     return true;
 }
 

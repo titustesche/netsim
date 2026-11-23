@@ -977,6 +977,45 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
     }
 
+    // A card taken out takes its port's device-level settings with it: a file naming a port the
+    // device does not have fails the consistency check.
+    void emptyingASlotDropsItsPortSettings()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        PtIds ids(5);
+        PtTemplateCloner cloner(m_library, ids);
+        PtModuleSwapper swapper(&m_library, ids);
+        Element *server = cloner.addDevice(root, "Server", "Server-PT", "Server");
+        QVERIFY(server);
+        QVERIFY(swapper.swap(root, *server, 1, "PT-HOST-NM-1CGE"));
+        const QStringList second = slotPortNames(*server, 1);
+        QCOMPARE(second.size(), qsizetype(1));
+        const QStringList before = dhcpPortNames(*server);
+        QVERIFY(!before.isEmpty());
+        // Packet Tracer keeps these per port: the second card's, as the first card's are.
+        Element *engine = server->child(u"ENGINE");
+        for (const char *entry : {"ASSOCIATED_PORT", "PORT_DATA_PAIR"}) {
+            std::vector<Element *> found;
+            collectNamed(*engine, QString::fromLatin1(entry), found);
+            QVERIFY(!found.empty());
+            Element &list = *found.front()->parent;
+            Element &copy = list.insert(int(list.children.size()), found.front()->clone());
+            copy.setChildText(copy.child(u"NAME") ? "NAME" : "PORT_NAME", second[0]);
+        }
+        addDhcpEntries(*server, second[0]);
+        QCOMPARE(dhcpPortNames(*server).filter("=" + second[0]).size(), qsizetype(4));
+        QVERIFY(ptConsistencyProblems(root).isEmpty());
+
+        PtModuleSwapper emptying(nullptr, ids);
+        QVERIFY(emptying.swap(root, *server, 1, ""));
+        QCOMPARE(slotPortNames(*server, 1), QStringList());
+        QCOMPARE(dhcpPortNames(*server), before);
+        const QStringList problems = ptConsistencyProblems(root);
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
+    }
+
     void nestedSlotsStayEmpty()
     {
         const auto document = m_library.baseDocument();

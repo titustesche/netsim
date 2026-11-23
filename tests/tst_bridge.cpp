@@ -4,8 +4,10 @@
 #include "app/terminalobject.h"
 #include "app/topologycontroller.h"
 
+#include "core/pktcheck.h"
 #include "core/pktfile.h"
 #include "core/placeholder.h"
+#include "core/ptxml.h"
 
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -871,20 +873,29 @@ private slots:
     void failedPacketTracerSavesLeaveTheFileAlone()
     {
         QTemporaryDir dir;
-        const QByteArray router = "<DEVICE><ENGINE><TYPE model=\"1841\">Router</TYPE><NAME>Gate</NAME><SAVE_REF_ID>g</SAVE_REF_ID>"
-                                  "</ENGINE><WORKSPACE><LOGICAL><X>200</X><Y>300</Y></LOGICAL></WORKSPACE></DEVICE></DEVICES>";
-        const QString path = writePkt(dir, "lab.pkt", pktXml().replace("</DEVICES>", router));
+        // Bob's place in the physical view lies inside Alice's: deleting Alice would leave it pointing
+        // nowhere, so the save is refused by the consistency check.
+        QByteArray xml = pktXml();
+        xml.replace("<X>100</X><Y>120</Y></LOGICAL>", "<X>100</X><Y>120</Y></LOGICAL><PHYSICAL>{a}</PHYSICAL>");
+        xml.replace("<X>300</X><Y>120</Y></LOGICAL>", "<X>300</X><Y>120</Y></LOGICAL><PHYSICAL>{a},{b}</PHYSICAL>");
+        xml.replace("</NETWORK>", "</NETWORK><PHYSICALWORKSPACE><NODE><NAME>Alice</NAME><UUID_STR>{a}</UUID_STR><CHILDREN>"
+                                  "<NODE><NAME>Bob</NAME><UUID_STR>{b}</UUID_STR></NODE></CHILDREN></NODE></PHYSICALWORKSPACE>");
+        QString parseError;
+        const auto parsed = sim::ptxml::parse(xml, &parseError);
+        QVERIFY2(parsed, qPrintable(parseError));
+        QCOMPARE(sim::ptConsistencyProblems(*parsed), QStringList());
+        const QString path = writePkt(dir, "lab.pkt", xml);
         const QByteArray original = bytesOf(path);
         Lab l;
         QCOMPARE(l.topo.load(QUrl::fromLocalFile(path)), QString());
-        // A module change cannot be written yet.
-        sim::Device *gate = nullptr;
+        int alice = -1;
         for (const auto &d : l.topo.topology().devices())
-            gate = d->name == "Gate" ? d.get() : gate;
-        QVERIFY(gate);
-        QVERIFY(l.topo.topology().setModule(*gate, 0, "WIC-1T").ok);
+            alice = d->name == "Alice" ? d->id() : alice;
+        QVERIFY(alice >= 0);
+        l.topo.removeDevice(alice);
         const QString error = l.topo.save(QUrl::fromLocalFile(path));
-        QVERIFY2(error.contains("module changes"), qPrintable(error));
+        QCOMPARE(error, QString("NetSim could not build a valid Packet Tracer file (Bob's place in the physical view points "
+                                "nowhere). Nothing was saved. Please report this."));
         QCOMPARE(bytesOf(path), original);
         QVERIFY(l.topo.dirty());
         // A directory that cannot be written to.

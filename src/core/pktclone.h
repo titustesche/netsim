@@ -75,6 +75,8 @@ private:
 
 // Changes a module in a Packet Tracer document as Packet Tracer does (design §6): the old card goes
 // with its configuration and cables, the library's copy of the new one comes in as a freshly fitted card.
+// Host settings naming an old port (DHCP, DHCPv6, DHCP server, NDv6) name the new card's port in its
+// place, or go with the old port when the new card has none there.
 class PtModuleSwapper {
 public:
     // `library` may be null: emptying a slot (moduleId "") needs no template and never loads the library (§8a).

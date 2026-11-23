@@ -28,10 +28,12 @@ class PtTemplateLibrary;
 // added, removed or retyped, deleted devices go with every element that names them. Devices added
 // in NetSim are cloned from `library`'s templates (null: none available), with values from `ids`
 // (null: a randomly seeded one); what cannot be created (placeholders, models without a template)
-// is left out with its cables and a warning. Fails, naming the devices, for module changes, and
-// for a result that breaks the document's consistency in a way the source did not.
+// is left out with its cables and a warning. Changed modules are swapped as Packet Tracer does
+// (design §6): a new card is the library's copy, and one without a copy is left out with its cables
+// and a warning (its slot is empty in the file). Fails for a result that breaks the document's
+// consistency in a way the source did not.
 // `annotationCount` (NetSim's boxes and text notes) only adds a warning: Packet Tracer files do
-// not get them. The library is loaded only when a device is added.
+// not get them. The library is loaded only when a device is added or a module fitted.
 PktExport exportPacketTracer(const Topology &topology, const PktDocument &source, int annotationCount = 0,
                              PtTemplateLibrary *library = nullptr, PtIds *ids = nullptr);
 // A network without a source document: exported into library->baseDocument(); every device is new.

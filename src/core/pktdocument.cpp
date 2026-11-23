@@ -80,7 +80,8 @@ OwnedState ownedState(const Device &device)
 {
     OwnedState state;
     state.name = device.name;
-    state.modules = device.modules();
+    for (int slot = 0; slot < device.model().slotCount(); ++slot)
+        state.modules.push_back(device.slotContent(slot));
     state.x = device.x;
     state.y = device.y;
     if (const auto *pc = dynamic_cast<const Pc *>(&device)) {

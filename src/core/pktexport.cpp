@@ -288,7 +288,7 @@ struct DeviceWriter {
             OwnedPort &kept = stored.ports[i];
             const OwnedPort *was = previous.value(now.name);
             if (!was)
-                continue; // a port the file did not have (module changes are refused elsewhere)
+                continue; // a port of a module left out of the file
             Element *port = elements.value(now.name);
             const QString what = now.name + "'s settings";
             const auto field = [&](QStringView name, const QString &value) { return set(port, name, value, what); };
@@ -910,23 +910,14 @@ void removeInterfaceBlocks(Element &runningConfig, const QStringList &ports)
 
 namespace {
 
-// Whether a device's modules differ from the ones it was imported (or last saved) with. A slot
-// that holds what the file holds counts as unchanged too.
-bool modulesChanged(const Device &dev, const OwnedState &snapshot, const Element *device)
+// Whether NetSim changed what a slot holds (design §6): it differs from what the slot held at import
+// (or the previous save), and from what the file holds there.
+bool slotChanged(const QString &now, const std::vector<QString> &was, const std::vector<QString> &file, int slot)
 {
-    const Element *engine = device ? device->child(u"ENGINE") : nullptr;
-    const std::vector<QString> file = engine ? ptFittedModules(*engine) : std::vector<QString>();
-    const std::vector<QString> &now = dev.modules();
-    const std::vector<QString> &was = snapshot.modules;
-    for (size_t slot = 0; slot < std::max(now.size(), was.size()); ++slot) {
-        const QString module = slot < now.size() ? now[slot] : QString();
-        const auto same = [&](const std::vector<QString> &other) {
-            return slot < other.size() && module.compare(other[slot], Qt::CaseInsensitive) == 0;
-        };
-        if (!same(was) && !same(file))
-            return true;
-    }
-    return false;
+    const auto same = [&](const std::vector<QString> &other) {
+        return size_t(slot) < other.size() ? now.compare(other[size_t(slot)], Qt::CaseInsensitive) == 0 : now.isEmpty();
+    };
+    return !same(was) && !same(file);
 }
 
 // The elements under `root` named `name`, depth first.
@@ -1022,6 +1013,7 @@ struct CableWriter {
     const Topology &topology;
     PktDocument &document;
     QStringList &warnings;
+    const QHash<int, QSet<int>> &leftOutSlots; // NetSim device id -> slots whose module the file does not have
 
     void warn(const QString &message)
     {
@@ -1102,6 +1094,9 @@ struct CableWriter {
         const Element *to = document.device(toRef);
         if (!document.deviceRef.contains(link.a->device->id()) || !document.deviceRef.contains(link.b->device->id()))
             return; // a device left out of the file: its warning counts the cable
+        const auto leftOut = [&](const Interface *end) { return leftOutSlots.value(end->device->id()).contains(end->slot); };
+        if (leftOut(link.a) || leftOut(link.b))
+            return; // a module left out of the file: its warning counts the cable
         if (!from || !to || link.type == CableType::Placeholder || owned.medium.isEmpty()) {
             warn(QString("The cable between %1 is not saved: NetSim cannot add it to the file").arg(where(link)));
             return;
@@ -1146,18 +1141,6 @@ struct CableWriter {
     }
 };
 
-// The modules a slot list holds differ, an empty slot and a missing one being the same.
-bool differentModules(const std::vector<QString> &a, const std::vector<QString> &b)
-{
-    for (size_t slot = 0; slot < std::max(a.size(), b.size()); ++slot) {
-        const QString left = slot < a.size() ? a[slot] : QString();
-        const QString right = slot < b.size() ? b[slot] : QString();
-        if (left.compare(right, Qt::CaseInsensitive) != 0)
-            return true;
-    }
-    return false;
-}
-
 // "R1 (2911)", "Cloud0 (Cloud-PT)": the display name and the model as Packet Tracer names it.
 QString deviceLabel(const Device &dev)
 {
@@ -1186,6 +1169,47 @@ QString noTemplateWarning(const Topology &topology, const Device &dev)
                                      : QString("%1 and its %2 %3 were").arg(deviceLabel(dev)).arg(cables).arg(cables == 1 ? "cable" : "cables");
     return what + " left out of the saved file: NetSim has no Packet Tracer 9.0.1 template for this model yet.";
 }
+// Design §10: a module without a library copy is left out with the cables on its ports.
+QString moduleLeftOutWarning(const Topology &topology, const Device &dev, int slot, const QString &module)
+{
+    int cables = 0;
+    for (const auto &link : topology.links()) {
+        const auto inSlot = [&](const Interface *end) { return end->device == &dev && end->slot == slot; };
+        if (link->type != CableType::Wireless && (inSlot(link->a) || inSlot(link->b)))
+            ++cables;
+    }
+    QString what = QString("%1: the %2 in slot %3").arg(dev.name, module, dev.model().moduleSlots[size_t(slot)].label);
+    what = cables == 0 ? what + " was" : QString("%1 and its %2 %3 were").arg(what).arg(cables).arg(cables == 1 ? "cable" : "cables");
+    return what + " left out of the saved file (the slot is empty there): NetSim has no Packet Tracer 9.0.1 copy of this module yet.";
+}
+
+// What NetSim owns of a device, as the file can hold it: the ports of modules left out of the file
+// (`leftOut`: slot indices) and their configuration blocks are not there, and those slots are empty.
+OwnedState ownedStateInFile(const Device &dev, const QSet<int> &leftOut)
+{
+    OwnedState state = ownedState(dev);
+    if (leftOut.isEmpty())
+        return state;
+    QSet<QString> gone; // port names, as configKey spells them in a header
+    for (const auto &iface : dev.interfaces()) {
+        if (leftOut.contains(iface->slot) && !iface->isVirtual())
+            gone.insert(configKey(iface->name));
+    }
+    state.ports.erase(std::remove_if(state.ports.begin(), state.ports.end(),
+                                     [&](const OwnedPort &port) { return gone.contains(configKey(port.name)); }),
+                      state.ports.end());
+    const auto onGonePort = [&](const ConfigBlock &block) { // "interface P" and "interface P.<n>"
+        const QString header = configKey(block.header);
+        return header.startsWith(u"interface ") && gone.contains(header.mid(10).section('.', 0, 0));
+    };
+    state.config.erase(std::remove_if(state.config.begin(), state.config.end(), onGonePort), state.config.end());
+    for (const int slot : leftOut) {
+        if (size_t(slot) < state.modules.size())
+            state.modules[size_t(slot)].clear();
+    }
+    return state;
+}
+
 QString placeholderWarning(const Device &dev)
 {
     return deviceLabel(dev) + " and its cables were left out of the saved file: NetSim cannot create this device in "
@@ -1249,18 +1273,13 @@ PktExport exportPacketTracer(const Topology &topology, const PktDocument &source
     // Structure: devices added in NetSim are cloned from their templates (design §3) and registered
     // with the template's values as their snapshot, so the value pass writes NetSim's over them.
     // What cannot be created is left out, with its cables, and warned about on every save.
-    QStringList refused, leftOut;
+    QStringList leftOut;
     std::optional<PtIds> ownIds;
     std::optional<PtTemplateCloner> cloner;
     bool libraryNeeded = false, libraryLoaded = false;
     for (const auto &dev : topology.devices()) {
-        if (document.deviceRef.contains(dev->id())) {
-            const auto snapshot = document.snapshot.constFind(dev->id());
-            if (snapshot != document.snapshot.constEnd()
-                && modulesChanged(*dev, *snapshot, document.device(document.deviceRef.value(dev->id()))))
-                refused << QString("%1: module changes cannot be saved to Packet Tracer files yet").arg(dev->name);
+        if (document.deviceRef.contains(dev->id()))
             continue;
-        }
         if (dev->kind() == DeviceKind::Placeholder) {
             leftOut << placeholderWarning(*dev);
             continue;
@@ -1289,12 +1308,60 @@ PktExport exportPacketTracer(const Topology &topology, const PktDocument &source
         }
         document.deviceRef.insert(dev->id(), ref);
         document.snapshot.insert(dev->id(), *snapshot);
-        if (differentModules(dev->modules(), ptFittedModules(*added->child(u"ENGINE"))))
-            refused << QString("%1: module changes cannot be saved to Packet Tracer files yet").arg(dev->name);
     }
-    if (!refused.isEmpty()) {
-        refuse(refused.join('\n'));
-        return out;
+
+    // Modules (design §6), on every device the file has: each slot NetSim changed gets the library's
+    // copy of its new card, or is emptied (which needs no library, §8a). A module without a library
+    // copy is left out: its slot is empty in the file, the cables on it are skipped, and the snapshot
+    // records the empty slot, so every save warns again. A device whose cards changed is snapshotted
+    // again from its element, so the value pass writes NetSim's values over the fresh cards.
+    std::optional<PtModuleSwapper> swapper;
+    QHash<int, QSet<int>> leftOutSlots; // NetSim device id -> slot indices
+    for (const auto &dev : topology.devices()) {
+        Element *device = document.device(document.deviceRef.value(dev->id()));
+        const auto snapshot = document.snapshot.constFind(dev->id());
+        Element *engine = device ? device->child(u"ENGINE") : nullptr;
+        if (!engine || snapshot == document.snapshot.constEnd())
+            continue;
+        const std::vector<QString> was = snapshot->modules;
+        const std::vector<QString> file = ptFittedModules(*engine);
+        bool swapped = false;
+        for (int slot = 0; slot < dev->model().slotCount(); ++slot) {
+            const QString now = dev->slotContent(slot);
+            if (!slotChanged(now, was, file, slot))
+                continue;
+            if (!swapper) {
+                if (!ids)
+                    ids = &ownIds.emplace(PtIds::randomSeed());
+                // One per save: its first fit reserves the document's values in `ids`.
+                swapper.emplace(library, *ids);
+            }
+            if (!now.isEmpty() && library && !libraryNeeded) {
+                libraryNeeded = true;
+                libraryLoaded = library->ensureLoaded();
+            }
+            // The file's removable slots are NetSim's only where it lists as many; a tree NetSim could
+            // not lay out at import keeps what it holds.
+            if (int(file.size()) != dev->model().slotCount()) {
+                if (!now.isEmpty()) {
+                    leftOutSlots[dev->id()].insert(slot);
+                    leftOut << moduleLeftOutWarning(topology, *dev, slot, now);
+                }
+                continue;
+            }
+            const bool fitted = !now.isEmpty() && libraryLoaded && swapper->swap(*document.root, *device, slot, now);
+            if (!fitted)
+                swapper->swap(*document.root, *device, slot, QString()); // emptied, or a module without a copy
+            if (!fitted && !now.isEmpty()) {
+                leftOutSlots[dev->id()].insert(slot);
+                leftOut << moduleLeftOutWarning(topology, *dev, slot, now);
+            }
+            swapped = true;
+        }
+        if (swapped) {
+            if (const std::optional<OwnedState> fresh = snapshotPtDevice(*device, document.majorVersion))
+                document.snapshot.insert(dev->id(), *fresh);
+        }
     }
     out.warnings << leftOut;
 
@@ -1307,14 +1374,14 @@ PktExport exportPacketTracer(const Topology &topology, const PktDocument &source
         Element *device = document.device(ref);
         if (snapshot == document.snapshot.constEnd() || !device)
             continue; // a device the file does not have: nothing to update
-        const OwnedState after = ownedState(*dev);
+        const OwnedState after = ownedStateInFile(*dev, leftOutSlots.value(dev->id()));
         DeviceWriter writer{*document.root, *device, *dev, *snapshot, after, out.warnings, renamed};
         writer.write();
         if (writer.stored.name != snapshot->name)
             renamedRefs.insert(ref, writer.stored.name);
         document.snapshot.insert(dev->id(), writer.stored);
     }
-    CableWriter{topology, document, out.warnings}.write();
+    CableWriter{topology, document, out.warnings, leftOutSlots}.write();
     renameExternalPorts(*document.root, renamed);
     if (annotationCount > 0)
         out.warnings << QStringLiteral("Boxes and text notes are not saved in Packet Tracer files");

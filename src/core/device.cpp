@@ -156,6 +156,12 @@ QString Device::unsimulatedModule(int slotIndex) const
     return {};
 }
 
+QString Device::slotContent(int slotIndex) const
+{
+    const QString module = moduleInSlot(slotIndex);
+    return module.isEmpty() ? unsimulatedModule(slotIndex) : module;
+}
+
 Result Device::setModuleUncabled(int slotIndex, const QString &moduleId)
 {
     if (slotIndex < 0 || slotIndex >= int(m_modules.size()))

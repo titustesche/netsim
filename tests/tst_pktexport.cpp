@@ -18,6 +18,7 @@
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
+#include <tuple>
 
 using namespace sim;
 using namespace testutil;
@@ -650,6 +651,53 @@ static QStringList portNamesOf(const Device &dev)
 static QStringList consistencyOf(const PktExport &saved)
 {
     return saved.document ? ptConsistencyProblems(*saved.document->root) : QStringList{"no document"};
+}
+// The elements named `name` below `e`, depth first.
+static void allNamed(ptxml::Element &e, QStringView name, std::vector<ptxml::Element *> &found)
+{
+    for (const auto &child : e.children) {
+        if (child->name == name)
+            found.push_back(child.get());
+        allNamed(*child, name, found);
+    }
+}
+// The device-level settings naming a port, "DHCP_CLIENT=FastEthernet0", in document order.
+static QStringList hostPortSettings(ptxml::Element &device)
+{
+    QStringList out;
+    ptxml::Element *engine = device.child(u"ENGINE");
+    for (const auto &[top, entry, leaf] :
+         {std::tuple{"DHCP_CLIENT", "PORT_DATA_ENTRY", "PORT"}, std::tuple{"DHCPV6_MAIN", "PORT", "PORT_NAME"},
+          std::tuple{"DHCP_SERVERS", "ASSOCIATED_PORT", "NAME"}, std::tuple{"NDV6", "PORT_DATA_PAIR", "PORT_NAME"}}) {
+        ptxml::Element *section = engine->child(QString::fromLatin1(top));
+        std::vector<ptxml::Element *> entries;
+        if (section)
+            allNamed(*section, QString::fromLatin1(entry), entries);
+        for (const ptxml::Element *e : entries)
+            out << QString::fromLatin1(top) + "=" + e->textOf(QString::fromLatin1(leaf));
+    }
+    return out;
+}
+// The card ports (slot `slot`) of a device in a document.
+static std::vector<PtPortRef> slotPorts(ptxml::Element &device, int slot)
+{
+    std::vector<PtPortRef> out;
+    for (const PtPortRef &ref : ptPortNames(*device.child(u"ENGINE")))
+        if (ref.slotIndex == slot)
+            out.push_back(ref);
+    return out;
+}
+static bool isSerial(const PtPortRef &ref) { return ref.ptType == u"eSerial" || ref.ptType == u"eSmartSerial"; }
+// Every MACADDRESS in a document.
+static QSet<QString> macsOf(ptxml::Element &root)
+{
+    std::vector<ptxml::Element *> macs;
+    allNamed(root, u"MACADDRESS", macs);
+    QSet<QString> out;
+    for (const ptxml::Element *mac : macs)
+        if (!mac->text.trimmed().isEmpty())
+            out.insert(mac->text.trimmed());
+    return out;
 }
 // A realistic opened document: BuiltNetwork saved from scratch and opened again, so it has Packet
 // Tracer's location tree. `edit` changes the saved XML before it is opened.
@@ -1731,14 +1779,258 @@ private slots:
             left << kept->textOf(u"ID");
         QCOMPARE(left, QStringList({"{din}", "{switch}"}));
     }
-    void refusesModuleChanges()
+    // ---- module changes (design §6) ----
+    void everyModuleFitSurvivesAReimport_data()
+    {
+        QTest::addColumn<QString>("model");
+        QTest::addColumn<int>("slot");
+        QTest::addColumn<QString>("module");
+        for (const DeviceModel &model : deviceModels()) {
+            if (!model.inPtLibrary)
+                continue;
+            for (int slot = 0; slot < model.slotCount(); ++slot) {
+                for (const ModuleSpec *module : offeredModulesFor(model, slot)) {
+                    const QString row = QString("%1 slot %2 %3").arg(model.id, model.moduleSlots[size_t(slot)].label, module->id);
+                    QTest::newRow(qPrintable(row)) << model.id << slot << module->id;
+                }
+            }
+        }
+    }
+    void everyModuleFitSurvivesAReimport()
+    {
+        QFETCH(QString, model);
+        QFETCH(int, slot);
+        QFETCH(QString, module);
+        Topology t;
+        Device *dev = addModel(t, model, "N1");
+        QVERIFY(dev);
+        const Result fitted = t.setModule(*dev, slot, module);
+        QVERIFY2(fitted.ok, qPrintable(fitted.error));
+        PtIds ids(7);
+        const PktExport out = exportPacketTracerFromScratch(t, 0, &m_library, &ids);
+        QVERIFY2(out.result.ok, qPrintable(out.result.error));
+        QCOMPARE(out.warnings, QStringList());
+        QCOMPARE(consistencyOf(out), QStringList());
+
+        Topology reopened;
+        QVERIFY(importPacketTracerXml(out.xml, reopened).result.ok);
+        QCOMPARE(reopened.devices().size(), size_t(1));
+        const Device &back = *reopened.devices().front();
+        QCOMPARE(back.moduleInSlot(slot), module);
+        QCOMPARE(portNamesOf(back), portNamesOf(*dev));
+
+        ptxml::Element *device = deviceNamed(*out.document->root, "N1");
+        QVERIFY(device);
+        // Serial ports take the first built-in Ethernet port's MAC; Router-PT, which has no built-in
+        // ports, its first Ethernet port's (design §3).
+        QString firstEthernet, firstBuiltIn;
+        for (const PtPortRef &ref : ptPortNames(*device->child(u"ENGINE"))) {
+            const QString mac = ref.port->textOf(u"MACADDRESS");
+            if (isSerial(ref) || mac.isEmpty())
+                continue;
+            if (firstEthernet.isEmpty())
+                firstEthernet = mac;
+            if (firstBuiltIn.isEmpty() && ref.slotIndex < 0)
+                firstBuiltIn = mac;
+        }
+        if (!firstBuiltIn.isEmpty())
+            firstEthernet = firstBuiltIn;
+        const ptxml::Element *config = device->child(u"ENGINE")->child(u"RUNNINGCONFIG");
+        const QStringList lines = config ? lineTexts(*config) : QStringList();
+        const std::vector<PtPortRef> card = slotPorts(*device, slot);
+        QVERIFY(!card.empty());
+        for (const PtPortRef &ref : card) {
+            if (isSerial(ref)) {
+                QVERIFY(!firstEthernet.isEmpty());
+                QCOMPARE(ref.port->textOf(u"MACADDRESS"), firstEthernet);
+            }
+            if (!lines.isEmpty()) // IOS models
+                QVERIFY2(lines.contains("interface " + ref.name), qPrintable(ref.name + " in:\n" + lines.join('\n')));
+        }
+    }
+    // NetSim's values are written over the fresh card (design §6 step 6): an address on the replaced
+    // card's port, and no clock rate, as NetSim has none, on the card fitted into the empty slot.
+    void importedRouterTakesACard()
     {
         Opened o;
         QVERIFY(o.t.setModule(*o.router, 0, "WIC-1T").ok);
-        const PktExport saved = exportPacketTracer(o.t, *o.import.document);
-        QVERIFY(!saved.result.ok);
-        QCOMPARE(saved.result.error, QString("Gateway: module changes cannot be saved to Packet Tracer files yet"));
-        QVERIFY(saved.xml.isEmpty());
+        QVERIFY(o.t.setModule(*o.router, 1, "WIC-1T").ok);
+        IosSession s(*o.router);
+        for (const char *line :
+             {"enable", "configure terminal", "interface Serial0/0/0", "ip address 192.168.5.1 255.255.255.252", "no shutdown", "end"})
+            s.execute(line);
+        PtIds ids(7);
+        const PktExport saved = exportPacketTracer(o.t, *o.import.document, 0, &m_library, &ids);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QCOMPARE(saved.warnings, QStringList());
+        Topology reopened;
+        QVERIFY(importPacketTracerXml(saved.xml, reopened).result.ok);
+        const Device *gateway = deviceNamed(reopened, "Gateway");
+        QVERIFY(gateway);
+        QCOMPARE(gateway->moduleInSlot(0), QString("WIC-1T"));
+        QCOMPARE(gateway->moduleInSlot(1), QString("WIC-1T"));
+        QVERIFY(!gateway->interface("Serial0/0/1"));
+        QCOMPARE(portNamesOf(*gateway), portNamesOf(*o.router));
+        const Interface *serial = gateway->interface("Serial0/0/0");
+        QVERIFY(serial && serial->hasAddress && serial->adminUp);
+        QCOMPARE(serial->address, ip("192.168.5.1"));
+        QCOMPARE(serial->prefix, 30);
+        QCOMPARE(serial->clockRate, quint32(0));
+        const QStringList lines = configLines(saved, "r");
+        const int block = int(lines.indexOf("interface Serial0/1/0"));
+        QVERIFY(block >= 0);
+        QCOMPARE(lines.mid(block, 4), QStringList({"interface Serial0/1/0", " no ip address", " shutdown", "!"}));
+        QCOMPARE(ownedState(*gateway).config, ownedState(*o.router).config);
+    }
+    void removingAModuleRemovesItsBlocksAndCables()
+    {
+        Topology t;
+        Device *r1 = addModel(t, "2911", "R1", 150, 150);
+        Device *r2 = addModel(t, "2911", "R2", 450, 150);
+        QVERIFY(r1 && r2);
+        QVERIFY(t.setModule(*r1, 3, "HWIC-2T").ok);
+        QVERIFY(t.setModule(*r2, 3, "HWIC-2T").ok);
+        QVERIFY(t.connect(*r1->interface("Serial0/3/0"), *r2->interface("Serial0/3/0")).ok);
+        PtIds ids(7);
+        const PktExport scratch = exportPacketTracerFromScratch(t, 0, &m_library, &ids);
+        QVERIFY2(scratch.result.ok, qPrintable(scratch.result.error));
+        QCOMPARE(scratch.warnings, QStringList());
+        QCOMPARE(countAll(*scratch.document->root, u"LINK"), 1);
+
+        Topology opened;
+        const PktImport import = importPacketTracerXml(scratch.xml, opened);
+        QVERIFY2(import.result.ok, qPrintable(import.result.error));
+        Device *router = deviceNamed(opened, "R1");
+        QVERIFY(router && router->interface("Serial0/3/0") && router->interface("Serial0/3/0")->link);
+        QVERIFY(opened.setModule(*router, 3, QString()).ok);
+        const PktExport without = exportPacketTracer(opened, *import.document, 0, nullptr);
+        PtTemplateLibrary lib({libraryFolder()});
+        const PktExport with = exportPacketTracer(opened, *import.document, 0, &lib);
+        QVERIFY2(without.result.ok, qPrintable(without.result.error));
+        QVERIFY2(with.result.ok, qPrintable(with.result.error));
+        QVERIFY(!lib.loaded());
+        QCOMPARE(without.warnings, QStringList());
+        QCOMPARE(with.warnings, QStringList());
+        QVERIFY(without.xml == with.xml);
+
+        ptxml::Element &root = *without.document->root;
+        ptxml::Element *device = deviceNamed(root, "R1");
+        QVERIFY(device);
+        QCOMPARE(ptFittedModules(*device->child(u"ENGINE")), std::vector<QString>(4));
+        QVERIFY(!ptRemovableSlots(*device->child(u"ENGINE"))[3]->child(u"MODULE"));
+        QCOMPARE(lineTexts(*device->child(u"ENGINE")->child(u"RUNNINGCONFIG")).filter("Serial0/3/0"), QStringList());
+        QCOMPARE(countAll(root, u"LINK"), 0);
+        QCOMPARE(consistencyOf(without), QStringList());
+    }
+    void fittedCardsGetUniqueMacs()
+    {
+        Topology t;
+        QVERIFY(addModel(t, "2911", "R1", 150, 150) && addModel(t, "2911", "R2", 450, 150));
+        PtIds first(7);
+        const PktExport scratch = exportPacketTracerFromScratch(t, 0, &m_library, &first);
+        QVERIFY2(scratch.result.ok, qPrintable(scratch.result.error));
+        // The document already holds the first MACs the save's generator would hand out (a single MAC,
+        // or the first of a block): only reserving the document's values keeps them from coming back.
+        const QString single = PtIds(11).mac();
+        const QStringList taken = {single, single.left(12) + "01"};
+        QString error;
+        const auto edited = ptxml::parse(scratch.xml, &error);
+        QVERIFY2(edited, qPrintable(error));
+        int placed = 0;
+        for (const PtPortRef &ref : ptPortNames(*deviceNamed(*edited, "R2")->child(u"ENGINE"))) {
+            if (ref.name == "GigabitEthernet0/1" || ref.name == "GigabitEthernet0/2")
+                ref.port->setChildText("MACADDRESS", taken[placed++]);
+        }
+        QCOMPARE(placed, 2);
+        Topology opened;
+        const PktImport import = importPacketTracerXml(ptxml::write(*edited), opened);
+        QVERIFY2(import.result.ok, qPrintable(import.result.error));
+        const QSet<QString> existing = macsOf(*import.document->root);
+        QVERIFY(existing.contains(taken[0]) && existing.contains(taken[1]));
+        for (const char *name : {"R1", "R2"})
+            QVERIFY(opened.setModule(*deviceNamed(opened, name), 0, "HWIC-1GE-SFP").ok);
+        PtIds second(11);
+        const PktExport saved = exportPacketTracer(opened, *import.document, 0, &m_library, &second);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QCOMPARE(saved.warnings, QStringList());
+        QCOMPARE(consistencyOf(saved), QStringList());
+        QSet<QString> seen;
+        for (const char *name : {"R1", "R2"}) {
+            const std::vector<PtPortRef> card = slotPorts(*deviceNamed(*saved.document->root, name), 0);
+            QVERIFY(!card.empty());
+            for (const PtPortRef &ref : card) {
+                const QString mac = ref.port->textOf(u"MACADDRESS");
+                QVERIFY(!mac.isEmpty());
+                QVERIFY2(!existing.contains(mac), qPrintable(QString("%1 %2: %3").arg(name, ref.name, mac)));
+                QVERIFY2(!seen.contains(mac), qPrintable(QString("%1 %2: %3").arg(name, ref.name, mac)));
+                seen.insert(mac);
+            }
+        }
+    }
+    void hostCardFollows()
+    {
+        Topology t;
+        QVERIFY(addModel(t, "Laptop-PT", "Lap"));
+        PtIds ids(7);
+        const PktExport scratch = exportPacketTracerFromScratch(t, 0, &m_library, &ids);
+        QVERIFY2(scratch.result.ok, qPrintable(scratch.result.error));
+        // What Packet Tracer holds for a DHCP client's port (missing_devices.pkt "Laptop0"), naming the wired card.
+        QString error;
+        const auto root = ptxml::parse(scratch.xml, &error);
+        QVERIFY2(root, qPrintable(error));
+        ptxml::Element *engine = deviceNamed(*root, "Lap")->child(u"ENGINE");
+        engine->child(u"DHCP_CLIENT")->child(u"PORT_DATA_MAP")->append("PORT_DATA_ENTRY").append("PORT", "FastEthernet0");
+        engine->child(u"DHCPV6_MAIN")->child(u"ENABLED_PORTS")->append("PORT").append("PORT_NAME", "FastEthernet0");
+        Topology opened;
+        const PktImport import = importPacketTracerXml(ptxml::write(*root), opened);
+        QVERIFY2(import.result.ok, qPrintable(import.result.error));
+        QVERIFY(opened.setModule(*deviceNamed(opened, "Lap"), 0, "PT-LAPTOP-NM-1W").ok);
+        const PktExport saved = exportPacketTracer(opened, *import.document, 0, &m_library, &ids);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QCOMPARE(saved.warnings, QStringList());
+        QCOMPARE(consistencyOf(saved), QStringList());
+        QCOMPARE(hostPortSettings(*deviceNamed(*saved.document->root, "Lap")),
+                 QStringList({"DHCP_CLIENT=Wireless0", "DHCPV6_MAIN=Wireless0"}));
+        Topology reopened;
+        QVERIFY(importPacketTracerXml(saved.xml, reopened).result.ok);
+        const auto *laptop = dynamic_cast<const Pc *>(deviceNamed(reopened, "Lap"));
+        QVERIFY(laptop);
+        QCOMPARE(laptop->nic().name, QString("Wireless0"));
+    }
+    void moduleWithoutTemplateIsLeftOut()
+    {
+        QVERIFY(!m_library.moduleTemplate("NM-4A/S"));
+        Topology t;
+        Device *router2 = addModel(t, "2811", "Router2", 150, 150);
+        Device *r1 = addModel(t, "2911", "R1", 450, 150);
+        QVERIFY(router2 && r1);
+        int slot = -1;
+        for (int i = 0; i < router2->model().slotCount(); ++i)
+            if (router2->model().moduleSlots[size_t(i)].label == "1")
+                slot = i;
+        QVERIFY(slot >= 0);
+        QVERIFY(t.setModule(*router2, slot, "NM-4A/S").ok);
+        QVERIFY(t.setModule(*r1, 3, "HWIC-2T").ok);
+        QVERIFY(router2->interface("Serial1/0"));
+        QVERIFY(t.connect(*router2->interface("Serial1/0"), *r1->interface("Serial0/3/0")).ok);
+        const QString warning = "Router2: the NM-4A/S in slot 1 and its 1 cable were left out of the saved file (the slot is "
+                                "empty there): NetSim has no Packet Tracer 9.0.1 copy of this module yet.";
+        PtIds ids(7);
+        const PktExport first = exportPacketTracerFromScratch(t, 0, &m_library, &ids);
+        QVERIFY2(first.result.ok, qPrintable(first.result.error));
+        QCOMPARE(first.warnings, QStringList{warning});
+        ptxml::Element &root = *first.document->root;
+        ptxml::Element *device = deviceNamed(root, "Router2");
+        QVERIFY(device);
+        QCOMPARE(ptFittedModules(*device->child(u"ENGINE"))[size_t(slot)], QString());
+        QCOMPARE(countAll(root, u"LINK"), 0);
+        QCOMPARE(lineTexts(*device->child(u"ENGINE")->child(u"RUNNINGCONFIG")).filter("Serial1/"), QStringList());
+        QCOMPARE(consistencyOf(first), QStringList());
+
+        const PktExport second = exportPacketTracer(t, *first.document, 0, &m_library);
+        QVERIFY2(second.result.ok, qPrintable(second.result.error));
+        QCOMPARE(second.warnings, QStringList{warning});
+        QCOMPARE(ptxml::diff(root, *second.document->root), QStringList());
     }
     // ---- devices added in NetSim and networks built in NetSim (design §9.1) ----
     void fromScratchSavesNewDevices()
