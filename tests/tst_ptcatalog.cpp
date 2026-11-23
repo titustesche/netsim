@@ -69,11 +69,11 @@ private slots:
         QVERIFY(serial);
         QCOMPARE(names(serial->ports), QStringList({"Serial%1/0", "Serial%1/1"}));
         QVERIFY(serial->portsKnown);
-        // Seen without PORTs only in files older than version 9: not the same as a portless cover.
-        const PtModuleLayout *sfp = findPtModule("GLC-FE-100FX-RGD");
-        QVERIFY(sfp);
-        QVERIFY(!sfp->portsKnown);
-        QVERIFY(sfp->ports.empty());
+        // Seen only in templates, which carry no PORTs: not the same as a portless cover.
+        const PtModuleLayout *switchModule = findPtModule("NM-ESW-161");
+        QVERIFY(switchModule);
+        QVERIFY(!switchModule->portsKnown);
+        QVERIFY(switchModule->ports.empty());
 
         const PtModelLayout *sw = findPtModel("2950-24");
         QVERIFY(sw);

@@ -20,29 +20,35 @@ NetSim itself wrote. Every `./bt.sh` checks that each of them passes the privacy
        "$APP" --pkt-decode "$f" "build/pt-rounds/library-xml/$(basename "$f" .pkt).xml"; done
    ```
 
-2. Optionally decode more files into a second directory (Packet Tracer's bundled samples and
-   any files of your own). They add what the library does not show, such as modules or models
-   only ever seen in imported labs:
+2. Decode the other files into scratch directories (read-only sources, never into the
+   repository): Packet Tracer's bundled samples and any files of your own into one, its
+   `.ptd` templates into another. They keep every fact the library does not show, such as
+   modules and models only ever seen in imported labs or in Packet Tracer's templates
+   (NM-ESW-161, the IoT things), so opened labs keep working:
 
    ```sh
    PT="/Applications/Cisco Packet Tracer 9.0.1/Cisco Packet Tracer 9.0.1.app/Contents"
-   SAMPLES=build/pt-rounds/samples && mkdir -p "$SAMPLES"
+   SAMPLES="$PWD/build/pt-rounds/samples" && mkdir -p "$SAMPLES"
+   PTD="$PWD/build/pt-rounds/ptd-xml" && mkdir -p "$PTD"
    n=0; find "$PT/saves" -name '*.pk[at]' -print0 | while IFS= read -r -d '' f; do
        n=$((n+1)); "$APP" --pkt-decode "$f" "$SAMPLES/s$n.xml"; done
+   for f in "$PT"/templates/*.ptd; do
+       "$APP" --pkt-decode "$f" "$PTD/t-$(basename "$f" .ptd | tr ' ' _).xml"; done
    ```
 
-3. Generate the catalog (a summary of models whose names are incomplete goes to stderr):
+3. Generate the catalog from the library and every samples directory (a summary of models
+   whose names are incomplete goes to stderr):
 
    ```sh
-   python3 tools/pt/extract_catalog.py --library build/pt-rounds/library-xml "$SAMPLES" \
+   python3 tools/pt/extract_catalog.py --library build/pt-rounds/library-xml "$SAMPLES" "$PTD" \
        > src/core/ptcatalog_generated.cpp
    ```
 
-4. Check the names against every version 9 file in the samples directory (an absolute path:
-   the tests run in `build/dev`):
+4. Check the names against every version 9 file in the samples directory. The path must be
+   absolute, because the tests run in `build/dev`:
 
    ```sh
-   PKT_SAMPLES_DIR="$PWD/$SAMPLES" ./bt.sh -R ptcatalog
+   PKT_SAMPLES_DIR="$SAMPLES" ./bt.sh -R ptcatalog
    ```
 
 The output is sorted, so running the generator again over the same files gives no diff.
@@ -56,7 +62,7 @@ tests skip without their variable; files are never committed):
 # every decoded version 9 file in the directory: an unedited save changes nothing
 # (idempotentOnSamples), and a save after a rename, move, readdress and removed cable
 # re-imports with exactly those edits (roundTripOnSamples)
-PKT_SAMPLES_DIR="$PWD/$SAMPLES" ./bt.sh -R pktexport
+PKT_SAMPLES_DIR="$SAMPLES" ./bt.sh -R pktexport
 
 # the same two checks on one file (.pkt or decoded XML), plus the router-edit and
 # cable/device-removal checks

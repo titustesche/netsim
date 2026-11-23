@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Learns Packet Tracer's device and module layouts from decoded Packet Tracer files.
 
-Usage: python3 tools/pt/extract_catalog.py --library DECODED_LIBRARY_DIR [SAMPLES_DIR] > src/core/ptcatalog_generated.cpp
+Usage: python3 tools/pt/extract_catalog.py --library DECODED_LIBRARY_DIR [SAMPLES_DIR...] > src/core/ptcatalog_generated.cpp
 
 Packet Tracer keeps its device definitions in its binary, so saved files are the only source
 of port layouts. Every *.xml in DECODED_LIBRARY_DIR (NetSim's template library,
-resources/pt-library/, decoded with `apppackettracer --pkt-decode`) and in SAMPLES_DIR (any
-other decoded files) is read; the C++ data goes to stdout, a summary of what could not be
+resources/pt-library/, decoded with `apppackettracer --pkt-decode`) and in each SAMPLES_DIR
+(any other decoded files: Packet Tracer's samples, its .ptd templates, labs) is read; the C++ data goes to stdout, a summary of what could not be
 learnt to stderr. base.xml, the blank document new networks start from, is skipped, as
 PtTemplateLibrary skips base.pkt.
 
@@ -368,7 +368,7 @@ def library_paths(directory):
     return [os.path.join(directory, n) for n in names]
 
 
-def learn(library_dir, samples_dir=None):
+def learn(library_dir, *samples_dirs):
     devices = []
     library_modules = set()
     order = itertools.count()
@@ -377,7 +377,9 @@ def learn(library_dir, samples_dir=None):
             devices += load(path, library_modules, order)
         except ET.ParseError as error:
             print(f'{os.path.basename(path)}: skipped, {error}', file=sys.stderr)
-    for path in sorted(glob.glob(os.path.join(samples_dir, '*.xml'))) if samples_dir else []:
+    # Sample files by name, as if all sat in one directory.
+    samples = [p for d in samples_dirs for p in glob.glob(os.path.join(d, '*.xml'))]
+    for path in sorted(samples, key=lambda p: (os.path.basename(p), p)):
         try:
             devices += load(path)
         except ET.ParseError as error:
@@ -512,7 +514,7 @@ def emit(models, modules, out):
 
 def main():
     args = sys.argv[1:]
-    if len(args) not in (2, 3) or args[0] != '--library' or not all(os.path.isdir(a) for a in args[1:]):
+    if len(args) < 2 or args[0] != '--library' or not all(os.path.isdir(a) for a in args[1:]):
         sys.exit(__doc__.split('\n\n')[1])
     models, modules = learn(*args[1:])
     emit(models, modules, sys.stdout)
