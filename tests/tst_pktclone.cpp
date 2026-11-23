@@ -2,6 +2,7 @@
 #include "core/pktcheck.h"
 #include "core/pktclone.h"
 #include "core/pktdocument.h"
+#include "core/pktexport.h"
 #include "core/pktfile.h"
 #include "core/pktlibrary.h"
 #include "core/pktports.h"
@@ -11,6 +12,8 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QtTest>
+
+#include <optional>
 
 using namespace sim;
 using ptxml::Element;
@@ -166,6 +169,120 @@ std::vector<Element *> racks(Element &root)
         if (node->textOf(u"TYPE") == "4")
             out.push_back(node);
     return out;
+}
+
+// The indented lines of the running-config block `header`; null without such a block.
+std::optional<QStringList> configBlock(const Element &engine, const QString &header)
+{
+    const std::vector<Element *> lines = engine.child(u"RUNNINGCONFIG")->all(u"LINE");
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (lines[i]->text != header)
+            continue;
+        QStringList body;
+        while (++i < lines.size() && lines[i]->text.startsWith(' '))
+            body << lines[i]->text;
+        return body;
+    }
+    return std::nullopt;
+}
+
+// Every running-config line naming `port` itself or one of its sub-interfaces.
+QStringList linesNaming(const Element &engine, const QString &port)
+{
+    QStringList out;
+    for (const Element *line : engine.child(u"RUNNINGCONFIG")->all(u"LINE"))
+        if (line->text == "interface " + port || line->text.startsWith("interface " + port + "."))
+            out << line->text;
+    return out;
+}
+
+// The ports of removable slot `slot`, by name.
+QStringList slotPortNames(Element &device, int slot)
+{
+    QStringList out;
+    for (const PtPortRef &ref : ptPortNames(*device.child(u"ENGINE")))
+        if (ref.slotIndex == slot)
+            out << ref.name;
+    return out;
+}
+
+PtPortRef portNamed(Element &device, const QString &name)
+{
+    for (const PtPortRef &ref : ptPortNames(*device.child(u"ENGINE")))
+        if (ref.name == name)
+            return ref;
+    return {};
+}
+
+// The first built-in port with a MAC that is not serial.
+QString firstBuiltInEthernetMac(Element &device)
+{
+    for (const PtPortRef &ref : ptPortNames(*device.child(u"ENGINE")))
+        if (ref.slotIndex < 0 && ref.ptType != "eSerial" && ref.ptType != "eSmartSerial"
+            && !ref.port->textOf(u"MACADDRESS").isEmpty())
+            return ref.port->textOf(u"MACADDRESS");
+    return {};
+}
+
+// The texts of the DHCP and DHCPv6 entries, DHCP server ports and NDv6 entries that name a port.
+QStringList dhcpPortNames(Element &device)
+{
+    QStringList out;
+    Element *engine = device.child(u"ENGINE");
+    const auto gather = [&](const char *top, const char *entry, const char *leaf) {
+        if (Element *e = engine->child(QString::fromLatin1(top)))
+            for (Element *found : allNamed(*e, QString::fromLatin1(entry)))
+                out << QString::fromLatin1(top) + "=" + found->textOf(QString::fromLatin1(leaf));
+    };
+    gather("DHCP_CLIENT", "PORT_DATA_ENTRY", "PORT");
+    gather("DHCPV6_MAIN", "PORT", "PORT_NAME");
+    gather("DHCP_SERVERS", "ASSOCIATED_PORT", "NAME");
+    gather("NDV6", "PORT_DATA_PAIR", "PORT_NAME");
+    return out;
+}
+
+// What a DHCP-configured host holds for its port (as missing_devices.pkt "Laptop0" has it).
+void addDhcpEntries(Element &device, const QString &port)
+{
+    Element *engine = device.child(u"ENGINE");
+    engine->child(u"DHCP_CLIENT")->child(u"PORT_DATA_MAP")->append("PORT_DATA_ENTRY").append("PORT", port);
+    Element &v6 = engine->child(u"DHCPV6_MAIN")->child(u"ENABLED_PORTS")->append("PORT");
+    v6.append("PORT_NAME", port);
+}
+
+// A LINK from `device`'s `port` to another device's first port.
+void addLink(Element &root, Element &device, const QString &port, Element &other, const QString &otherPort)
+{
+    Element *network = root.child(u"NETWORK");
+    Element *links = network->child(u"LINKS") ? network->child(u"LINKS") : &network->append("LINKS");
+    Element &link = links->append("LINK");
+    link.append("TYPE", "eCopper");
+    Element &cable = link.append("CABLE");
+    cable.append("FROM", device.child(u"ENGINE")->textOf(u"SAVE_REF_ID"));
+    cable.append("PORT", port);
+    cable.append("TO", other.child(u"ENGINE")->textOf(u"SAVE_REF_ID"));
+    cable.append("PORT", otherPort);
+}
+
+QStringList linkPorts(Element &root)
+{
+    QStringList out;
+    if (Element *links = root.child(u"NETWORK")->child(u"LINKS"))
+        for (Element *link : links->all(u"LINK"))
+            for (Element *port : link->child(u"CABLE")->all(u"PORT"))
+                out << port->text;
+    return out;
+}
+
+// The removable slot of the model where `moduleId` is offered first.
+int slotOffering(const QString &model, const QString &moduleId)
+{
+    const DeviceModel *m = findModel(model);
+    for (int slot = 0; m && slot < m->slotCount(); ++slot)
+        for (const ModuleSpec *module : offeredModulesFor(*m, slot))
+            if (module->id == moduleId)
+                return slot;
+    return -1;
 }
 
 } // namespace
@@ -681,6 +798,222 @@ private slots:
         Element *second = cloner.addDevice(root, "Router", "2911", "Second");
         QVERIFY(second);
         QCOMPARE(ptxml::write(*second->child(u"ENGINE")->child(u"COORD_SETTINGS")), ptxml::write(*coords));
+    }
+
+    // ---- PtModuleSwapper ----
+
+    // The names, blocks, MACs and port state Packet Tracer gave freshly fitted cards in
+    // missing_devices.pkt and 1841.pkt (research §7.2, §8).
+    void fitsCardsWithPacketTracerNames_data()
+    {
+        QTest::addColumn<QString>("model");
+        QTest::addColumn<int>("slot");
+        QTest::addColumn<QString>("module");
+        QTest::addColumn<QStringList>("names");
+        QTest::newRow("1941 HWIC-1GE-SFP") << "1941" << 0 << "HWIC-1GE-SFP" << QStringList{"GigabitEthernet0/0/0"};
+        QTest::newRow("1941 HWIC-2T") << "1941" << 1 << "HWIC-2T" << QStringList{"Serial0/1/0", "Serial0/1/1"};
+        QTest::newRow("2911 HWIC-1GE-SFP") << "2911" << 2 << "HWIC-1GE-SFP" << QStringList{"GigabitEthernet0/2/0"};
+        QTest::newRow("2911 HWIC-2T") << "2911" << 3 << "HWIC-2T" << QStringList{"Serial0/3/0", "Serial0/3/1"};
+        QTest::newRow("ISR4331 NIM-2T") << "ISR4331" << 2 << "NIM-2T" << QStringList{"Serial0/1/0", "Serial0/1/1"};
+        QTest::newRow("1841 WIC-2T") << "1841" << 0 << "WIC-2T" << QStringList{"Serial0/0/0", "Serial0/0/1"};
+        QTest::newRow("1841 WIC-1T") << "1841" << 1 << "WIC-1T" << QStringList{"Serial0/1/0"};
+    }
+    void fitsCardsWithPacketTracerNames()
+    {
+        QFETCH(QString, model);
+        QFETCH(int, slot);
+        QFETCH(QString, module);
+        QFETCH(QStringList, names);
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        PtIds ids(5);
+        PtTemplateCloner cloner(m_library, ids);
+        Element *device = cloner.addDevice(root, "Router", model, "R");
+        QVERIFY(device);
+        const QString ethernet = firstBuiltInEthernetMac(*device);
+        QVERIFY(!ethernet.isEmpty());
+
+        PtModuleSwapper swapper(&m_library, ids);
+        QVERIFY(swapper.swap(root, *device, slot, module));
+        QCOMPARE(ptFittedModules(*device->child(u"ENGINE"))[size_t(slot)], module);
+        QCOMPARE(slotPortNames(*device, slot), names);
+        for (const QString &name : names) {
+            const PtPortRef ref = portNamed(*device, name);
+            const bool serial = ref.ptType == "eSerial" || ref.ptType == "eSmartSerial";
+            const QStringList block = serial ? QStringList{" no ip address", " clock rate 2000000", " shutdown"}
+                                             : QStringList{" no ip address", " shutdown"};
+            QCOMPARE(configBlock(*device->child(u"ENGINE"), "interface " + name), std::optional<QStringList>(block));
+            QCOMPARE(ref.port->textOf(u"POWER"), QString("false"));
+            for (const char *field : {"IP", "SUBNET", "UP_METHOD"})
+                QCOMPARE(ref.port->textOf(QString::fromLatin1(field)), QString());
+            if (serial) {
+                QCOMPARE(ref.port->textOf(u"MACADDRESS"), ethernet);
+                QCOMPARE(ref.port->textOf(u"CLOCKRATEFLAG"), QString("true"));
+            } else {
+                QVERIFY(ref.port->textOf(u"MACADDRESS") != m_library.moduleTemplate(module)->child(u"PORT")->textOf(u"MACADDRESS"));
+            }
+            QCOMPARE(ref.port->textOf(u"BIA"), ref.port->textOf(u"MACADDRESS"));
+        }
+        const QStringList problems = ptConsistencyProblems(root);
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
+    }
+
+    // PT8200 ports come up powered (its built-in ports are), so the card's do too, with no shutdown.
+    void freshCardPowerFollowsTheModel()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        PtIds ids(5);
+        PtTemplateCloner cloner(m_library, ids);
+        Element *device = cloner.addDevice(root, "Router", "PT8200", "R");
+        QVERIFY(device);
+        const int slot = slotOffering("PT8200", "NIM-2T");
+        QVERIFY(slot >= 0);
+        PtModuleSwapper swapper(&m_library, ids);
+        QVERIFY(swapper.swap(root, *device, slot, "NIM-2T"));
+        const QStringList names = slotPortNames(*device, slot);
+        QCOMPARE(names.size(), 2);
+        for (const QString &name : names) {
+            QVERIFY2(!name.isEmpty(), "unnamed port");
+            QCOMPARE(portNamed(*device, name).port->textOf(u"POWER"), QString("true"));
+            // UNVERIFIED (design §6) for cards that come up powered: Packet Tracer stop 4 checks it.
+            QCOMPARE(configBlock(*device->child(u"ENGINE"), "interface " + name),
+                     std::optional<QStringList>(QStringList{" no ip address", " clock rate 2000000"}));
+        }
+        const QStringList problems = ptConsistencyProblems(root);
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
+    }
+
+    void removingACardRemovesItsTraces()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        PtIds ids(5);
+        PtTemplateCloner cloner(m_library, ids);
+        Element *device = cloner.addDevice(root, "Router", "2911", "R");
+        Element *other = cloner.addDevice(root, "Router", "2911", "Other");
+        QVERIFY(device && other);
+        PtModuleSwapper swapper(&m_library, ids);
+        QVERIFY(swapper.swap(root, *device, 2, "HWIC-1GE-SFP"));
+        Element *engine = device->child(u"ENGINE");
+        QStringList portOrder;
+        for (const PtPortRef &ref : ptPortNames(*engine))
+            portOrder << ref.name;
+        insertInterfaceBlocks(*engine->child(u"RUNNINGCONFIG"),
+                              {{"interface GigabitEthernet0/2/0.10", {" encapsulation dot1Q 10"}}}, portOrder);
+        QCOMPARE(linesNaming(*engine, "GigabitEthernet0/2/0"),
+                 QStringList({"interface GigabitEthernet0/2/0", "interface GigabitEthernet0/2/0.10"}));
+        addLink(root, *device, "GigabitEthernet0/2/0", *other, "GigabitEthernet0/0");
+        addLink(root, *device, "GigabitEthernet0/1", *other, "GigabitEthernet0/1");
+        addLink(root, *other, "GigabitEthernet0/2", *device, "GigabitEthernet0/0");
+        const auto copy = root.clone();
+
+        QVERIFY(swapper.swap(root, *device, 2, ""));
+        const Element *slot = ptRemovableSlots(*engine)[2];
+        QCOMPARE(slot->textOf(u"TYPE"), QString("eInterfaceCard"));
+        QCOMPARE(slot->child(u"MODULE"), nullptr);
+        QCOMPARE(linesNaming(*engine, "GigabitEthernet0/2/0"), QStringList());
+        QCOMPARE(linkPorts(root), QStringList({"GigabitEthernet0/1", "GigabitEthernet0/1", "GigabitEthernet0/2", "GigabitEthernet0/0"}));
+        const QStringList problems = ptConsistencyProblems(root);
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
+
+        // Emptying a slot needs no library.
+        Element *copied = nullptr;
+        for (Element *candidate : devicesOf(*copy)->all(u"DEVICE"))
+            if (engineName(*candidate) == "R")
+                copied = candidate;
+        QVERIFY(copied);
+        PtIds otherIds(5);
+        PtModuleSwapper bare(nullptr, otherIds);
+        QVERIFY(bare.swap(*copy, *copied, 2, ""));
+        QCOMPARE(ptxml::write(*copy), ptxml::write(root));
+    }
+
+    void hostCardSwapRenamesDhcpEntries()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        PtIds ids(5);
+        PtTemplateCloner cloner(m_library, ids);
+        PtModuleSwapper swapper(&m_library, ids);
+
+        // Laptop-PT's wireless card, as Packet Tracer holds it for a DHCP client (missing_devices.pkt).
+        Element *laptop = cloner.addDevice(root, "Laptop", "Laptop-PT", "Laptop");
+        QVERIFY(laptop);
+        QCOMPARE(slotPortNames(*laptop, 0), QStringList({"FastEthernet0"}));
+        addDhcpEntries(*laptop, "FastEthernet0");
+        const QString wiredMac = portNamed(*laptop, "FastEthernet0").port->textOf(u"MACADDRESS");
+        QVERIFY(swapper.swap(root, *laptop, 0, "PT-LAPTOP-NM-1W"));
+        QCOMPARE(slotPortNames(*laptop, 0), QStringList({"Wireless0"}));
+        QCOMPARE(dhcpPortNames(*laptop), QStringList({"DHCP_CLIENT=Wireless0", "DHCPV6_MAIN=Wireless0"}));
+        QVERIFY(!QString::fromUtf8(ptxml::write(*laptop)).contains("169.254."));
+        const Element *wireless = portNamed(*laptop, "Wireless0").port;
+        QVERIFY(wireless->textOf(u"MACADDRESS") != wiredMac);
+        QVERIFY(wireless->textOf(u"MACADDRESS") != m_library.moduleTemplate("PT-LAPTOP-NM-1W")->child(u"PORT")->textOf(u"MACADDRESS"));
+        QCOMPARE(wireless->textOf(u"POWER"), QString("true"));
+
+        Element *pc = cloner.addDevice(root, "Pc", "PC-PT", "PC");
+        QVERIFY(pc);
+        addDhcpEntries(*pc, "FastEthernet0");
+        QVERIFY(swapper.swap(root, *pc, 0, "PT-HOST-NM-1CGE"));
+        QCOMPARE(slotPortNames(*pc, 0), QStringList({"GigabitEthernet0"}));
+        QCOMPARE(dhcpPortNames(*pc), QStringList({"DHCP_CLIENT=GigabitEthernet0", "DHCPV6_MAIN=GigabitEthernet0"}));
+
+        Element *server = cloner.addDevice(root, "Server", "Server-PT", "Server");
+        QVERIFY(server);
+        const QStringList before = dhcpPortNames(*server);
+        QVERIFY(before.contains("DHCP_SERVERS=FastEthernet0"));
+        QVERIFY(before.contains("NDV6=FastEthernet0"));
+        QVERIFY(swapper.swap(root, *server, 0, "PT-HOST-NM-1CGE"));
+        QStringList expected = before;
+        expected.replaceInStrings("=FastEthernet0", "=GigabitEthernet0");
+        QCOMPARE(dhcpPortNames(*server), expected);
+
+        const QStringList problems = ptConsistencyProblems(root);
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
+    }
+
+    void nestedSlotsStayEmpty()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        PtIds ids(5);
+        PtTemplateCloner cloner(m_library, ids);
+        Element *device = cloner.addDevice(root, "Router", "1941", "R");
+        QVERIFY(device);
+        PtModuleSwapper swapper(&m_library, ids);
+        QVERIFY(swapper.swap(root, *device, 0, "HWIC-1GE-SFP"));
+        const Element *card = ptRemovableSlots(*device->child(u"ENGINE"))[0]->child(u"MODULE");
+        QVERIFY(card);
+        const std::vector<Element *> nested = card->all(u"SLOT");
+        QCOMPARE(nested.size(), size_t(1));
+        QCOMPARE(nested[0]->textOf(u"TYPE"), QString("eSfpModule"));
+        QCOMPARE(nested[0]->child(u"MODULE"), nullptr);
+    }
+
+    void noLibraryCopyChangesNothing()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        PtIds ids(5);
+        PtTemplateCloner cloner(m_library, ids);
+        Element *device = cloner.addDevice(root, "Router", "1941", "R");
+        QVERIFY(device);
+        PtModuleSwapper swapper(&m_library, ids);
+        QVERIFY(swapper.swap(root, *device, 1, "HWIC-2T"));
+        const auto before = root.clone();
+        QVERIFY(!swapper.swap(root, *device, 1, "NM-4A/S"));
+        QCOMPARE(ptxml::diff(*before, root), QStringList());
+        // A module needs the library: without one, nothing changes either.
+        PtModuleSwapper bare(nullptr, ids);
+        QVERIFY(!bare.swap(root, *device, 1, "HWIC-1GE-SFP"));
+        QCOMPARE(ptxml::diff(*before, root), QStringList());
     }
 };
 

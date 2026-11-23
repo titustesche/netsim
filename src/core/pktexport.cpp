@@ -880,6 +880,34 @@ void mergeRunningConfig(Element &runningConfig, const std::vector<ConfigBlock> &
     }
 }
 
+void insertInterfaceBlocks(Element &runningConfig, const std::vector<ConfigBlock> &blocks, const QStringList &portOrder)
+{
+    // The ports in order, as blocks: each new block goes after the block of the port before it.
+    std::vector<ConfigBlock> order;
+    for (const QString &port : portOrder)
+        order.push_back({"interface " + port, {}});
+    ConfigEditor editor{runningConfig, nullptr};
+    for (const ConfigBlock &block : blocks) {
+        if (editor.findBlock(block.header) < 0)
+            editor.addBlock(block.header, block.lines, order);
+    }
+}
+
+void removeInterfaceBlocks(Element &runningConfig, const QStringList &ports)
+{
+    ConfigEditor editor{runningConfig, nullptr};
+    for (const QString &port : ports) {
+        const QString header = configKey("interface " + port);
+        for (int i = editor.count() - 1; i >= 0; --i) {
+            const QString key = editor.key(i);
+            if (editor.indented(i) || (key != header && !key.startsWith(header + '.')))
+                continue;
+            for (int end = editor.afterBlock(i) - 1; end >= i; --end)
+                runningConfig.remove(editor.at(end));
+        }
+    }
+}
+
 namespace {
 
 // Whether a device's modules differ from the ones it was imported (or last saved) with. A slot

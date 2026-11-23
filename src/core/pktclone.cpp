@@ -1,6 +1,9 @@
 #include "core/pktclone.h"
 
+#include "core/catalog.h"
+#include "core/pktexport.h"
 #include "core/pktlibrary.h"
+#include "core/pktports.h"
 
 #include <QHash>
 #include <QPoint>
@@ -155,10 +158,45 @@ void rewriteMacLines(Element &engine, const QHash<QString, QString> &newMacs)
     });
 }
 
-// MAC rules (design §3, research §2). Each MODULE with two or more MAC-bearing non-serial ports is one
-// block (a new 5-byte base, then 01, 02, … in port document order); one such port gets a full MAC.
-// Serial ports take the first MAC of the built-in module (else of the first non-serial port).
-// Returns that first MAC, the base of the device's port addresses.
+// The MACs of one MODULE's non-serial ports (design §3, research §2): two or more are one block (a new
+// 5-byte base, then 01, 02, … in document order); a single port gets a full MAC.
+void giveModuleMacs(const std::vector<Element *> &ports, PtIds &ids)
+{
+    const QString block = ports.size() >= 2 ? ids.macBlock() : QString();
+    for (size_t i = 0; i < ports.size(); ++i)
+        setPortMac(*ports[i], block.isEmpty() ? ids.mac() : block + hex2(uint(i + 1)));
+}
+
+// The base of a device's port addresses, which its serial ports take: the first non-serial port's MAC
+// in the built-in module (else the first non-serial port's); "" without one.
+QString firstEthernetMac(const std::vector<Element *> &modulePorts)
+{
+    const Element *first = nullptr;
+    for (const Element *port : modulePorts) {
+        if (isSerialPort(*port))
+            continue;
+        if (port->parent->textOf(u"TYPE").startsWith(u"eNonRemovable"))
+            return port->textOf(u"MACADDRESS");
+        if (!first)
+            first = port;
+    }
+    return first ? first->textOf(u"MACADDRESS") : QString();
+}
+
+// Serial ports take `base`, else one new MAC they share.
+void giveSerialMacs(const std::vector<Element *> &ports, QString base, PtIds &ids)
+{
+    for (Element *port : ports) {
+        if (!isSerialPort(*port))
+            continue;
+        if (base.isEmpty())
+            base = ids.mac();
+        setPortMac(*port, base);
+    }
+}
+
+// MAC rules (design §3, research §2): MACs per MODULE (giveModuleMacs); serial ports take the
+// device's first Ethernet MAC (firstEthernetMac). Returns that MAC.
 QString regenerateModulePorts(const EngineParts &parts, PtIds &ids)
 {
     std::vector<Element *> modules; // in the order their first port appears
@@ -171,25 +209,10 @@ QString regenerateModulePorts(const EngineParts &parts, PtIds &ids)
             modules.push_back(port->parent);
         ports.push_back(port);
     }
-    QString base;
-    for (Element *module : modules) {
-        const std::vector<Element *> &ports = portsOf[module];
-        const QString block = ports.size() >= 2 ? ids.macBlock() : QString();
-        for (size_t i = 0; i < ports.size(); ++i)
-            setPortMac(*ports[i], block.isEmpty() ? ids.mac() : block + hex2(uint(i + 1)));
-        if (base.isEmpty() && module->textOf(u"TYPE").startsWith(u"eNonRemovable"))
-            base = ports.front()->textOf(u"MACADDRESS");
-    }
-    if (base.isEmpty() && !modules.empty())
-        base = portsOf[modules.front()].front()->textOf(u"MACADDRESS");
-    QString serialMac = base;
-    for (Element *port : parts.modulePorts) {
-        if (!isSerialPort(*port))
-            continue;
-        if (serialMac.isEmpty())
-            serialMac = ids.mac();
-        setPortMac(*port, serialMac);
-    }
+    for (Element *module : modules)
+        giveModuleMacs(portsOf[module], ids);
+    const QString base = firstEthernetMac(parts.modulePorts);
+    giveSerialMacs(parts.modulePorts, base, ids);
     return base;
 }
 
@@ -844,6 +867,207 @@ Element *PtTemplateCloner::addDevice(Element &root, const QString &ptType, const
     }
     }
     return nullptr;
+}
+
+// ---- PtModuleSwapper ----
+
+namespace {
+
+// The name the catalog gives the model's first built-in port; "" if it names none.
+QString firstBuiltInName(const QString &model)
+{
+    if (const DeviceModel *known = findModel(model); known && !known->ports.empty())
+        return known->ports.front().name;
+    if (const PtModelLayout *layout = findPtModel(model); layout && !layout->builtIn.empty())
+        return layout->builtIn.front().name;
+    return {};
+}
+
+// Whether a freshly fitted card's ports are on (design §6): as the model's first built-in port is in
+// its library template. That port sits in the non-removable *-BUILTIN module on PT8200 and ISR4331.
+bool freshCardPower(const Element &device, PtTemplateLibrary &library)
+{
+    const Element *engine = device.child(u"ENGINE");
+    const QString ptType = engine ? engine->textOf(u"TYPE") : QString();
+    const QString model = modelOf(device);
+    const QString builtIn = firstBuiltInName(model);
+    const auto tpl = builtIn.isEmpty() ? std::nullopt : library.deviceTemplate(ptType, model);
+    if (Element *tplEngine = tpl ? tpl->device->child(u"ENGINE") : nullptr) {
+        for (const PtPortRef &ref : ptPortNames(*tplEngine))
+            if (ref.slotIndex < 0 && ref.name == builtIn)
+                return ref.port->textOf(u"POWER") == u"true";
+    }
+    // UNVERIFIED (design §6): without a template port to follow, a router's cards are off (as on the
+    // library's 1841, 1941, 2911 and ISR4331) and any other device's on (as on switches and hosts).
+    return ptType != u"Router";
+}
+
+// The LINKs of NETWORK/LINKS naming one of `ports` of the device whose SAVE_REF_ID is `ref` go.
+void removeLinks(Element &root, const QString &ref, const QStringList &ports)
+{
+    Element *network = root.child(u"NETWORK");
+    Element *links = network ? network->child(u"LINKS") : nullptr;
+    if (!links || ref.isEmpty() || ports.isEmpty())
+        return;
+    for (Element *link : links->all(u"LINK")) {
+        const Element *cable = link->child(u"CABLE");
+        if (!cable)
+            continue;
+        const std::vector<Element *> ends = cable->all(u"PORT"); // the FROM end's, then the TO end's
+        const auto names = [&](const char *side, size_t end) {
+            return cable->textOf(QString::fromLatin1(side)) == ref && end < ends.size() && ports.contains(ends[end]->text.trimmed());
+        };
+        if (names("FROM", 0) || names("TO", 1))
+            links->remove(link);
+    }
+}
+
+// A cloned card's own SLOTs (HWIC-1GE-SFP's SFP sub-slot) are empty, as Packet Tracer fits it.
+void emptyNestedSlots(Element &module)
+{
+    std::vector<Element *> nested;
+    collectNamed(module, u"SLOT", nested);
+    for (auto it = nested.rbegin(); it != nested.rend(); ++it) // inner slots before the ones holding them
+        for (Element *inner : (*it)->all(u"MODULE"))
+            (*it)->remove(inner);
+}
+
+// Packet Tracer's fresh-card state (design §6, research §7.2): no address, POWER as the model's,
+// serial ports clocking.
+void resetPorts(Element &module, bool power)
+{
+    for (Element *port : module.all(u"PORT")) {
+        for (const char *field : {"IP", "SUBNET", "UP_METHOD"})
+            if (Element *e = port->child(QString::fromLatin1(field)))
+                e->text.clear();
+        if (Element *e = port->child(u"POWER"))
+            e->text = power ? QStringLiteral("true") : QStringLiteral("false");
+        if (Element *e = port->child(u"CLOCKRATEFLAG"); e && isSerialPort(*port))
+            e->text = QStringLiteral("true");
+    }
+}
+
+// The device-level entries naming a port (research §7.3): DHCP and DHCPv6 client ports, and on
+// Server-PT its DHCP server and NDv6 ports.
+std::vector<Element *> portNameEntries(Element &engine)
+{
+    std::vector<Element *> out = at(engine, "DHCP_CLIENT/PORT_DATA_MAP/PORT_DATA_ENTRY/PORT");
+    for (Element *e : at(engine, "DHCPV6_MAIN/ENABLED_PORTS/PORT/PORT_NAME"))
+        out.push_back(e);
+    if (Element *servers = engine.child(u"DHCP_SERVERS")) {
+        std::vector<Element *> ports;
+        collectNamed(*servers, u"ASSOCIATED_PORT", ports);
+        for (Element *port : ports)
+            if (Element *name = port->child(u"NAME"))
+                out.push_back(name);
+    }
+    if (Element *nd = engine.child(u"NDV6"))
+        collectNamed(*nd, u"PORT_NAME", out);
+    return out;
+}
+
+QStringList named(const QStringList &names)
+{
+    QStringList out;
+    for (const QString &name : names)
+        if (!name.isEmpty())
+            out << name;
+    return out;
+}
+
+} // namespace
+
+PtModuleSwapper::PtModuleSwapper(PtTemplateLibrary *library, PtIds &ids) : m_library(library), m_ids(ids) {}
+
+bool PtModuleSwapper::swap(Element &root, Element &device, int slotIndex, const QString &moduleId)
+{
+    Element *engine = device.child(u"ENGINE");
+    const std::vector<const Element *> removable = engine ? ptRemovableSlots(*engine) : std::vector<const Element *>();
+    if (slotIndex < 0 || size_t(slotIndex) >= removable.size())
+        return false;
+    // Everything that can fail is decided before the document changes.
+    const Element *card = nullptr;
+    if (!moduleId.isEmpty()) {
+        card = m_library ? m_library->moduleTemplate(moduleId) : nullptr;
+        if (!card)
+            return false;
+    }
+    const bool power = card && freshCardPower(device, *m_library);
+    Element &slot = *const_cast<Element *>(removable[size_t(slotIndex)]); // a SLOT of the caller's device
+
+    // The old card goes with its ports' configuration and cables.
+    QStringList oldPorts; // the slot's ports in order; "" where unnamed
+    for (const PtPortRef &ref : ptPortNames(*engine))
+        if (ref.slotIndex == slotIndex)
+            oldPorts << ref.name;
+    Element *config = engine->child(u"RUNNINGCONFIG");
+    if (Element *old = slot.child(u"MODULE")) {
+        removeLinks(root, engine->textOf(u"SAVE_REF_ID"), named(oldPorts));
+        if (config)
+            removeInterfaceBlocks(*config, named(oldPorts));
+        slot.remove(old);
+    }
+    if (!card)
+        return true;
+
+    // The library's card, after the slot's TYPE, with new MACs.
+    if (m_reserved != &root) {
+        m_ids.reserve(root);
+        m_reserved = &root;
+    }
+    EngineParts parts;
+    collect(*engine, parts);
+    const QString base = firstEthernetMac(parts.modulePorts);
+    auto copy = card->clone();
+    emptyNestedSlots(*copy);
+    const Element *type = slot.child(u"TYPE");
+    Element &module = slot.insert(type ? slot.indexOf(type) + 1 : 0, std::move(copy));
+    std::vector<Element *> ports;
+    for (Element *port : module.all(u"PORT"))
+        if (!port->textOf(u"MACADDRESS").isEmpty())
+            ports.push_back(port);
+    std::vector<Element *> ethernet;
+    std::copy_if(ports.begin(), ports.end(), std::back_inserter(ethernet), [](const Element *port) { return !isSerialPort(*port); });
+    giveModuleMacs(ethernet, m_ids);
+    giveSerialMacs(ports, base, m_ids);
+    resetPorts(module, power);
+
+    // A running-config block per new port on IOS devices (the only ones with configuration lines),
+    // placed among the ports as Packet Tracer lists them: built-in ports, then each slot's.
+    std::vector<PtPortRef> refs = ptPortNames(*engine);
+    std::stable_sort(refs.begin(), refs.end(), [](const PtPortRef &a, const PtPortRef &b) { return a.slotIndex < b.slotIndex; });
+    QStringList portOrder, newPorts;
+    std::vector<ConfigBlock> blocks;
+    for (const PtPortRef &ref : refs) {
+        if (!ref.name.isEmpty())
+            portOrder << ref.name;
+        if (ref.slotIndex != slotIndex)
+            continue;
+        newPorts << ref.name;
+        if (ref.name.isEmpty())
+            continue;
+        ConfigBlock block{"interface " + ref.name, {QStringLiteral(" no ip address")}};
+        if (isSerialPort(*ref.port))
+            block.lines << QStringLiteral(" clock rate 2000000");
+        // UNVERIFIED (design §6) for cards that come up powered: the library's only PT8200 with
+        // NIM-2T is powered off with an empty running config.
+        if (!power)
+            block.lines << QStringLiteral(" shutdown");
+        blocks.push_back(block);
+    }
+    if (config && config->child(u"LINE"))
+        insertInterfaceBlocks(*config, blocks, portOrder);
+
+    // Device-level entries naming an old port name its successor on the new card.
+    // UNVERIFIED (design §6): entries naming a port the new card does not replace are kept.
+    QHash<QString, QString> renamed;
+    for (qsizetype i = 0; i < std::min(oldPorts.size(), newPorts.size()); ++i)
+        if (!oldPorts[i].isEmpty() && !newPorts[i].isEmpty())
+            renamed.insert(oldPorts[i], newPorts[i]);
+    for (Element *entry : portNameEntries(*engine))
+        if (const auto it = renamed.constFind(entry->text.trimmed()); it != renamed.constEnd())
+            entry->text = *it;
+    return true;
 }
 
 } // namespace sim

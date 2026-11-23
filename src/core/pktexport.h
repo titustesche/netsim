@@ -48,5 +48,10 @@ QString configKey(const QString &line);
 // does not recognise) are added to `unmatched` ("interface X: line", or the line for globals).
 void mergeRunningConfig(ptxml::Element &runningConfig, const std::vector<ConfigBlock> &before,
                         const std::vector<ConfigBlock> &after, QStringList *unmatched = nullptr);
+// Inserts interface blocks the file does not have where Packet Tracer puts them; portOrder = every
+// physical port of the device in layout (document) order.
+void insertInterfaceBlocks(ptxml::Element &runningConfig, const std::vector<ConfigBlock> &blocks, const QStringList &portOrder);
+// Removes `interface P` and `interface P.<n>` blocks (with their "!") for each port P.
+void removeInterfaceBlocks(ptxml::Element &runningConfig, const QStringList &ports);
 
 } // namespace sim

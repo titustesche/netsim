@@ -1531,6 +1531,48 @@ private slots:
         QCOMPARE(unmatched, QStringList({"hostname R"}));
         QCOMPARE(lineTexts(*names), QStringList({"hostname  Other", "!", "ip classless", "hostname R3", "hostname R2", "!", "end"}));
     }
+    // A new card's blocks go where Packet Tracer put them in missing_devices.pkt "Router0" (a 1941
+    // with HWIC-1GE-SFP in slot 0 and HWIC-2T in slot 1): after the built-in ports, before Vlan1.
+    void insertsBlocksInPortOrder()
+    {
+        const auto tpl = m_library.deviceTemplate("Router", "1941");
+        QVERIFY(tpl);
+        const auto config = tpl->device->child(u"ENGINE")->child(u"RUNNINGCONFIG")->clone();
+        const QStringList before = lineTexts(*config);
+        QStringList headers;
+        for (const QString &line : before)
+            if (line.startsWith("interface "))
+                headers << line;
+        QCOMPARE(headers, QStringList({"interface GigabitEthernet0/0", "interface GigabitEthernet0/1", "interface Vlan1"}));
+
+        const QStringList portOrder = {"GigabitEthernet0/0", "GigabitEthernet0/1", "GigabitEthernet0/0/0", "Serial0/1/0", "Serial0/1/1"};
+        const QStringList serial = {" no ip address", " clock rate 2000000", " shutdown"};
+        insertInterfaceBlocks(*config,
+                              {{"interface GigabitEthernet0/0/0", {" no ip address", " shutdown"}},
+                               {"interface Serial0/1/0", serial},
+                               {"interface Serial0/1/1", serial}},
+                              portOrder);
+        const QStringList packetTracer = {
+            "interface GigabitEthernet0/1", " no ip address", " duplex auto", " speed auto", " shutdown", "!",
+            "interface GigabitEthernet0/0/0", " no ip address", " shutdown", "!",
+            "interface Serial0/1/0", " no ip address", " clock rate 2000000", " shutdown", "!",
+            "interface Serial0/1/1", " no ip address", " clock rate 2000000", " shutdown", "!",
+            "interface Vlan1"};
+        const QStringList after = lineTexts(*config);
+        const int from = int(after.indexOf("interface GigabitEthernet0/1"));
+        QCOMPARE(after.mid(from, packetTracer.size()), packetTracer);
+        QCOMPARE(after.size(), before.size() + 14);
+
+        // Blocks the file already has are left alone.
+        insertInterfaceBlocks(*config, {{"interface Serial0/1/0", {" no ip address"}}}, portOrder);
+        QCOMPARE(lineTexts(*config), after);
+
+        // Removing them restores the template's configuration, with sub-interfaces.
+        insertInterfaceBlocks(*config, {{"interface Serial0/1/0.5", {" encapsulation frame-relay"}}}, portOrder);
+        QVERIFY(lineTexts(*config).contains("interface Serial0/1/0.5"));
+        removeInterfaceBlocks(*config, {"GigabitEthernet0/0/0", "Serial0/1/0", "Serial0/1/1"});
+        QCOMPARE(lineTexts(*config), before);
+    }
     // ---- cables, deletions, refusals ----
     void importerKeepsCableSnapshots()
     {

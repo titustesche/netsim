@@ -73,4 +73,20 @@ private:
     const ptxml::Element *m_reserved = nullptr; // the document whose values m_ids holds
 };
 
+// Changes a module in a Packet Tracer document as Packet Tracer does (design §6): the old card goes
+// with its configuration and cables, the library's copy of the new one comes in as a freshly fitted card.
+class PtModuleSwapper {
+public:
+    // `library` may be null: emptying a slot (moduleId "") needs no template and never loads the library (§8a).
+    PtModuleSwapper(PtTemplateLibrary *library, PtIds &ids);
+    // Puts moduleId ("" = empty) into removable slot slotIndex (ptFittedModules order) of `device` in the
+    // document under `root`, as design §6 says. False, with nothing changed, when the library (or a copy) is missing.
+    bool swap(ptxml::Element &root, ptxml::Element &device, int slotIndex, const QString &moduleId);
+
+private:
+    PtTemplateLibrary *m_library;
+    PtIds &m_ids;
+    const ptxml::Element *m_reserved = nullptr; // the document whose values m_ids holds
+};
+
 } // namespace sim
