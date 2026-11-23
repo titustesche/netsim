@@ -2507,6 +2507,88 @@ private slots:
             "Then File > Save As \"pc-and-2911-pt.pkt\" in this folder and tell Claude \"stop 2 passed\" (or what you saw).\n").toUtf8());
         readme.close();
     }
+    // Developer: PKT_ROUND4_OUT (a directory) and PKT_AB11 write 3-cables/lab-2911-2960-pc.pkt (a router, a
+    // switch and a computer cabled, saved from scratch), 3-cables/ab11-plus.pkt (AB11 opened, plus a switch and
+    // two cabled computers) and README.txt for the user's Packet Tracer check (stop 3). Runs outside ctest, so
+    // it loads the library from the source tree. AB11 is only read.
+    void prepareStop3()
+    {
+        const QString out = qEnvironmentVariable("PKT_ROUND4_OUT"), ab11 = qEnvironmentVariable("PKT_AB11");
+        if (out.isEmpty() || ab11.isEmpty())
+            QSKIP("set PKT_ROUND4_OUT and PKT_AB11");
+        PtTemplateLibrary library({QString(NETSIM_SOURCE_DIR) + "/resources/pt-library"});
+        const QString dir = QDir(out).filePath("3-cables");
+        QVERIFY(QDir().mkpath(dir));
+        const auto writeFile = [&](const QString &name, const QByteArray &bytes) {
+            QFile file(QDir(dir).filePath(name));
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(file.write(bytes) > 0);
+        };
+        // (a) from scratch: 2911 R1 - 2960 S1 - PC0
+        {
+            Topology t;
+            auto *router = dynamic_cast<Router *>(addModel(t, "2911", "R1", 450, 150));
+            Device *sw = addModel(t, "2960-24TT", "S1", 300, 300);
+            auto *pc = dynamic_cast<Pc *>(addModel(t, "PC-PT", "PC0", 150, 450));
+            QVERIFY(router && sw && pc);
+            IosSession s(*router);
+            for (const char *line : {"enable", "configure terminal", "interface GigabitEthernet0/0",
+                                     "ip address 192.168.1.1 255.255.255.0", "no shutdown", "end"})
+                s.execute(line);
+            QVERIFY(pc->setAddress(Ipv4Address::parse("192.168.1.10").value(), 24).ok);
+            QVERIFY(pc->setGateway(Ipv4Address::parse("192.168.1.1").value()).ok);
+            QVERIFY(t.connect(*router->interface("GigabitEthernet0/0"), *sw->interface("GigabitEthernet0/1"), CableType::CopperStraight).ok);
+            QVERIFY(t.connect(*sw->interface("FastEthernet0/1"), pc->nic(), CableType::CopperStraight).ok);
+            t.sim().runUntilIdle();
+            PtIds ids(3);
+            const PktExport saved = exportPacketTracerFromScratch(t, 0, &library, &ids);
+            QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+            QCOMPARE(saved.warnings, QStringList());
+            QCOMPARE(consistencyOf(saved), QStringList());
+            writeFile("lab-2911-2960-pc.pkt", encodePktFile(saved.xml));
+        }
+        // (b) AB11 opened, plus S-New, PC-New1 and PC-New2
+        {
+            QByteArray data;
+            QVERIFY(readAll(ab11, &data));
+            Topology t;
+            const PktImport import = importAny(data, t);
+            QVERIFY2(import.result.ok, qPrintable(import.result.error));
+            t.sim().runUntilIdle();
+            const QStringList existing = ptConsistencyProblems(*import.document->root);
+            Device *sw = addModel(t, "2960-24TT", "S-New", 200, 200);
+            auto *pc1 = dynamic_cast<Pc *>(addModel(t, "PC-PT", "PC-New1", 150, 350));
+            auto *pc2 = dynamic_cast<Pc *>(addModel(t, "PC-PT", "PC-New2", 250, 350));
+            QVERIFY(sw && pc1 && pc2);
+            QVERIFY(pc1->setAddress(Ipv4Address::parse("10.99.0.1").value(), 24).ok);
+            QVERIFY(pc2->setAddress(Ipv4Address::parse("10.99.0.2").value(), 24).ok);
+            QVERIFY(t.connect(*sw->interface("FastEthernet0/1"), pc1->nic(), CableType::CopperStraight).ok);
+            QVERIFY(t.connect(*sw->interface("FastEthernet0/2"), pc2->nic(), CableType::CopperStraight).ok);
+            t.sim().runUntilIdle();
+            PtIds ids(3);
+            const PktExport saved = exportPacketTracer(t, *import.document, 0, &library, &ids);
+            QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+            QCOMPARE(saved.warnings, QStringList());
+            QStringList added;
+            for (const QString &problem : consistencyOf(saved)) {
+                if (!existing.contains(problem))
+                    added << problem;
+            }
+            QCOMPARE(added, QStringList());
+            writeFile("ab11-plus.pkt", encodePktFile(saved.xml));
+        }
+        QFile readme(QDir(dir).filePath("README.txt"));
+        QVERIFY(readme.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        readme.write(QString::fromUtf8(
+            "Stop 3 \xe2\x80\x94 cables, and devices added to your lab\n"
+            "\n"
+            "1. Open lab-2911-2960-pc.pkt. Check: opens without error or \"repaired\" message; R1, S1 and PC0 are on;\n"
+            "   after a few seconds all cable dots are green; PC0 > Desktop > Command Prompt: \"ping 192.168.1.1\" gets replies.\n"
+            "2. Open ab11-plus.pkt. Check: opens without error or \"repaired\" message; your original devices and cables\n"
+            "   look as before; S-New, PC-New1 and PC-New2 are there and cabled; PC-New1: \"ping 10.99.0.2\" gets replies.\n"
+            "Pass = everything above is true.\n"
+            "Then Save As \"lab-2911-2960-pc-pt.pkt\" and \"ab11-plus-pt.pkt\" in this folder and tell Claude \"stop 3 passed\" (or what you saw).\n").toUtf8());
+    }
     // Developer: PKT_ROUND3_OUT (a directory), PKT_GREIFSWALD and PKT_AB11 write the round-3 files
     // for Packet Tracer (what rounds 1 and 2 did not check: hostname, umlaut name, description,
     // interface state, clock rate, routes, DHCP relay, a new serial cable; a computer from DHCP back
