@@ -31,6 +31,8 @@ struct PtModelLayout {
     // Every built-in port name and every default module's port names were seen in this model.
     bool namesComplete = false;
     int evidenceVersion = 0; // highest Packet Tracer major version of the files the names come from
+    // The template library holds a usable device of this model (design §2), so NetSim can create it.
+    bool inLibrary = false;
 };
 
 struct PtModuleLayout {
@@ -38,9 +40,11 @@ struct PtModuleLayout {
     QString ptType;                 // MODULE/TYPE, e.g. "eInterfaceCard"
     std::vector<PtPortLayout> ports;
     std::vector<QString> slotTypes; // slot types it has been seen in
-    // Its PORTs are known: seen fitted with PORT elements, or with none in a version 9 file.
-    // False for modules seen only in templates, which carry no PORTs.
+    // Its PORTs are known: seen fitted with PORT elements, or with none in a library file or a
+    // version 9 file. False for modules seen without PORTs only in older files or templates.
     bool portsKnown = false;
+    // Some device in the template library carries this module, so NetSim can fit it.
+    bool inLibrary = false;
 };
 
 const std::vector<PtModelLayout> &ptModelLayouts();
