@@ -83,35 +83,21 @@ const Featured kFeatured[] = {
 // access point class adds the radio's association ports Wireless0/1..16 as internal ports.
 const char *const kHandCompletedModel = "AccessPoint-PT";
 
-// Modules offered in a model although no Packet Tracer file has shown them fitted in it.
-// Unverified: each pair must be checked in the Packet Tracer round (Task 15).
+// Modules offered in a model although no Packet Tracer file has shown them fitted in it: the
+// wireless cards, whose port names no file shows either (kPortNames).
+// UNVERIFIED (design §8): each pair must be checked in the Packet Tracer round.
 const std::pair<const char *, const char *> kVouched[] = {
-    {"2911", "HWIC-2T"},          {"2911", "HWIC-1GE-SFP"},     // HWIC slot n: Serial0/n/0, Serial0/n/1
-    {"1941", "HWIC-2T"},          {"1941", "HWIC-1GE-SFP"},
-    {"ISR4331", "NIM-2T"},                                      // NIM slot 0/n: Serial0/n/0, Serial0/n/1
-    {"PC-PT", "PT-HOST-NM-1W"},   {"Server-PT", "PT-HOST-NM-1W"}, // wireless cards
-    {"PC-PT", "PT-HOST-NM-1CGE"},                               // Server-PT verifies it in the same slot type
+    {"PC-PT", "PT-HOST-NM-1W"},
+    {"Server-PT", "PT-HOST-NM-1W"},
     {"Laptop-PT", "PT-LAPTOP-NM-1W"},
 };
 
-// Port names no file shows. Unverified: check in the Packet Tracer round (Task 15).
+// Port names no file shows; the hosts' DHCP entries, which the generator does not read, name
+// them. UNVERIFIED (design §8): check in the Packet Tracer round.
 const std::pair<const char *, const char *> kPortNames[] = {
     {"PT-HOST-NM-1W", "Wireless%1"},   // in the host slot "0": Wireless0
     {"PT-LAPTOP-NM-1W", "Wireless%1"},
 };
-
-// Modules no Packet Tracer file has shown at all; Packet Tracer ships their art
-// (gModuleHWIC-1GE-SFP.png, gModuleNIM-2T.png). Unverified — no Packet Tracer file seen;
-// check in the Packet Tracer round (Task 15).
-std::vector<ModuleSpec> handSuppliedModules()
-{
-    return {
-        {"HWIC-1GE-SFP", {}, "eInterfaceCard", {"eInterfaceCard"},
-         {{"GigabitEthernet%1/0", PortMedia::Fiber, "eFiberGigabitEthernet"}}},
-        {"NIM-2T", {}, "eInterfaceCard", {"eInterfaceCard"},
-         {{"Serial%1/0", PortMedia::Serial, "eSmartSerial"}, {"Serial%1/1", PortMedia::Serial, "eSmartSerial"}}},
-    };
-}
 
 // Modules whose ports NetSim could name but does not simulate as Packet Tracer does.
 const std::pair<const char *, const char *> kNotSimulated[] = {
@@ -190,7 +176,7 @@ std::optional<ModuleSpec> moduleFromLayout(const PtModuleLayout &layout)
 {
     if (!layout.portsKnown || !lookup(std::begin(kNotSimulated), std::end(kNotSimulated), layout.id).isEmpty())
         return std::nullopt;
-    ModuleSpec module{layout.id, {}, layout.ptType, layout.slotTypes, {}};
+    ModuleSpec module{layout.id, {}, layout.ptType, layout.slotTypes, {}, layout.inLibrary};
     const QString handName = lookup(std::begin(kPortNames), std::end(kPortNames), layout.id);
     for (const PtPortLayout &port : layout.ports) {
         const QString name = handName.isEmpty() ? port.name : handName;
@@ -206,7 +192,7 @@ const Catalog &catalog()
 {
     static const Catalog built = [] {
         Catalog c;
-        std::vector<ModuleSpec> usable = handSuppliedModules();
+        std::vector<ModuleSpec> usable;
         for (const PtModuleLayout &layout : ptModuleLayouts()) {
             if (auto module = moduleFromLayout(layout))
                 usable.push_back(std::move(*module));
@@ -237,6 +223,7 @@ const Catalog &catalog()
             model.ptType = layout.ptType;
             model.moduleSlots = layout.moduleSlots;
             model.defaultModules = layout.defaultModules;
+            model.inPtLibrary = layout.inLibrary;
             bool simulated = true;
             if (!handCompleted) { // the access point's only built-in port is its radio
                 for (const PtPortLayout &port : layout.builtIn) {
@@ -261,11 +248,17 @@ const Catalog &catalog()
                     candidates.push_back(QString::fromLatin1(moduleId));
             }
             int offeredSlots = 0;
+            std::vector<QString> sfpFits; // fitted in an SFP slot of this model in Packet Tracer's files
             for (const PtSlotLayout &slot : model.moduleSlots) {
                 bool any = false;
                 for (const QString &id : candidates) {
                     const ModuleSpec *module = findUsable(id);
-                    if (module && !module->ports.empty() && !isSfpSlot(slot) && contains(module->slotTypes, slot.ptType)) {
+                    if (!module || !contains(module->slotTypes, slot.ptType))
+                        continue;
+                    if (isSfpSlot(slot)) {
+                        if (contains(layout.verifiedModules, id) && !contains(sfpFits, id))
+                            sfpFits.push_back(id);
+                    } else if (!module->ports.empty()) {
                         any = true;
                         if (!contains(model.offeredModules, id))
                             model.offeredModules.push_back(id);
@@ -286,7 +279,7 @@ const Catalog &catalog()
                     model.description = f.description;
                 }
             }
-            for (const auto *ids : {&model.defaultModules, &model.offeredModules}) {
+            for (const auto *ids : {&model.defaultModules, &model.offeredModules, &sfpFits}) {
                 for (const QString &id : *ids) {
                     if (!id.isEmpty() && !contains(used, id))
                         used.push_back(id);
@@ -397,12 +390,27 @@ std::vector<const ModuleSpec *> modulesFor(const DeviceModel &model, int slotInd
     return result;
 }
 
+std::vector<const ModuleSpec *> offeredModulesFor(const DeviceModel &model, int slotIndex)
+{
+    std::vector<const ModuleSpec *> result = modulesFor(model, slotIndex);
+    result.erase(std::remove_if(result.begin(), result.end(), [](const ModuleSpec *m) { return !m->inPtLibrary; }),
+                 result.end());
+    return result;
+}
+
 bool moduleFits(const DeviceModel &model, int slotIndex, const ModuleSpec &module)
 {
     if (slotIndex < 0 || slotIndex >= model.slotCount())
         return false;
     if (module.id == model.defaultModules[size_t(slotIndex)])
         return true;
+    // Design §8, fact by fact: a module Packet Tracer's files show in an SFP slot of this model
+    // (GLC-TE in the IE-9320) still fits there, though NetSim offers no SFP changes.
+    const PtSlotLayout &slot = model.moduleSlots[size_t(slotIndex)];
+    if (isSfpSlot(slot)) {
+        const PtModelLayout *layout = findPtModel(model.id);
+        return layout && contains(layout->verifiedModules, module.id) && contains(module.slotTypes, slot.ptType);
+    }
     const auto offered = modulesFor(model, slotIndex);
     return std::find(offered.begin(), offered.end(), &module) != offered.end();
 }

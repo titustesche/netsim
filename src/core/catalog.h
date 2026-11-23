@@ -33,6 +33,7 @@ struct ModuleSpec {
     QString ptType;                 // MODULE/TYPE, e.g. "eInterfaceCard"
     std::vector<QString> slotTypes; // the slot types (SLOT/TYPE) it fits
     std::vector<PortSpec> ports;
+    bool inPtLibrary = false; // a device in the template library carries it, so NetSim can fit it (design §8)
 };
 
 // A concrete product (e.g. router 2911), one to one with a Packet Tracer model.
@@ -48,6 +49,7 @@ struct DeviceModel {
     std::vector<PtSlotLayout> moduleSlots; // removable slots, in Packet Tracer's document order
     std::vector<QString> defaultModules;   // per slot: fitted when the device is created ("" = empty)
     std::vector<QString> offeredModules;   // modules that may be fitted (seen in this model, or vouched for)
+    bool inPtLibrary = false;              // the template library holds this model, so NetSim can create it (design §8)
     int slotCount() const { return int(moduleSlots.size()); }
 };
 
@@ -63,7 +65,11 @@ const std::vector<ModuleSpec> &moduleSpecs();
 const ModuleSpec *findModule(const QString &id);
 // Modules the user may fit in a slot (index into model.moduleSlots); empty for SFP slots.
 std::vector<const ModuleSpec *> modulesFor(const DeviceModel &model, int slotIndex);
-// Whether `module` may be in the slot: offered there, or the slot's default module.
+// The modules the UI offers for a slot (design §8): modulesFor, restricted to those in the
+// template library, as Packet Tracer offers only what it can create.
+std::vector<const ModuleSpec *> offeredModulesFor(const DeviceModel &model, int slotIndex);
+// Whether `module` may be in the slot: offered there, the slot's default module, or (in an SFP
+// slot) a module Packet Tracer's files show fitted in this model.
 bool moduleFits(const DeviceModel &model, int slotIndex, const ModuleSpec &module);
 
 } // namespace sim

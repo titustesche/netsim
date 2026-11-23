@@ -1,7 +1,9 @@
+#include "core/catalog.h"
 #include "core/pktcheck.h"
 #include "core/pktfile.h"
 #include "core/pktimport.h"
 #include "core/pktlibrary.h"
+#include "core/pktports.h"
 #include "core/ptxml.h"
 
 #include <QDir>
@@ -320,6 +322,25 @@ private slots:
         QVERIFY(tpl->node && tpl->container);
         QCOMPARE(tpl->node->textOf(u"NAME"), name);
         QCOMPARE(tpl->node->parent->parent, tpl->container);
+    }
+
+    // Design §2 guard, §13: the catalog's library flags and defaults are the shipped library's.
+    void defaultsMatchTheTemplates()
+    {
+        for (const DeviceModel &model : deviceModels()) {
+            const auto tpl = m_shipped.deviceTemplate(model.ptType, model.id);
+            QVERIFY2(model.inPtLibrary == tpl.has_value(), qPrintable(model.id));
+            if (!tpl)
+                continue;
+            const std::vector<QString> fitted = ptFittedModules(*tpl->device->child(u"ENGINE"));
+            QVERIFY2(fitted.size() == model.defaultModules.size(), qPrintable(model.id));
+            for (size_t i = 0; i < fitted.size(); ++i)
+                QVERIFY2(fitted[i].compare(model.defaultModules[i], Qt::CaseInsensitive) == 0,
+                         qPrintable(QString("%1 slot %2: %3 in the library, %4 in the catalog")
+                                        .arg(model.id).arg(i).arg(fitted[i], model.defaultModules[i])));
+        }
+        for (const ModuleSpec &module : moduleSpecs())
+            QVERIFY2(module.inPtLibrary == (m_shipped.moduleTemplate(module.id) != nullptr), qPrintable(module.id));
     }
 
     void knowsModulesHeightsAndContainers()

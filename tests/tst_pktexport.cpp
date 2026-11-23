@@ -647,16 +647,6 @@ static QStringList portNamesOf(const Device &dev)
     names.sort();
     return names;
 }
-static bool sameModules(const std::vector<QString> &a, const std::vector<QString> &b)
-{
-    if (a.size() != b.size())
-        return false;
-    for (size_t i = 0; i < a.size(); ++i) {
-        if (a[i].compare(b[i], Qt::CaseInsensitive) != 0)
-            return false;
-    }
-    return true;
-}
 static QStringList consistencyOf(const PktExport &saved)
 {
     return saved.document ? ptConsistencyProblems(*saved.document->root) : QStringList{"no document"};
@@ -1778,14 +1768,10 @@ private slots:
     }
     void everyModelSurvivesAReimport()
     {
-        QStringList notYet;
         int saved = 0;
         for (const DeviceModel &model : deviceModels()) {
-            const auto tpl = m_library.deviceTemplate(model.ptType, model.id);
-            if (!tpl || !sameModules(ptFittedModules(*tpl->device->child(u"ENGINE")), model.defaultModules)) {
-                notYet << model.id;
-                continue;
-            }
+            if (!model.inPtLibrary)
+                continue; // left out with a warning (leavesOutWhatHasNoTemplate)
             Topology t;
             const Device *dev = addModel(t, model.id, "N1");
             PtIds ids(7);
@@ -1801,7 +1787,6 @@ private slots:
             QCOMPARE(portNamesOf(back), portNamesOf(*dev));
             ++saved;
         }
-        qInfo() << "models not saved yet (no template, or other modules than NetSim's defaults):" << notYet;
         QVERIFY2(saved >= 20, qPrintable(QString::number(saved)));
     }
     // Review Focus 4.
