@@ -847,6 +847,7 @@ private slots:
         QCOMPARE(ap->wirelessKey, QString("secret123"));
         QCOMPARE(lap->nic().ssid, QString("Lab"));
         QCOMPARE(lap->nic().wirelessKey, QString("secret123"));
+        QVERIFY(!lap->dhcpEnabled()); // the file's static port, not a fresh wireless card's DHCP
         const OwnedState owned = o.import.document->snapshot.value(ap->id());
         QCOMPARE(owned.ssid, QString("Lab"));
         QCOMPARE(owned.wirelessKey, QString("secret123"));
@@ -2020,6 +2021,35 @@ private slots:
                 seen.insert(mac);
             }
         }
+    }
+    // A fresh wireless card starts on DHCP (as in Packet Tracer, stop 4) and is saved so: its
+    // port's DHCP flag is on and the laptop opens as a DHCP client again.
+    void freshWirelessCardSavesOnDhcp()
+    {
+        Topology t;
+        Device *lap = addModel(t, "Laptop-PT", "Lap");
+        QVERIFY(lap);
+        QVERIFY(t.setModule(*lap, 0, "PT-LAPTOP-NM-1W").ok);
+        PtIds ids(7);
+        const PktExport saved = exportPacketTracerFromScratch(t, 0, &m_library, &ids);
+        QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+        QCOMPARE(saved.warnings, QStringList());
+        QCOMPARE(consistencyOf(saved), QStringList());
+        bool found = false;
+        for (const PtPortRef &ref : ptPortNames(*deviceNamed(*saved.document->root, "Lap")->child(u"ENGINE"))) {
+            if (ref.name != "Wireless0")
+                continue;
+            found = true;
+            QCOMPARE(ref.port->textOf(u"PORT_DHCP_ENABLE"), QString("true"));
+            QCOMPARE(ref.port->textOf(u"IP"), QString());
+        }
+        QVERIFY(found);
+        Topology reopened;
+        QVERIFY(importPacketTracerXml(saved.xml, reopened).result.ok);
+        const auto *laptop = dynamic_cast<const Pc *>(deviceNamed(reopened, "Lap"));
+        QVERIFY(laptop);
+        QCOMPARE(laptop->nic().name, QString("Wireless0"));
+        QVERIFY(laptop->dhcpEnabled());
     }
     void hostCardFollows()
     {

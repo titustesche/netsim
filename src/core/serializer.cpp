@@ -626,6 +626,8 @@ static Result build(const QJsonObject &json, Topology &t)
             if (!fitted)
                 return fitted;
         }
+        if (dev->kind() == DeviceKind::Pc)
+            static_cast<Pc *>(dev)->setDhcpEnabled(false); // the file's state ("dhcpClient" below), not a fresh card's
         for (const QJsonValue &moduleValue : d["unsimulatedModules"].toArray()) {
             const QJsonObject m = moduleValue.toObject();
             const int slot = m["slot"].toInt(-1);

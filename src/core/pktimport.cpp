@@ -302,6 +302,7 @@ struct Importer {
             pc.setDhcpEnabled(true); // asks for its address once it is cabled
             return;
         }
+        pc.setDhcpEnabled(false); // the file's state, not a fresh wireless card's DHCP
         const QString ipText = portNode->textOf(u"IP");
         if (!ipText.isEmpty()) {
             const auto address = Ipv4Address::parse(ipText);

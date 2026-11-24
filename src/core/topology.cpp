@@ -354,6 +354,16 @@ Result Topology::setModule(Device &device, int slotIndex, const QString &moduleI
     const Result result = device.setModuleUncabled(slotIndex, moduleId);
     if (result.ok)
         device.unsimulatedModules.remove(slotIndex);
+    // A computer's fresh wireless card starts on DHCP, as in Packet Tracer: its own laptop with
+    // this card (missing_devices.pkt "Laptop0") is a DHCP client, and it turned NetSim's static,
+    // address-less wireless port into one at stop 4. Files and loaders set the state they hold
+    // afterwards.
+    if (result.ok && device.kind() == DeviceKind::Pc) {
+        auto &pc = static_cast<Pc &>(device);
+        const Interface &nic = pc.nic();
+        if (nic.slot == slotIndex && nic.media == PortMedia::Wireless && !nic.hasAddress)
+            pc.setDhcpEnabled(true);
+    }
     m_notifying = outer;
     notifyChanged();
     return result;
