@@ -655,8 +655,12 @@ struct ConfigEditor {
                 if (start < 0)
                     return; // the caller adds blocks the file does not have
                 index = start + 1;
-                // After the nearest line before it that the file has.
-                for (int j = i - 1; j >= 0; --j) {
+                // A new " shutdown" goes last in its block, as Packet Tracer writes it (after
+                // " duplex auto" / " speed auto"); anything else after the nearest line before
+                // it that the file has.
+                if (kind == u"shutdown")
+                    index = blockEnd(start);
+                for (int j = i - 1; j >= 0 && kind != u"shutdown"; --j) {
                     Element *previous = placed.value(now[j], nullptr);
                     if (!previous)
                         previous = find(now[j], claimed);

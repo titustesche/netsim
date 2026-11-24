@@ -845,8 +845,9 @@ private slots:
                                              : QStringList{" no ip address", " shutdown"};
             QCOMPARE(configBlock(*device->child(u"ENGINE"), "interface " + name), std::optional<QStringList>(block));
             QCOMPARE(ref.port->textOf(u"POWER"), QString("false"));
-            for (const char *field : {"IP", "SUBNET", "UP_METHOD"})
+            for (const char *field : {"IP", "SUBNET"})
                 QCOMPARE(ref.port->textOf(QString::fromLatin1(field)), QString());
+            QCOMPARE(ref.port->textOf(u"UP_METHOD"), QString("5")); // as on Packet Tracer's own fitted cards
             if (serial) {
                 QCOMPARE(ref.port->textOf(u"MACADDRESS"), ethernet);
                 QCOMPARE(ref.port->textOf(u"CLOCKRATEFLAG"), QString("true"));

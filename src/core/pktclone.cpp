@@ -933,13 +933,16 @@ void emptyNestedSlots(Element &module)
 }
 
 // Packet Tracer's fresh-card state (design §6, research §7.2): no address, POWER as the model's,
-// serial ports clocking.
+// serial ports clocking, UP_METHOD 5 as on the cards Packet Tracer fitted itself (the library
+// files' 1941/2911/ISR4331 cards and the stop 4 re-save's).
 void resetPorts(Element &module, bool power)
 {
     for (Element *port : module.all(u"PORT")) {
-        for (const char *field : {"IP", "SUBNET", "UP_METHOD"})
+        for (const char *field : {"IP", "SUBNET"})
             if (Element *e = port->child(QString::fromLatin1(field)))
                 e->text.clear();
+        if (Element *e = port->child(u"UP_METHOD"))
+            e->text = QStringLiteral("5");
         if (Element *e = port->child(u"POWER"))
             e->text = power ? QStringLiteral("true") : QStringLiteral("false");
         if (Element *e = port->child(u"CLOCKRATEFLAG"); e && isSerialPort(*port))

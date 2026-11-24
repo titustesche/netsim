@@ -1584,6 +1584,22 @@ private slots:
         mergeRunningConfig(*tight, before, excluded);
         QCOMPARE(lineTexts(*tight), QStringList({"hostname Router", "!", "ip dhcp excluded-address 10.0.0.1", "!", "ip cef", "end"}));
     }
+    // A new " shutdown" goes last in its block, after the kept " duplex auto" / " speed auto", as
+    // Packet Tracer writes it (its PT8200 re-save, STOP 4).
+    void newShutdownGoesLastInItsBlock()
+    {
+        const QStringList file = {"hostname R", "!", "interface GigabitEthernet0/0/0", " no ip address", " duplex auto", " speed auto",
+                                  "!", "end"};
+        const std::vector<ConfigBlock> before = {{"", {"hostname R"}}, {"interface GigabitEthernet0/0/0", {" no ip address"}}};
+        std::vector<ConfigBlock> after = before;
+        after[1].lines << " shutdown";
+        const auto config = configElement(file);
+        QStringList unmatched;
+        mergeRunningConfig(*config, before, after, &unmatched);
+        QCOMPARE(unmatched, QStringList());
+        QCOMPARE(lineTexts(*config), QStringList({"hostname R", "!", "interface GigabitEthernet0/0/0", " no ip address", " duplex auto",
+                                                  " speed auto", " shutdown", "!", "end"}));
+    }
     // An old line the file spells differently stays; the new line of its kind goes after the
     // last line of that kind, so it is the one IOS applies last.
     void mergePlacesNewLinesAfterUnmatchedOnes()
@@ -1879,7 +1895,8 @@ private slots:
         }
     }
     // NetSim's values are written over the fresh card (design §6 step 6): an address on the replaced
-    // card's port, and no clock rate, as NetSim has none, on the card fitted into the empty slot.
+    // card's port, and Packet Tracer's default clock rate (as on its own fitted cards, STOP 4) on
+    // the card fitted into the empty slot.
     void importedRouterTakesACard()
     {
         Opened o;
@@ -1905,11 +1922,18 @@ private slots:
         QVERIFY(serial && serial->hasAddress && serial->adminUp);
         QCOMPARE(serial->address, ip("192.168.5.1"));
         QCOMPARE(serial->prefix, 30);
-        QCOMPARE(serial->clockRate, quint32(0));
+        QCOMPARE(serial->clockRate, quint32(2000000));
+        QCOMPARE(gateway->interface("Serial0/1/0")->clockRate, quint32(2000000));
         const QStringList lines = configLines(saved, "r");
         const int block = int(lines.indexOf("interface Serial0/1/0"));
         QVERIFY(block >= 0);
-        QCOMPARE(lines.mid(block, 4), QStringList({"interface Serial0/1/0", " no ip address", " shutdown", "!"}));
+        QCOMPARE(lines.mid(block, 5), QStringList({"interface Serial0/1/0", " no ip address", " clock rate 2000000", " shutdown", "!"}));
+        for (const PtPortRef &ref : ptPortNames(*deviceElement(saved, "r")->child(u"ENGINE"))) {
+            if (ref.name.startsWith("Serial")) {
+                QCOMPARE(ref.port->textOf(u"CLOCKRATEFLAG"), QString("true"));
+                QCOMPARE(ref.port->textOf(u"CLOCKRATE"), QString("2000000"));
+            }
+        }
         QCOMPARE(ownedState(*gateway).config, ownedState(*o.router).config);
     }
     void removingAModuleRemovesItsBlocksAndCables()

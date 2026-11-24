@@ -353,6 +353,10 @@ private slots:
         QCOMPARE(named(r1, "Serial0/1/0").media, PortMedia::Serial);
         QCOMPARE(named(r1, "GigabitEthernet0/0/0").media, PortMedia::Fiber);
         QVERIFY(!named(r1, "Serial0/1/0").adminUp);
+        // Packet Tracer 9.0.1's own fitted serial cards clock at 2000000 (STOP 4); Ethernet ports have none.
+        QCOMPARE(named(r1, "Serial0/1/0").clockRate, quint32(2000000));
+        QCOMPARE(named(r1, "Serial0/1/1").clockRate, quint32(2000000));
+        QCOMPARE(named(r1, "GigabitEthernet0/0/0").clockRate, quint32(0));
         QCOMPARE(r1->moduleInSlot(1), QString("HWIC-2T"));
 
         QCOMPARE(t.setModule(*r1, 4, "HWIC-2T").error, QString("2911 has no slot 4"));
