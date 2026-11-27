@@ -749,7 +749,7 @@ private slots:
         QVERIFY(l.topo.imported());
         QVERIFY(!l.topo.dirty());
         QCOMPARE(l.topo.fileName(), QString("lab.pkt"));
-        QCOMPARE(l.topo.fileFormat(), QString("pkt"));
+        QVERIFY(!l.topo.needsNewName());
         QCOMPARE(l.topo.importWarnings().size(), 1);
         QCOMPARE(l.topo.importWarnings()[0], QString("Net is a Cloud-PT, which NetSim keeps but does not simulate yet"));
         DeviceObject *alice = qobject_cast<DeviceObject *>(l.topo.devices()[0]);
@@ -819,7 +819,7 @@ private slots:
         const QUrl url = QUrl::fromLocalFile(path);
         Lab l;
         QCOMPARE(l.topo.load(url), QString());
-        QCOMPARE(l.topo.fileFormat(), QString("pkt"));
+        QVERIFY(!l.topo.needsNewName());
         QCOMPARE(qobject_cast<DeviceObject *>(l.topo.devices()[0])->setName("Carol"), QString());
         QVERIFY(l.topo.dirty());
         QCOMPARE(l.topo.save(url), QString());
@@ -844,7 +844,7 @@ private slots:
         const QString path = writePkt(dir, "lab.pkt", pktXml());
         Lab l;
         QCOMPARE(l.topo.load(QUrl::fromLocalFile(path)), QString());
-        QCOMPARE(l.topo.fileFormat(), QString("pkt"));
+        QVERIFY(!l.topo.needsNewName());
         for (const QString &name : {"lab.netsim.json", "lab.json", "lab.pka", "lab"}) {
             QCOMPARE(l.topo.save(QUrl::fromLocalFile(dir.filePath(name))), QString("NetSim saves Packet Tracer files (.pkt)"));
             QVERIFY(!QFileInfo::exists(dir.filePath(name)));
@@ -862,7 +862,6 @@ private slots:
         const int router = topo.addDevice("2911", 300, 100);
         const int pc = topo.addDevice("PC-PT", 100, 100);
         QCOMPARE(topo.connectDevices(router, pc), QString());
-        QCOMPARE(topo.fileFormat(), QString("pkt"));
         QVERIFY(!topo.needsNewName());
         const QString path = dir.filePath("lab.pkt");
         QCOMPARE(topo.save(QUrl::fromLocalFile(path)), QString());

@@ -45,7 +45,7 @@ int main(int argc, char *argv[])
     parser.setApplicationDescription("Network simulator");
     parser.addHelpOption();
     parser.addVersionOption();
-    parser.addPositionalArgument("file", "Network file to open (*.netsim.json)", "[file]");
+    parser.addPositionalArgument("file", "Packet Tracer file to open (*.pkt)", "[file]");
     // Developer option: renders the window to an image and exits. Used to check the UI
     // without a display; "--eval" runs a line of JavaScript on the window first.
     QCommandLineOption shotOption("screenshot", "Save a screenshot of the window and exit.", "png");

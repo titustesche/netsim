@@ -34,8 +34,6 @@ class TopologyController : public QObject {
     Q_PROPERTY(QStringList importWarnings READ importWarnings NOTIFY fileChanged)
     // True when the open network came from a Packet Tracer file and has not been saved since.
     Q_PROPERTY(bool imported READ imported NOTIFY fileChanged)
-    // Always "pkt": Packet Tracer files are NetSim's only format.
-    Q_PROPERTY(QString fileFormat READ fileFormat NOTIFY fileChanged)
     // True after opening a file from an older Packet Tracer version until it is saved: Save asks
     // for a new name, so the original is kept (design §9.3).
     Q_PROPERTY(bool needsNewName READ needsNewName NOTIFY fileChanged)
@@ -61,7 +59,6 @@ public:
     bool dirty() const { return m_dirty; }
     QStringList importWarnings() const { return m_importWarnings; }
     bool imported() const { return m_imported; }
-    QString fileFormat() const { return QStringLiteral("pkt"); }
     bool needsNewName() const { return m_needsNewName; }
     QStringList saveWarnings() const { return m_saveWarnings; }
 

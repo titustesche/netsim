@@ -356,19 +356,17 @@ ApplicationWindow {
     function openFile() { guarded(() => openDialog.open()) }
     function saveFile(then) {
         saveDialog.then = then || null
-        if (currentFile.toString() !== "")
+        if (currentFile.toString() !== "" && !topology.needsNewName)
             doSave(currentFile)
         else
             saveDialog.open()
     }
     function saveFileAs() { saveDialog.then = null; saveDialog.open() }
-    function pickSaveFormat() { saveDialog.selectedNameFilter.index = topology.fileFormat === "pkt" ? 1 : 0 }
     property url currentFile: ""
     function doSave(url) {
         let target = url
-        const lower = target.toString().toLowerCase()
-        if (!lower.endsWith(".json") && !lower.endsWith(".pkt"))
-            target = Qt.url(target.toString() + (saveDialog.selectedNameFilter.index === 1 ? ".pkt" : ".netsim.json"))
+        if (!target.toString().toLowerCase().endsWith(".pkt"))
+            target = Qt.url(target.toString() + ".pkt")
         const error = topology.save(target)
         if (error !== "") {
             errorDialog.text = error
@@ -414,7 +412,7 @@ ApplicationWindow {
         id: openDialog
         title: "Open network"
         fileMode: FileDialog.OpenFile
-        nameFilters: ["Networks and Packet Tracer files (*.netsim.json *.json *.pkt *.pka)", "All files (*)"]
+        nameFilters: ["Packet Tracer files (*.pkt *.pka)", "All files (*)"]
         onAccepted: app.doOpen(selectedFile)
     }
     FileDialog {
@@ -422,8 +420,7 @@ ApplicationWindow {
         property var then: null
         title: "Save network"
         fileMode: FileDialog.SaveFile
-        nameFilters: ["NetSim network (*.netsim.json)", "Packet Tracer (*.pkt)"]
-        onVisibleChanged: if (visible) app.pickSaveFormat()
+        nameFilters: ["Packet Tracer (*.pkt)"]
         onAccepted: app.doSave(selectedFile)
     }
     // Result of importing a Packet Tracer file
@@ -432,7 +429,7 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: Math.min(620, app.width - 80)
         modal: true
-        title: topology.imported ? "Packet Tracer file imported" : "Network file updated"
+        title: "Packet Tracer file imported"
         standardButtons: Dialog.Ok
         background: Rectangle { radius: Theme.radius + 2; color: Theme.surface; border.color: Theme.border; border.width: 1 }
         contentItem: Column {
@@ -442,12 +439,9 @@ ApplicationWindow {
                 wrapMode: Text.WordWrap
                 color: Theme.text
                 font.pixelSize: Theme.fontSize
-                text: topology.imported
-                      ? topology.devices.length + " devices and " + topology.links.length + " cables were opened. "
-                        + (topology.fileFormat === "pkt" ? "Save writes your changes back to the Packet Tracer file."
-                                                         : "Save stores this network as a new file.")
-                      : "This file was saved by an older version of NetSim, whose models are now Packet Tracer's. "
-                        + "Save writes it in the new format."
+                text: topology.devices.length + " devices and " + topology.links.length + " cables were opened. "
+                      + (!topology.needsNewName ? "Save writes your changes back to the Packet Tracer file."
+                                                : "Save stores this network as a new file.")
             }
             Text {
                 visible: topology.importWarnings.length > 0
@@ -494,7 +488,7 @@ ApplicationWindow {
         id: aboutDialog
         title: "About NetSim"
         text: "NetSim " + Qt.application.version
-        informativeText: "A network simulator for learning: build a topology, configure it, and watch the packets.\n\nOpens Cisco Packet Tracer files (.pkt)."
+        informativeText: "A network simulator for learning: build a topology, configure it, and watch the packets.\n\nOpens and saves Cisco Packet Tracer files (.pkt)."
         buttons: MessageDialog.Ok
     }
     MessageDialog {
