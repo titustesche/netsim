@@ -2050,6 +2050,10 @@ private slots:
         QVERIFY(laptop);
         QCOMPARE(laptop->nic().name, QString("Wireless0"));
         QVERIFY(laptop->dhcpEnabled());
+        // No access point: no address, as Packet Tracer 9.0.1 shows this laptop (stop 4 re-check).
+        QVERIFY(reopened.sim().runUntilIdle());
+        QCOMPARE(laptop->dhcp().state(), DhcpClient::Idle);
+        QVERIFY(!laptop->nic().hasAddress);
     }
     void hostCardFollows()
     {

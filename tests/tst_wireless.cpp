@@ -65,8 +65,8 @@ private slots:
         QCOMPARE(pc->nic().media, PortMedia::Copper);
     }
     // A fresh wireless card starts on DHCP, as in Packet Tracer (its own laptop with this card,
-    // missing_devices.pkt "Laptop0", and its re-save of NetSim's static one at stop 4). With no
-    // DHCP server it ends up on a 169.254.x.x address, as Packet Tracer's did.
+    // missing_devices.pkt "Laptop0", and its re-save of NetSim's static one at stop 4). Associated
+    // with an access point but with no DHCP server, it ends up on a 169.254.x.x address.
     void freshWirelessCardStartsOnDhcp()
     {
         Topology t;
@@ -91,6 +91,59 @@ private slots:
         QVERIFY(!laptop->dhcpEnabled());
         QVERIFY(t.setModule(*laptop, 0, "PT-LAPTOP-NM-1W").ok);
         QVERIFY(laptop->dhcpEnabled());
+    }
+    // A wireless port that is not associated with an access point has no address and sends no DHCP
+    // request, as in Packet Tracer 9.0.1: its laptop with a fresh wireless card and no access point
+    // shows no address (stop 4 re-check; its save keeps the port's IP empty, as on every wireless
+    // host without an access point in the library files). Once associated it asks for one.
+    void wirelessPortWithoutAccessPointGetsNoAddress()
+    {
+        Topology t;
+        Pc *laptop = static_cast<Pc *>(t.addDevice(*findModel("Laptop-PT"), 100, 0));
+        QVERIFY(t.setModule(*laptop, 0, "PT-LAPTOP-NM-1W").ok);
+        QVERIFY(laptop->dhcpEnabled());
+        const auto sentByLaptop = [&] {
+            int n = 0;
+            for (const TraceEntry &e : t.sim().traceLog())
+                n += e.deviceId == laptop->id() ? 1 : 0;
+            return n;
+        };
+        const auto unaddressed = [&] {
+            QVERIFY(!laptop->nic().link);
+            QVERIFY(!laptop->nic().isUp());
+            QCOMPARE(laptop->dhcp().state(), DhcpClient::Idle);
+            QVERIFY(!laptop->nic().hasAddress);
+            QCOMPARE(sentByLaptop(), 0);
+        };
+        QVERIFY(t.sim().runUntilIdle());
+        unaddressed();
+        if (QTest::currentTestFailed())
+            return;
+
+        // A network name, still no access point.
+        laptop->nic().ssid = "Default";
+        t.notifyChanged();
+        QVERIFY(t.sim().runUntilIdle());
+        unaddressed();
+        if (QTest::currentTestFailed())
+            return;
+
+        // An access point offering it: associated, no DHCP server, so 169.254.x.x.
+        AccessPoint *ap = accessPoint(t, 0, 0);
+        t.notifyChanged();
+        QVERIFY(laptop->nic().link);
+        QVERIFY(t.sim().runUntilIdle());
+        QCOMPARE(laptop->dhcp().state(), DhcpClient::Failed);
+        QVERIFY(laptop->nic().hasAddress);
+        QCOMPARE(laptop->nic().address.value() >> 16, quint32(0xA9FE));
+        QVERIFY(sentByLaptop() > 0);
+
+        // The access point gone: the address goes too.
+        t.removeDevice(ap->id());
+        QVERIFY(t.sim().runUntilIdle());
+        QVERIFY(!laptop->nic().link);
+        QCOMPARE(laptop->dhcp().state(), DhcpClient::Idle);
+        QVERIFY(!laptop->nic().hasAddress);
     }
     void associatesBySsidKeyAndRange()
     {
