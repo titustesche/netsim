@@ -17,6 +17,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
 #include <QTemporaryDir>
 #include <tuple>
 
@@ -770,6 +771,290 @@ static QStringList cablesOf(const Topology &t)
                       .arg(link->a->device->name, link->a->name, link->b->device->name, link->b->name, cableTypeName(link->type));
     cables.sort();
     return cables;
+}
+
+// ---- the Packet Tracer stops' lab edits (round 3, stop 5) ----
+// Runs `lines` in IOS configuration mode; returns the errors IOS printed.
+static QString iosErrors(Device &device, const QStringList &lines)
+{
+    IosSession s(device);
+    QString text;
+    s.onOutput = [&](const QString &t) { text += t; };
+    for (const QString &line : QStringList{"enable", "configure terminal"} + lines + QStringList{"end"})
+        s.execute(line);
+    // IOS reports errors as "% ..." or "%Error ..."; "%LINK-5-CHANGED" and the like are news.
+    QStringList errors;
+    for (const QString &line : text.split('\n')) {
+        if (line.startsWith("% ") || line.startsWith("%Error"))
+            errors << line;
+    }
+    return errors.join('\n');
+}
+// What round 3 checks in Greifswald_Rostock_Putbus.pkt (rounds 1 and 2 did not): hostname, umlaut
+// name, description, interface state, clock rate, routes, DHCP relay, a new serial cable.
+struct GreifswaldEdits {
+    QStringList description; // one line per edit, for the README
+    QStringList esw;         // the HWIC-4ESW ports (NetSim does not simulate the card), left alone
+    QList<Router *> routers;
+    Router *hub = nullptr; // the router edited
+    QString oldName;
+    Interface *lan = nullptr, *dce = nullptr;
+    bool newCable = false;
+};
+static void editGreifswald(Topology &t, const PktDocument &doc, GreifswaldEdits *e)
+{
+    const auto inDocument = [&](const Device *x) { return doc.device(doc.deviceRef.value(x->id())) != nullptr; };
+    for (const auto &x : t.devices()) {
+        auto *router = dynamic_cast<Router *>(x.get());
+        if (router && x->kind() == DeviceKind::Router && inDocument(router))
+            e->routers << router;
+    }
+    QVERIFY(!e->routers.isEmpty());
+    const auto serials = [](const Device &d, bool cabled) {
+        QList<Interface *> found;
+        for (const auto &p : d.interfaces()) {
+            if (p->media == PortMedia::Serial && !p->isVirtual() && bool(p->link) == cabled)
+                found << p.get();
+        }
+        return found;
+    };
+    // The router with the most serial cables is the one edited.
+    Router *hub = e->routers.first();
+    for (Router *r : e->routers) {
+        if (serials(*r, true).size() > serials(*hub, true).size())
+            hub = r;
+    }
+    e->hub = hub;
+    // Its ports of a module NetSim does not simulate (HWIC-4ESW) stay exactly as they are.
+    for (Router *r : e->routers) {
+        for (const auto &p : r->interfaces()) {
+            if (p->media == PortMedia::Other && p->slot >= 0)
+                e->esw << QString("%1 %2 (%3, %4)").arg(r->name, p->name, r->unsimulatedModule(p->slot), p->link ? "cabled" : "no cable");
+        }
+    }
+    QStringList &d = e->description;
+    e->oldName = hub->name;
+    const QString oldHostname = hub->hostname;
+    hub->name = "Rügen-R1";
+    QCOMPARE(iosErrors(*hub, {"hostname Ruegen-R1"}), QString());
+    d << QString("Router \"%1\" (%2): display name \"%1\" -> \"Rügen-R1\"; IOS hostname \"%3\" -> \"Ruegen-R1\" (hostname line and "
+                 "SYS_NAME; NetSim's hostname command, like IOS, takes no umlaut)")
+             .arg(e->oldName, hub->model().id, oldHostname);
+    // An address, a description and "no shutdown" on its first cabled Ethernet port.
+    Interface *lan = nullptr;
+    for (const auto &p : hub->interfaces()) {
+        if (!lan && p->media == PortMedia::Copper && !p->isVirtual() && p->link && p->slot < 0)
+            lan = p.get();
+    }
+    QVERIFY(lan);
+    e->lan = lan;
+    const Ipv4Network lanNet(Ipv4Address::parse("10.31.0.0").value(), 24);
+    for (const auto &x : t.devices()) {
+        for (const auto &p : x->interfaces())
+            QVERIFY2(!(p->hasAddress && p->network().contains(lanNet.address())), "10.31.0.0/24 is in use in the file");
+    }
+    const QString lanBefore = QString("%1, %2").arg(lan->hasAddress ? lan->address.toString() + "/" + QString::number(lan->prefix) : "no address",
+                                                   lan->adminUp ? "enabled" : "shut down");
+    QCOMPARE(iosErrors(*hub, {"interface " + lan->name, "ip address 10.31.0.1 255.255.255.0", "description LAN Rügen", "no shutdown",
+                              "ip helper-address 10.31.0.250"}),
+             QString());
+    QVERIFY(lan->hasAddress && lan->adminUp && lan->description == "LAN Rügen" && lan->hasHelper);
+    d << QString("  %1 (to %2 %3): %4 -> ip address 10.31.0.1 255.255.255.0, enabled (no shutdown), description \"LAN Rügen\", "
+                 "ip helper-address 10.31.0.250")
+             .arg(lan->name, lan->peer()->device->name, lan->peer()->name, lanBefore);
+    // A serial port where this router is the DCE end of its cable: clock rate 64000.
+    Interface *dce = nullptr;
+    for (Interface *p : serials(*hub, true)) {
+        const ptxml::Element *link = doc.link(doc.linkKey.value(p->link->id));
+        const ptxml::Element *cable = link ? link->child(u"CABLE") : nullptr;
+        if (!dce && cable && cable->textOf(u"DCEDEV") == doc.deviceRef.value(hub->id()) && cable->textOf(u"DCEPORT") == p->name)
+            dce = p;
+    }
+    QVERIFY2(dce, "no serial DCE end on the edited router");
+    e->dce = dce;
+    const quint32 oldRate = dce->clockRate;
+    QCOMPARE(iosErrors(*hub, {"interface " + dce->name, "clock rate 64000"}), QString());
+    QCOMPARE(dce->clockRate, quint32(64000));
+    d << QString("  %1 (DCE end of the serial cable to %2 %3): clock rate %4 -> 64000")
+             .arg(dce->name, dce->peer()->device->name, dce->peer()->name, oldRate ? QString::number(oldRate) : "none");
+    // Routes: one added and one exact-form route removed, or two added when it has none.
+    const std::vector<Route> routes = hub->staticRoutes();
+    if (!routes.empty()) {
+        const Route gone = routes.front();
+        QCOMPARE(iosErrors(*hub, {QString("no ip route %1 %2 %3").arg(gone.network.address().toString(), gone.network.mask().toString(),
+                                                                       gone.nextHop.toString()),
+                                  "ip route 10.32.0.0 255.255.255.0 10.31.0.2"}),
+                 QString());
+        d << QString("  ip route %1 %2 %3 removed; ip route 10.32.0.0 255.255.255.0 10.31.0.2 added")
+                 .arg(gone.network.address().toString(), gone.network.mask().toString(), gone.nextHop.toString());
+    } else {
+        QCOMPARE(iosErrors(*hub, {"ip route 10.32.0.0 255.255.255.0 10.31.0.2", "ip route 10.33.0.0 255.255.255.0 10.31.0.3"}), QString());
+        QCOMPARE(hub->staticRoutes().size(), size_t(2));
+        d << "  the router had no static route to remove: two added, ip route 10.32.0.0 255.255.255.0 10.31.0.2 and "
+             "ip route 10.33.0.0 255.255.255.0 10.31.0.3";
+    }
+    // An unused interface shut down, where there is an enabled one.
+    Interface *unused = nullptr;
+    for (Router *r : e->routers) {
+        for (const auto &p : r->interfaces()) {
+            if (!unused && !p->link && p->adminUp && !p->isVirtual() && p->media != PortMedia::Other && p.get() != lan && p.get() != dce)
+                unused = p.get();
+        }
+    }
+    if (unused) {
+        QCOMPARE(iosErrors(*unused->device, {"interface " + unused->name, "shutdown"}), QString());
+        d << QString("Router \"%1\": unused %2 enabled -> shut down").arg(unused->device->name, unused->name);
+    } else {
+        d << "Shutting down an unused interface: not possible here, every unused router interface in the file is already shut "
+             "down (the \"no shutdown\" direction is covered by the LAN port above)";
+    }
+    // A serial cable between two other routers' free serial ports.
+    Interface *serialA = nullptr, *serialB = nullptr;
+    for (Router *r : e->routers) {
+        const QList<Interface *> free = serials(*r, false);
+        if (free.isEmpty() || (serialA && serialA->device == r))
+            continue;
+        if (!serialA)
+            serialA = free.first();
+        else if (!serialB)
+            serialB = free.first();
+    }
+    if (serialA && serialB) {
+        const Result cabled = t.connect(*serialA, *serialB, CableType::Serial);
+        QVERIFY2(cabled.ok, qPrintable(cabled.error));
+        e->newCable = true;
+        d << QString("New serial cable: %1 %2 (DCE end) - %3 %4 (a new LINK with DCEDEV/DCEPORT naming %1 %2)")
+                 .arg(serialA->device->name, serialA->name, serialB->device->name, serialB->name);
+    } else {
+        d << "New serial cable: not possible, no two routers have a free serial port";
+    }
+    t.sim().runUntilIdle();
+}
+// The Greifswald edits read back from the saved file: the edits there, the module NetSim does not
+// simulate and its ports untouched, every other device and cable still there.
+static void checkGreifswaldEdits(const GreifswaldEdits &e, const PktDocument &doc, const PktExport &saved)
+{
+    Topology again;
+    const PktImport reread = importPacketTracerXml(saved.xml, again);
+    QVERIFY2(reread.result.ok, qPrintable(reread.result.error));
+    Router *back = nullptr;
+    for (const auto &x : again.devices()) {
+        if (x->name == "Rügen-R1")
+            back = dynamic_cast<Router *>(x.get());
+    }
+    QVERIFY(back);
+    QCOMPARE(back->hostname, QString("Ruegen-R1"));
+    QCOMPARE(back->interface(e.lan->name)->address, ip("10.31.0.1"));
+    QCOMPARE(back->interface(e.lan->name)->description, QString("LAN Rügen"));
+    QVERIFY(back->interface(e.lan->name)->hasHelper);
+    QCOMPARE(back->interface(e.dce->name)->clockRate, quint32(64000));
+    QCOMPARE(back->staticRoutes().size(), e.hub->staticRoutes().size());
+    QStringList eswAgain;
+    for (const auto &x : again.devices()) {
+        for (const auto &p : x->interfaces()) {
+            if (x->kind() == DeviceKind::Router && p->media == PortMedia::Other && p->slot >= 0)
+                eswAgain << QString("%1 %2 (%3, %4)").arg(x->name == "Rügen-R1" ? e.oldName : x->name, p->name,
+                                                          x->unsimulatedModule(p->slot), p->link ? "cabled" : "no cable");
+        }
+    }
+    QCOMPARE(eswAgain, e.esw);
+    for (const Router *r : e.routers) {
+        const QString ref = doc.deviceRef.value(r->id());
+        QStringList before = configLines(*doc.root, ref), after = configLines(*saved.document->root, ref);
+        const auto eswBlocks = [](const QStringList &lines) {
+            QStringList found;
+            bool in = false;
+            for (const QString &line : lines) {
+                if (!line.startsWith(' '))
+                    in = line.startsWith("interface FastEthernet0/1/");
+                if (in)
+                    found << line;
+            }
+            return found;
+        };
+        QCOMPARE(eswBlocks(after), eswBlocks(before));
+    }
+    QCOMPARE(countAll(*saved.document->root, u"DEVICE"), countAll(*doc.root, u"DEVICE"));
+    QCOMPARE(countAll(*saved.document->root, u"LINK"), countAll(*doc.root, u"LINK") + (e.newCable ? 1 : 0));
+}
+// AB11 Routing.pkt saved twice: its first computer with a static address and a gateway set to DHCP,
+// then that save opened again and the computer set back to its address.
+struct Ab11DhcpToStatic {
+    QString pcName;
+    Ipv4Address address, gateway;
+    int prefix = 0;
+    QByteArray original, step, last; // the decoded file, the first save (DHCP), the second (static again)
+};
+static void ab11DhcpToStatic(const QByteArray &ab11File, Ab11DhcpToStatic *out)
+{
+    Topology first;
+    const PktImport opened = importPacketTracerFile(ab11File, first);
+    QVERIFY2(opened.result.ok, qPrintable(opened.result.error));
+    first.sim().runUntilIdle();
+    Pc *pc = nullptr;
+    for (const auto &x : first.devices()) {
+        auto *candidate = dynamic_cast<Pc *>(x.get());
+        if (!pc && candidate && !candidate->dhcpEnabled() && candidate->nic().hasAddress && candidate->hasGateway
+            && opened.document->device(opened.document->deviceRef.value(candidate->id())))
+            pc = candidate;
+    }
+    QVERIFY2(pc, "no computer with a static address in AB11");
+    out->pcName = pc->name;
+    out->address = pc->nic().address;
+    out->gateway = pc->gateway;
+    out->prefix = pc->nic().prefix;
+    pc->setDhcpEnabled(true);
+    first.sim().runUntilIdle();
+    const PktExport step = exportPacketTracer(first, *opened.document);
+    QVERIFY2(step.result.ok, qPrintable(step.result.error));
+    QCOMPARE(step.warnings, QStringList());
+    const ptxml::Element *stepPort = pcPort(step, opened.document->deviceRef.value(pc->id()));
+    QCOMPARE(stepPort->textOf(u"UP_METHOD"), QString("1"));
+    // The first save opened again, the computer set back to its address.
+    Topology second;
+    const PktImport reopened = importPacketTracerXml(step.xml, second);
+    QVERIFY2(reopened.result.ok, qPrintable(reopened.result.error));
+    Pc *same = nullptr;
+    for (const auto &x : second.devices()) {
+        if (x->name == out->pcName)
+            same = dynamic_cast<Pc *>(x.get());
+    }
+    QVERIFY(same && same->dhcpEnabled());
+    same->setDhcpEnabled(false);
+    QVERIFY(same->setAddress(out->address, out->prefix).ok);
+    QVERIFY(same->setGateway(out->gateway).ok);
+    second.sim().runUntilIdle();
+    const PktExport last = exportPacketTracer(second, *reopened.document);
+    QVERIFY2(last.result.ok, qPrintable(last.result.error));
+    QCOMPARE(last.warnings, QStringList());
+    const ptxml::Element *finalPort = pcPort(last, reopened.document->deviceRef.value(same->id()));
+    QCOMPARE(finalPort->textOf(u"UP_METHOD"), QString("5"));
+    QCOMPARE(finalPort->textOf(u"PORT_DHCP_ENABLE"), QString("false"));
+    QVERIFY(decodePktFile(ab11File, &out->original).ok);
+    out->step = step.xml;
+    out->last = last.xml;
+}
+// Writes `xml` as a Packet Tracer file at `path`, opens it again and returns its consistency
+// problems; an unedited save of the reopened file must leave it as it is.
+static void writeAndReopen(const QString &path, const QByteArray &xml, PtTemplateLibrary &library, QStringList *problems)
+{
+    // A new file in place of the old one: overwriting a file just written to a synced folder (the
+    // user's Desktop) can time out.
+    QSaveFile file(path);
+    QVERIFY2(file.open(QIODevice::WriteOnly), qPrintable(path + ": " + file.errorString()));
+    QVERIFY2(file.write(encodePktFile(xml)) > 0 && file.commit(), qPrintable(path + ": " + file.errorString()));
+    QByteArray written;
+    QVERIFY(readAll(path, &written));
+    Topology reopened;
+    const PktImport again = importPacketTracerFile(written, reopened);
+    QVERIFY2(again.result.ok, qPrintable(again.result.error));
+    reopened.sim().runUntilIdle();
+    *problems = ptConsistencyProblems(*again.document->root);
+    const PktExport resaved = exportPacketTracer(reopened, *again.document, 0, &library);
+    QVERIFY2(resaved.result.ok, qPrintable(resaved.result.error));
+    QString error;
+    QCOMPARE(ptxml::diffPktFiles(written, resaved.xml, &error), QString());
+    QVERIFY2(error.isEmpty(), qPrintable(error));
 }
 
 class TestPktExport : public QObject {
@@ -3148,27 +3433,6 @@ private slots:
         PtTemplateLibrary library({QString(NETSIM_SOURCE_DIR) + "/resources/pt-library"});
         const QString dir = QDir(out).filePath("4-modules");
         QVERIFY(QDir().mkpath(dir));
-        // Writes the file, opens it again and returns its consistency problems; an unedited save of
-        // the reopened file must leave it as it is.
-        const auto writeAndReopen = [&](const QString &name, const QByteArray &xml, QStringList *problems) {
-            const QByteArray bytes = encodePktFile(xml);
-            QFile file(QDir(dir).filePath(name));
-            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
-            QVERIFY(file.write(bytes) > 0);
-            file.close();
-            QByteArray written;
-            QVERIFY(readAll(file.fileName(), &written));
-            Topology reopened;
-            const PktImport again = importPacketTracerFile(written, reopened);
-            QVERIFY2(again.result.ok, qPrintable(again.result.error));
-            reopened.sim().runUntilIdle();
-            *problems = ptConsistencyProblems(*again.document->root);
-            const PktExport resaved = exportPacketTracer(reopened, *again.document, 0, &library);
-            QVERIFY2(resaved.result.ok, qPrintable(resaved.result.error));
-            QString error;
-            QCOMPARE(ptxml::diffPktFiles(written, resaved.xml, &error), QString());
-            QVERIFY2(error.isEmpty(), qPrintable(error));
-        };
         const auto cli = [](Device &device, const QStringList &lines) {
             IosSession s(device);
             for (const QString &line : QStringList{"enable", "configure terminal"} + lines + QStringList{"end"})
@@ -3209,7 +3473,7 @@ private slots:
             QCOMPARE(saved.warnings, QStringList());
             QCOMPARE(consistencyOf(saved), QStringList());
             QStringList problems;
-            writeAndReopen("module-fits.pkt", saved.xml, &problems);
+            writeAndReopen(QDir(dir).filePath("module-fits.pkt"), saved.xml, library, &problems);
             if (QTest::currentTestFailed())
                 return;
             QCOMPARE(problems, QStringList());
@@ -3248,7 +3512,7 @@ private slots:
             };
             QCOMPARE(added(consistencyOf(saved)), QStringList());
             QStringList problems;
-            writeAndReopen("greifswald-one-esw-removed.pkt", saved.xml, &problems);
+            writeAndReopen(QDir(dir).filePath("greifswald-one-esw-removed.pkt"), saved.xml, library, &problems);
             if (QTest::currentTestFailed())
                 return;
             QCOMPARE(added(problems), QStringList());
@@ -3268,6 +3532,246 @@ private slots:
             "   where the HWIC-4ESW was; the other routers keep theirs; nothing else changed.\n"
             "Pass = everything above is true and Packet Tracer repaired nothing (no card missing, no port renamed).\n"
             "Then Save As \"module-fits-pt.pkt\" and \"greifswald-one-esw-removed-pt.pkt\" here and tell Claude \"stop 4 passed\" (or what you saw).\n").toUtf8());
+    }
+    // Developer: PKT_ROUND4_OUT (a directory), PKT_AB11 and PKT_GREIFSWALD write 5-lab/ for the user's Packet
+    // Tracer check (stop 5): netsim-lab.pkt (every model the library holds, two racks, wireless, a pinging
+    // chain, saved from scratch), netsim-lab-wireless-changed.pkt (that file opened again, SSID and key
+    // changed), greifswald-esw-kept.pkt and ab11-dhcp-to-static.pkt (round 3's edits) and README.txt. Each
+    // file is opened again: it imports, is consistent, and an unedited save changes nothing. Runs outside
+    // ctest, so it loads the library from the source tree. The labs are only read.
+    void prepareStop5()
+    {
+        const QString out = qEnvironmentVariable("PKT_ROUND4_OUT"), ab11 = qEnvironmentVariable("PKT_AB11"),
+                      greifswald = qEnvironmentVariable("PKT_GREIFSWALD");
+        if (out.isEmpty() || ab11.isEmpty() || greifswald.isEmpty())
+            QSKIP("set PKT_ROUND4_OUT, PKT_AB11 and PKT_GREIFSWALD");
+        PtTemplateLibrary library({QString(NETSIM_SOURCE_DIR) + "/resources/pt-library"});
+        const QString dir = QDir(out).filePath("5-lab");
+        QVERIFY(QDir().mkpath(dir));
+        const QString labPath = QDir(dir).filePath("netsim-lab.pkt");
+        // The problems a saved file adds to those its original had.
+        const auto added = [](const QStringList &problems, const QStringList &existing) {
+            QStringList found;
+            for (const QString &problem : problems) {
+                if (!existing.contains(problem))
+                    found << problem;
+            }
+            return found;
+        };
+        // (a) from scratch: every model the library holds, named after its model
+        QStringList extraSwitches; // the rack's filling, when the models alone do not fill it
+        {
+            Topology t;
+            int rackDevices = 0, rackUnits = 0, i = 0;
+            const auto add = [&](const QString &model, const QString &name) {
+                Device *dev = addModel(t, model, name, 100 + (i % 10) * 130, 100 + (i / 10) * 130);
+                ++i;
+                const DeviceModel *found = findModel(model);
+                const auto tpl = found ? library.deviceTemplate(found->ptType, model) : std::nullopt;
+                if (dev && tpl && tpl->containerKind == PtContainerKind::Rack) {
+                    ++rackDevices;
+                    rackUnits += library.rackHeight(model);
+                }
+                return dev;
+            };
+            for (const DeviceModel &model : deviceModels()) {
+                // Laptop-PT is Laptop1 and Laptop2 below; the access point named after its model is the lab's.
+                if (model.inPtLibrary && model.id != "Laptop-PT")
+                    QVERIFY2(add(model.id, model.id), qPrintable(model.id));
+            }
+            Device *ie3400 = deviceNamed(t, "IE-3400");
+            QVERIFY(deviceNamed(t, "3650-24PS") && deviceNamed(t, "IE-9320") && ie3400);
+            // UNVERIFIED (design §4): a second IE-3400 gets an Industrial Control Panel of its own; the user
+            // reports where Packet Tracer shows it.
+            QVERIFY(add("IE-3400", "IE-3400-2"));
+            // Enough rack devices for the first rack to fill up (design §4): the next one starts a second rack.
+            for (int n = 2; rackDevices < 16 || rackUnits < library.rackCapacity(); ++n) {
+                extraSwitches << QString("2960-24TT-%1").arg(n);
+                QVERIFY(add("2960-24TT", extraSwitches.last()));
+            }
+            // A hub with a seventh port.
+            Device *hub = deviceNamed(t, "Hub-PT");
+            QVERIFY(hub);
+            QVERIFY(t.setModule(*hub, 6, "PT-REPEATER-NM-1CFE").ok);
+            QCOMPARE(portNamesOf(*hub).size(), qsizetype(7));
+            // A wireless network: the access point named after its model and Laptop1, apart from the rest.
+            auto *ap = dynamic_cast<AccessPoint *>(deviceNamed(t, "AccessPoint-PT"));
+            QVERIFY(ap);
+            ap->x = 300;
+            ap->y = 1500;
+            ap->setWireless("NetSimLab", "lab12345");
+            auto *laptop1 = dynamic_cast<Pc *>(addModel(t, "Laptop-PT", "Laptop1", 450, 1500));
+            QVERIFY(laptop1);
+            QVERIFY(t.setModule(*laptop1, 0, "PT-LAPTOP-NM-1W").ok);
+            laptop1->nic().ssid = "NetSimLab";
+            laptop1->nic().wirelessKey = "lab12345";
+            // An access point left at NetSim's defaults and a laptop with a fresh wireless card, nothing set:
+            // does Packet Tracer join them on its own?
+            Device *apDefault = addModel(t, "AccessPoint-PT", "AP-Default", 900, 1500);
+            auto *laptop2 = dynamic_cast<Pc *>(addModel(t, "Laptop-PT", "Laptop2", 1050, 1500));
+            QVERIFY(apDefault && laptop2);
+            QVERIFY(t.setModule(*laptop2, 0, "PT-LAPTOP-NM-1W").ok);
+            // A 2911 - 2960-24TT - PC-PT chain in 192.168.50.0/24.
+            auto *router = dynamic_cast<Router *>(deviceNamed(t, "2911"));
+            Device *sw = deviceNamed(t, "2960-24TT");
+            auto *pc = dynamic_cast<Pc *>(deviceNamed(t, "PC-PT"));
+            QVERIFY(router && sw && pc);
+            QCOMPARE(iosErrors(*router, {"interface GigabitEthernet0/0", "ip address 192.168.50.1 255.255.255.0", "no shutdown"}), QString());
+            QVERIFY(pc->setAddress(ip("192.168.50.10"), 24).ok);
+            QVERIFY(pc->setGateway(ip("192.168.50.1")).ok);
+            QVERIFY(t.connect(*router->interface("GigabitEthernet0/0"), *sw->interface("GigabitEthernet0/1"), CableType::CopperStraight).ok);
+            QVERIFY(t.connect(*sw->interface("FastEthernet0/1"), pc->nic(), CableType::CopperStraight).ok);
+            t.notifyChanged();
+            t.sim().runUntilIdle();
+            QVERIFY(laptop1->nic().link && laptop1->nic().peer()->device == ap);
+            QVERIFY(!laptop2->nic().link);
+            PtIds ids(5);
+            const PktExport saved = exportPacketTracerFromScratch(t, 0, &library, &ids);
+            QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+            QCOMPARE(saved.warnings, QStringList());
+            QCOMPARE(consistencyOf(saved), QStringList());
+            const ptxml::Element &root = *saved.document->root;
+            // Two racks, each with its own Power Distribution Device and devices on top of it.
+            QList<const ptxml::Element *> racks;
+            for (const ptxml::Element *device : devicesOf(root)) {
+                if (device->child(u"ENGINE")->textOf(u"TYPE") != "Power Distribution Device")
+                    continue;
+                const ptxml::Element *rack = physicalNode(root, *device)->parent->parent;
+                QCOMPARE(rack->textOf(u"TYPE"), QString("4"));
+                QVERIFY(!racks.contains(rack));
+                QVERIFY(rack->child(u"CHILDREN")->all(u"NODE").size() >= 2);
+                racks << rack;
+            }
+            QCOMPARE(racks.size(), qsizetype(2));
+            for (const QString &name : {QString("IE-3400"), QString("IE-3400-2")}) {
+                const ptxml::Element *holder = physicalNode(root, *deviceNamed(root, name))->parent->parent;
+                qInfo().noquote() << name << "is in" << holder->textOf(u"NAME") << "(NODE TYPE" << holder->textOf(u"TYPE") << ")";
+            }
+            QVERIFY(wirelessCommonOf(saved, refOf(*deviceNamed(root, "AccessPoint-PT")), u"WIRELESS_SERVER")->textOf(u"SSID") == "NetSimLab");
+            QVERIFY(wirelessCommonOf(saved, refOf(*deviceNamed(root, "Laptop1")), u"WIRELESS_CLIENT")->textOf(u"SSID") == "NetSimLab");
+            qInfo().noquote() << t.devices().size() << "devices," << rackDevices << "in racks";
+            QStringList problems;
+            writeAndReopen(labPath, saved.xml, library, &problems);
+            if (QTest::currentTestFailed())
+                return;
+            QCOMPARE(problems, QStringList());
+        }
+        // (b) netsim-lab.pkt opened again, the access point and Laptop1 on "NetSimLab2" with "lab67890"
+        {
+            QByteArray lab;
+            QVERIFY(readAll(labPath, &lab));
+            Topology t;
+            const PktImport import = importPacketTracerFile(lab, t);
+            QVERIFY2(import.result.ok, qPrintable(import.result.error));
+            t.sim().runUntilIdle();
+            auto *ap = dynamic_cast<AccessPoint *>(deviceNamed(t, "AccessPoint-PT"));
+            auto *laptop1 = dynamic_cast<Pc *>(deviceNamed(t, "Laptop1"));
+            QVERIFY(ap && laptop1);
+            QVERIFY(laptop1->nic().link && laptop1->nic().peer()->device == ap);
+            ap->setWireless("NetSimLab2", "lab67890");
+            laptop1->nic().ssid = "NetSimLab2";
+            laptop1->nic().wirelessKey = "lab67890";
+            t.notifyChanged();
+            t.sim().runUntilIdle();
+            QVERIFY(laptop1->nic().link && laptop1->nic().peer()->device == ap);
+            PtIds ids(5);
+            const PktExport saved = exportPacketTracer(t, *import.document, 0, &library, &ids);
+            QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+            QCOMPARE(saved.warnings, QStringList());
+            QCOMPARE(consistencyOf(saved), QStringList());
+            QString error;
+            QByteArray labXml;
+            QVERIFY(decodePktFile(lab, &labXml).ok);
+            const QString diff = ptxml::diffPktFiles(labXml, saved.xml, &error);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            qInfo().noquote() << diff;
+            for (const QString &line : diff.split('\n', Qt::SkipEmptyParts))
+                QVERIFY2(line.contains("/WIRELESS_"), qPrintable(line)); // the phase-1 wireless write path only
+            QStringList problems;
+            writeAndReopen(QDir(dir).filePath("netsim-lab-wireless-changed.pkt"), saved.xml, library, &problems);
+            if (QTest::currentTestFailed())
+                return;
+            QCOMPARE(problems, QStringList());
+        }
+        // (c) Greifswald with round 3's edits; its HWIC-4ESW cards stay
+        GreifswaldEdits edits;
+        {
+            QByteArray original;
+            QVERIFY(readAll(greifswald, &original));
+            Topology t;
+            const PktImport import = importPacketTracerFile(original, t);
+            QVERIFY2(import.result.ok, qPrintable(import.result.error));
+            t.sim().runUntilIdle();
+            const QStringList existing = ptConsistencyProblems(*import.document->root);
+            editGreifswald(t, *import.document, &edits);
+            if (QTest::currentTestFailed())
+                return;
+            const PktExport saved = exportPacketTracer(t, *import.document);
+            QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
+            QCOMPARE(saved.warnings, QStringList());
+            QCOMPARE(added(consistencyOf(saved), existing), QStringList());
+            checkGreifswaldEdits(edits, *import.document, saved);
+            if (QTest::currentTestFailed())
+                return;
+            QStringList problems;
+            writeAndReopen(QDir(dir).filePath("greifswald-esw-kept.pkt"), saved.xml, library, &problems);
+            if (QTest::currentTestFailed())
+                return;
+            QCOMPARE(added(problems, existing), QStringList());
+        }
+        // (d) AB11: a computer from static to DHCP and back, in two saves
+        Ab11DhcpToStatic ab;
+        {
+            QByteArray ab11File;
+            QVERIFY(readAll(ab11, &ab11File));
+            ab11DhcpToStatic(ab11File, &ab);
+            if (QTest::currentTestFailed())
+                return;
+            QString error;
+            const auto original = ptxml::parse(ab.original, &error);
+            QVERIFY2(original, qPrintable(error));
+            QStringList problems;
+            writeAndReopen(QDir(dir).filePath("ab11-dhcp-to-static.pkt"), ab.last, library, &problems);
+            if (QTest::currentTestFailed())
+                return;
+            QCOMPARE(added(problems, ptConsistencyProblems(*original)), QStringList());
+        }
+        // Round 3's edits in plain words: without the file's field names and the edits not made.
+        QStringList greifswaldEdits;
+        for (QString line : edits.description) {
+            if (line.contains("not possible"))
+                continue;
+            line.remove(QRegularExpression(R"( \((?:hostname line and SYS_NAME|a new LINK)[^)]*\))"));
+            greifswaldEdits << "     " + (line.startsWith("  ") ? "  " + line.trimmed() : line);
+        }
+        QFile readme(QDir(dir).filePath("README.txt"));
+        QVERIFY(readme.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        readme.write(QString(
+            "Stop 5 — a lab built entirely in NetSim, plus three older checks\n"
+            "\n"
+            "Every device in netsim-lab.pkt is named after its model (\"2911\", \"PC-PT\", ...), apart from Laptop1, Laptop2,\n"
+            "AP-Default and IE-3400-2"
+            + (extraSwitches.isEmpty() ? QString() : ", and the extra switches " + extraSwitches.join(", ")) + ".\n"
+            "\n"
+            "1. netsim-lab.pkt: opens without error or \"repaired\" message; every device is on (the 3650 too); Physical\n"
+            "   view: two racks, each with its own power strip; the IE-3400s (IE-3400 and IE-3400-2) are in the industrial\n"
+            "   cabinet: note where the second one sits (inside the cabinet next to the first, or elsewhere — tell Claude);\n"
+            "   the hub (Hub-PT) shows 7 ports; Laptop1 connects to the access point \"AccessPoint-PT\" (NetSimLab);\n"
+            "   the PC \"PC-PT\" pings 192.168.50.1.\n"
+            "2. netsim-lab.pkt, Laptop2 (a fresh wireless card, nothing set): does it connect to AP-Default or any access\n"
+            "   point on its own? Tell Claude yes/no and to which, and what SSID Laptop2's Config > Wireless0 shows.\n"
+            "   (Either answer is fine for \"pass\".)\n"
+            "3. netsim-lab-wireless-changed.pkt: the access point and laptop use \"NetSimLab2\" with key \"lab67890\"\n"
+            "   and the laptop connects.\n"
+            "4. greifswald-esw-kept.pkt: the HWIC-4ESW cards are still in every router; the edits listed in round 3 are there:\n"
+            + greifswaldEdits.join('\n') + "\n"
+            + QString("5. ab11-dhcp-to-static.pkt: %1 shows Static, %2 / %3, gateway %4, and pings it.\n")
+                  .arg(ab.pcName, ab.address.toString(), Ipv4Network(ab.address, ab.prefix).mask().toString(), ab.gateway.toString())
+            + "6. Optional: if you have a real Packet Tracer activity (.pka): open it in NetSim (File → Open) and tell Claude\n"
+              "   whether it opens. Not needed for \"pass\".\n"
+              "Pass = items 1, 3, 4 and 5 are true and Packet Tracer repaired nothing.\n"
+              "Then Save As each file with \"-pt\" added to its name, in this folder, and tell Claude \"stop 5 passed\" (or what you saw).\n")
+                         .toUtf8());
     }
     // Developer: PKT_ROUND3_OUT (a directory), PKT_GREIFSWALD and PKT_AB11 write the round-3 files
     // for Packet Tracer (what rounds 1 and 2 did not check: hostname, umlaut name, description,
@@ -3292,20 +3796,6 @@ private slots:
             QVERIFY(diff.open(QIODevice::WriteOnly));
             diff.write(differences.isEmpty() ? QByteArray("(no differences)\n") : differences.toUtf8() + "\n");
         };
-        const auto cli = [](Device &device, const QStringList &lines) {
-            IosSession s(device);
-            QString text;
-            s.onOutput = [&](const QString &t) { text += t; };
-            for (const QString &line : QStringList{"enable", "configure terminal"} + lines + QStringList{"end"})
-                s.execute(line);
-            // IOS reports errors as "% ..." or "%Error ..."; "%LINK-5-CHANGED" and the like are news.
-            QStringList errors;
-            for (const QString &line : text.split('\n')) {
-                if (line.startsWith("% ") || line.startsWith("%Error"))
-                    errors << line;
-            }
-            return errors.join('\n');
-        };
         QStringList readme = {"Packet Tracer round 3 -- written by NetSim's own save path", ""};
 
         // ---- (a) Greifswald_Rostock_Putbus.pkt ----
@@ -3316,129 +3806,11 @@ private slots:
         QVERIFY2(import.result.ok, qPrintable(import.result.error));
         t.sim().runUntilIdle();
         const PktDocument &doc = *import.document;
-        const auto inDocument = [&](const Device *x) { return doc.device(doc.deviceRef.value(x->id())) != nullptr; };
-        QList<Router *> routers;
-        for (const auto &x : t.devices()) {
-            auto *router = dynamic_cast<Router *>(x.get());
-            if (router && x->kind() == DeviceKind::Router && inDocument(router))
-                routers << router;
-        }
-        QVERIFY(!routers.isEmpty());
-        const auto serials = [](const Device &d, bool cabled) {
-            QList<Interface *> found;
-            for (const auto &p : d.interfaces()) {
-                if (p->media == PortMedia::Serial && !p->isVirtual() && bool(p->link) == cabled)
-                    found << p.get();
-            }
-            return found;
-        };
-        // The router with the most serial cables is the one edited.
-        Router *hub = routers.first();
-        for (Router *r : routers) {
-            if (serials(*r, true).size() > serials(*hub, true).size())
-                hub = r;
-        }
-        // Its ports of a module NetSim does not simulate (HWIC-4ESW) stay exactly as they are.
-        QStringList esw;
-        for (Router *r : routers) {
-            for (const auto &p : r->interfaces()) {
-                if (p->media == PortMedia::Other && p->slot >= 0)
-                    esw << QString("%1 %2 (%3, %4)").arg(r->name, p->name, r->unsimulatedModule(p->slot), p->link ? "cabled" : "no cable");
-            }
-        }
-        QStringList d;
-        const QString oldName = hub->name, oldHostname = hub->hostname;
-        hub->name = "Rügen-R1";
-        QCOMPARE(cli(*hub, {"hostname Ruegen-R1"}), QString());
-        d << QString("Router \"%1\" (%2): display name \"%1\" -> \"Rügen-R1\"; IOS hostname \"%3\" -> \"Ruegen-R1\" (hostname line and "
-                     "SYS_NAME; NetSim's hostname command, like IOS, takes no umlaut)")
-                 .arg(oldName, hub->model().id, oldHostname);
-        // An address, a description and "no shutdown" on its first cabled Ethernet port.
-        Interface *lan = nullptr;
-        for (const auto &p : hub->interfaces()) {
-            if (!lan && p->media == PortMedia::Copper && !p->isVirtual() && p->link && p->slot < 0)
-                lan = p.get();
-        }
-        QVERIFY(lan);
-        const Ipv4Network lanNet(Ipv4Address::parse("10.31.0.0").value(), 24);
-        for (const auto &x : t.devices()) {
-            for (const auto &p : x->interfaces())
-                QVERIFY2(!(p->hasAddress && p->network().contains(lanNet.address())), "10.31.0.0/24 is in use in the file");
-        }
-        const QString lanBefore = QString("%1, %2").arg(lan->hasAddress ? lan->address.toString() + "/" + QString::number(lan->prefix) : "no address",
-                                                       lan->adminUp ? "enabled" : "shut down");
-        QCOMPARE(cli(*hub, {"interface " + lan->name, "ip address 10.31.0.1 255.255.255.0", "description LAN Rügen", "no shutdown",
-                            "ip helper-address 10.31.0.250"}),
-                 QString());
-        QVERIFY(lan->hasAddress && lan->adminUp && lan->description == "LAN Rügen" && lan->hasHelper);
-        d << QString("  %1 (to %2 %3): %4 -> ip address 10.31.0.1 255.255.255.0, enabled (no shutdown), description \"LAN Rügen\", "
-                     "ip helper-address 10.31.0.250")
-                 .arg(lan->name, lan->peer()->device->name, lan->peer()->name, lanBefore);
-        // A serial port where this router is the DCE end of its cable: clock rate 64000.
-        Interface *dce = nullptr;
-        for (Interface *p : serials(*hub, true)) {
-            const ptxml::Element *link = doc.link(doc.linkKey.value(p->link->id));
-            const ptxml::Element *cable = link ? link->child(u"CABLE") : nullptr;
-            if (!dce && cable && cable->textOf(u"DCEDEV") == doc.deviceRef.value(hub->id()) && cable->textOf(u"DCEPORT") == p->name)
-                dce = p;
-        }
-        QVERIFY2(dce, "no serial DCE end on the edited router");
-        const quint32 oldRate = dce->clockRate;
-        QCOMPARE(cli(*hub, {"interface " + dce->name, "clock rate 64000"}), QString());
-        QCOMPARE(dce->clockRate, quint32(64000));
-        d << QString("  %1 (DCE end of the serial cable to %2 %3): clock rate %4 -> 64000")
-                 .arg(dce->name, dce->peer()->device->name, dce->peer()->name, oldRate ? QString::number(oldRate) : "none");
-        // Routes: one added and one exact-form route removed, or two added when it has none.
-        const std::vector<Route> routes = hub->staticRoutes();
-        if (!routes.empty()) {
-            const Route gone = routes.front();
-            QCOMPARE(cli(*hub, {QString("no ip route %1 %2 %3").arg(gone.network.address().toString(), gone.network.mask().toString(),
-                                                                     gone.nextHop.toString()),
-                                "ip route 10.32.0.0 255.255.255.0 10.31.0.2"}),
-                     QString());
-            d << QString("  ip route %1 %2 %3 removed; ip route 10.32.0.0 255.255.255.0 10.31.0.2 added")
-                     .arg(gone.network.address().toString(), gone.network.mask().toString(), gone.nextHop.toString());
-        } else {
-            QCOMPARE(cli(*hub, {"ip route 10.32.0.0 255.255.255.0 10.31.0.2", "ip route 10.33.0.0 255.255.255.0 10.31.0.3"}), QString());
-            QCOMPARE(hub->staticRoutes().size(), size_t(2));
-            d << "  the router had no static route to remove: two added, ip route 10.32.0.0 255.255.255.0 10.31.0.2 and "
-                 "ip route 10.33.0.0 255.255.255.0 10.31.0.3";
-        }
-        // An unused interface shut down, where there is an enabled one.
-        Interface *unused = nullptr;
-        for (Router *r : routers) {
-            for (const auto &p : r->interfaces()) {
-                if (!unused && !p->link && p->adminUp && !p->isVirtual() && p->media != PortMedia::Other && p.get() != lan && p.get() != dce)
-                    unused = p.get();
-            }
-        }
-        if (unused) {
-            QCOMPARE(cli(*unused->device, {"interface " + unused->name, "shutdown"}), QString());
-            d << QString("Router \"%1\": unused %2 enabled -> shut down").arg(unused->device->name, unused->name);
-        } else {
-            d << "Shutting down an unused interface: not possible here, every unused router interface in the file is already shut "
-                 "down (the \"no shutdown\" direction is covered by the LAN port above)";
-        }
-        // A serial cable between two other routers' free serial ports.
-        Interface *serialA = nullptr, *serialB = nullptr;
-        for (Router *r : routers) {
-            const QList<Interface *> free = serials(*r, false);
-            if (free.isEmpty() || (serialA && serialA->device == r))
-                continue;
-            if (!serialA)
-                serialA = free.first();
-            else if (!serialB)
-                serialB = free.first();
-        }
-        if (serialA && serialB) {
-            const Result cabled = t.connect(*serialA, *serialB, CableType::Serial);
-            QVERIFY2(cabled.ok, qPrintable(cabled.error));
-            d << QString("New serial cable: %1 %2 (DCE end) - %3 %4 (a new LINK with DCEDEV/DCEPORT naming %1 %2)")
-                     .arg(serialA->device->name, serialA->name, serialB->device->name, serialB->name);
-        } else {
-            d << "New serial cable: not possible, no two routers have a free serial port";
-        }
-        t.sim().runUntilIdle();
+        GreifswaldEdits edits;
+        editGreifswald(t, doc, &edits);
+        if (QTest::currentTestFailed())
+            return;
+        QStringList d = edits.description;
         PktExport saved = exportPacketTracer(t, doc);
         QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
         for (const QString &w : saved.warnings)
@@ -3446,56 +3818,15 @@ private slots:
         QByteArray originalXml;
         QVERIFY(decodePktFile(original, &originalXml).ok);
         write("greifswald-netsim", originalXml, saved.xml);
-        // Checks before handing it over: the edits read back, the module NetSim does not simulate
-        // and its ports untouched, every other device and cable still there.
-        Topology again;
-        const PktImport reread = importPacketTracerXml(saved.xml, again);
-        QVERIFY2(reread.result.ok, qPrintable(reread.result.error));
-        Router *back = nullptr;
-        for (const auto &x : again.devices()) {
-            if (x->name == "Rügen-R1")
-                back = dynamic_cast<Router *>(x.get());
-        }
-        QVERIFY(back);
-        QCOMPARE(back->hostname, QString("Ruegen-R1"));
-        QCOMPARE(back->interface(lan->name)->address, ip("10.31.0.1"));
-        QCOMPARE(back->interface(lan->name)->description, QString("LAN Rügen"));
-        QVERIFY(back->interface(lan->name)->hasHelper);
-        QCOMPARE(back->interface(dce->name)->clockRate, quint32(64000));
-        QCOMPARE(back->staticRoutes().size(), hub->staticRoutes().size());
-        QStringList eswAgain;
-        for (const auto &x : again.devices()) {
-            for (const auto &p : x->interfaces()) {
-                if (x->kind() == DeviceKind::Router && p->media == PortMedia::Other && p->slot >= 0)
-                    eswAgain << QString("%1 %2 (%3, %4)").arg(x->name == "Rügen-R1" ? oldName : x->name, p->name,
-                                                              x->unsimulatedModule(p->slot), p->link ? "cabled" : "no cable");
-            }
-        }
-        QCOMPARE(eswAgain, esw);
-        for (const Router *r : routers) {
-            const QString ref = doc.deviceRef.value(r->id());
-            QStringList before = configLines(*doc.root, ref), after = configLines(*saved.document->root, ref);
-            const auto eswBlocks = [](const QStringList &lines) {
-                QStringList found;
-                bool in = false;
-                for (const QString &line : lines) {
-                    if (!line.startsWith(' '))
-                        in = line.startsWith("interface FastEthernet0/1/");
-                    if (in)
-                        found << line;
-                }
-                return found;
-            };
-            QCOMPARE(eswBlocks(after), eswBlocks(before));
-        }
-        QCOMPARE(countAll(*saved.document->root, u"DEVICE"), countAll(*doc.root, u"DEVICE"));
-        QCOMPARE(countAll(*saved.document->root, u"LINK"), countAll(*doc.root, u"LINK") + (serialA && serialB ? 1 : 0));
+        checkGreifswaldEdits(edits, doc, saved);
+        if (QTest::currentTestFailed())
+            return;
         readme << "greifswald-netsim.pkt" << "  Greifswald_Rostock_Putbus.pkt with these edits (and no others):";
         for (const QString &line : d)
             readme << "  " + line;
         readme << QString("  Left alone on purpose: the HWIC-4ESW cards and their ports (%1); their lines and cables must be exactly as "
                           "before.")
-                      .arg(esw.isEmpty() ? QString("none in the file") : esw.join("; "))
+                      .arg(edits.esw.isEmpty() ? QString("none in the file") : edits.esw.join("; "))
                << "  Check in Packet Tracer: the file opens without an error; the router is labelled \"Rügen-R1\" (logical and physical"
                << "  view) and its CLI prompt is Ruegen-R1; show running-config has the LAN port's description, address, helper"
                << "  address and no \"shutdown\", the DCE serial port's \"clock rate 64000\", both new ip route lines (show ip route"
@@ -3507,58 +3838,21 @@ private slots:
         // ---- (b) AB11 Routing.pkt: a computer to DHCP and back to static, in two saves ----
         QByteArray ab11File;
         QVERIFY(readAll(ab11, &ab11File));
-        Topology first;
-        const PktImport opened = importPacketTracerFile(ab11File, first);
-        QVERIFY2(opened.result.ok, qPrintable(opened.result.error));
-        first.sim().runUntilIdle();
-        Pc *pc = nullptr;
-        for (const auto &x : first.devices()) {
-            auto *candidate = dynamic_cast<Pc *>(x.get());
-            if (!pc && candidate && !candidate->dhcpEnabled() && candidate->nic().hasAddress && candidate->hasGateway
-                && opened.document->device(opened.document->deviceRef.value(candidate->id())))
-                pc = candidate;
-        }
-        QVERIFY2(pc, "no computer with a static address in AB11");
-        const QString pcName = pc->name;
-        const Ipv4Address address = pc->nic().address, gateway = pc->gateway;
-        const int prefix = pc->nic().prefix;
-        pc->setDhcpEnabled(true);
-        first.sim().runUntilIdle();
-        const PktExport step = exportPacketTracer(first, *opened.document);
-        QVERIFY2(step.result.ok, qPrintable(step.result.error));
-        QCOMPARE(step.warnings, QStringList());
-        const ptxml::Element *stepPort = pcPort(step, opened.document->deviceRef.value(pc->id()));
-        QCOMPARE(stepPort->textOf(u"UP_METHOD"), QString("1"));
-        // The first save opened again, the computer set back to its address.
-        Topology second;
-        const PktImport reopened = importPacketTracerXml(step.xml, second);
-        QVERIFY2(reopened.result.ok, qPrintable(reopened.result.error));
-        Pc *same = nullptr;
-        for (const auto &x : second.devices()) {
-            if (x->name == pcName)
-                same = dynamic_cast<Pc *>(x.get());
-        }
-        QVERIFY(same && same->dhcpEnabled());
-        same->setDhcpEnabled(false);
-        QVERIFY(same->setAddress(address, prefix).ok);
-        QVERIFY(same->setGateway(gateway).ok);
-        second.sim().runUntilIdle();
-        const PktExport last = exportPacketTracer(second, *reopened.document);
-        QVERIFY2(last.result.ok, qPrintable(last.result.error));
-        QCOMPARE(last.warnings, QStringList());
-        const ptxml::Element *finalPort = pcPort(last, reopened.document->deviceRef.value(same->id()));
-        QCOMPARE(finalPort->textOf(u"UP_METHOD"), QString("5"));
-        QCOMPARE(finalPort->textOf(u"PORT_DHCP_ENABLE"), QString("false"));
-        QByteArray ab11Xml;
-        QVERIFY(decodePktFile(ab11File, &ab11Xml).ok);
-        write("ab11-dhcp-to-static-netsim", ab11Xml, last.xml);
+        Ab11DhcpToStatic ab;
+        ab11DhcpToStatic(ab11File, &ab);
+        if (QTest::currentTestFailed())
+            return;
+        const QString &pcName = ab.pcName;
+        const Ipv4Address address = ab.address, gateway = ab.gateway;
+        const int prefix = ab.prefix;
+        write("ab11-dhcp-to-static-netsim", ab.original, ab.last);
         // The intermediate save is not handed over; its diffs show the two steps.
         QString error;
         QFile steps(QDir(out).filePath("ab11-dhcp-to-static-steps.diff.txt"));
         QVERIFY(steps.open(QIODevice::WriteOnly));
         steps.write("Save 1 (" + pcName.toUtf8() + " static -> DHCP) against AB11 Routing.pkt:\n"
-                    + ptxml::diffPktFiles(ab11Xml, step.xml, &error).toUtf8() + "\n\nSave 2 (opened again, " + pcName.toUtf8()
-                    + " DHCP -> static) against save 1:\n" + ptxml::diffPktFiles(step.xml, last.xml, &error).toUtf8() + "\n");
+                    + ptxml::diffPktFiles(ab.original, ab.step, &error).toUtf8() + "\n\nSave 2 (opened again, " + pcName.toUtf8()
+                    + " DHCP -> static) against save 1:\n" + ptxml::diffPktFiles(ab.step, ab.last, &error).toUtf8() + "\n");
         readme << "ab11-dhcp-to-static-netsim.pkt"
                << "  AB11 Routing.pkt saved twice by NetSim (only the second save is handed over):"
                << QString("  Save 1: PC \"%1\" static %2/%3 (gateway %4) -> DHCP. NetSim writes Packet Tracer's DHCP form: PORT IP, SUBNET "
