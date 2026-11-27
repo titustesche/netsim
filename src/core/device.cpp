@@ -12,6 +12,10 @@ namespace {
 // itself (its 1941/2911 HWIC-2T, ISR4331 NIM-2T and 1841 WIC-2T in the library files, and its
 // re-save of NetSim's fitted cards at Packet Tracer stop 4).
 constexpr quint32 kPacketTracerClockRate = 2000000;
+// The network a wireless card nobody configured joins: every computer's WIRELESS_CLIENT in Packet
+// Tracer 9.0.1's library files (End Devices, modules, missing_devices) holds SSID "Default" with
+// open authentication, the same as its access points' WIRELESS_SERVER (AccessPoint's defaults).
+const QString kPacketTracerSsid = QStringLiteral("Default");
 }
 
 Interface *Interface::peer() const
@@ -143,6 +147,8 @@ void Device::createModelPorts(bool adminUp, bool mdix, bool switchport)
         iface.switchport = switchport;
         if (port.media == PortMedia::Serial)
             iface.clockRate = kPacketTracerClockRate;
+        if (port.media == PortMedia::Wireless)
+            iface.ssid = kPacketTracerSsid;
     }
     for (int index = 0; index < m_model.slotCount(); ++index) {
         if (!m_model.defaultModules[size_t(index)].isEmpty())
@@ -214,6 +220,8 @@ Result Device::setModuleUncabled(int slotIndex, const QString &moduleId)
             iface->slot = slotIndex;
             if (port.media == PortMedia::Serial)
                 iface->clockRate = kPacketTracerClockRate;
+            if (port.media == PortMedia::Wireless)
+                iface->ssid = kPacketTracerSsid;
             position = m_interfaces.insert(position, std::move(iface)) + 1;
         }
     }

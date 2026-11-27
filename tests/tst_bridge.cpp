@@ -395,6 +395,8 @@ private slots:
         QVERIFY(!l->setModule(0, "").isEmpty());
         QCOMPARE(l->setModule(0, "PT-LAPTOP-NM-1W"), QString());
         QVERIFY(l->wireless());
+        QCOMPARE(l->wirelessClients(), 1); // a fresh card joins "Default", as in Packet Tracer
+        QCOMPARE(l->setWireless("Other", ""), QString());
         QCOMPARE(l->wirelessClients(), 0);
 
         QVERIFY(!l->setWireless("Default", "short").isEmpty());

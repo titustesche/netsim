@@ -348,7 +348,7 @@ struct Importer {
         const Element *common = wireless ? wireless->child(u"WIRELESS_COMMON") : nullptr;
         if (!common)
             return;
-        *ssid = common->textOf(u"SSID");
+        *ssid = common->textOf(u"SSID"); // the file's, even none, in place of a fresh card's "Default"
         const QString auth = common->textOf(u"AUTHEN_TYPE"), encrypt = common->textOf(u"ENCRYPT_TYPE");
         const Element *keyNode = common->find(u"KEY");
         const QString passphrase = keyNode ? keyNode->text : QString();

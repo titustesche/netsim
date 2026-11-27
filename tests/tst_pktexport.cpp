@@ -1142,6 +1142,21 @@ private slots:
         QCOMPARE(o.save(&saved), QStringList()); // no edit: identical
         QCOMPARE(saved.warnings, QStringList());
     }
+    // A file's wireless card keeps the network name the file holds, even none, not a fresh card's "Default".
+    void openedCardKeepsTheFilesSsid()
+    {
+        Extras e = wirelessDevices("0", "");
+        const int laptop = int(e.devices.indexOf("Laptop-PT"));
+        e.devices = e.devices.left(laptop) + e.devices.mid(laptop).replace("<SSID>Lab</SSID>", "<SSID></SSID>");
+        Opened o(fixture(plainRouter(), e));
+        QVERIFY2(o.import.result.ok, qPrintable(o.import.result.error));
+        Pc *lap = laptopOf(o.t);
+        QVERIFY(lap);
+        QCOMPARE(lap->nic().ssid, QString());
+        QCOMPARE(accessPointOf(o.t)->ssid, QString("Lab"));
+        PktExport saved;
+        QCOMPARE(o.save(&saved), QStringList()); // no edit: identical
+    }
     void changingTheAccessPointSsidWritesOnlyTheSsid()
     {
         Opened o(fixture(plainRouter(), wirelessDevices()));
@@ -2329,11 +2344,21 @@ private slots:
             QCOMPARE(ref.port->textOf(u"IP"), QString());
         }
         QVERIFY(found);
+        // Packet Tracer's own defaults for the card, as its Laptop-PT template holds them: SSID "Default", open.
+        const ptxml::Element *common = wirelessCommonOf(saved, refOf(*deviceNamed(*saved.document->root, "Lap")), u"WIRELESS_CLIENT");
+        QVERIFY(common);
+        QCOMPARE(common->textOf(u"SSID"), QString("Default"));
+        QCOMPARE(common->textOf(u"AUTHEN_TYPE"), QString("0"));
+        const ptxml::Element *profile = deviceNamed(*saved.document->root, "Lap")->child(u"ENGINE")->child(u"WIRELESS_CLIENT")
+                                            ->child(u"CURRENT_PROFILE")->child(u"WIRELESS_PROFILE");
+        QCOMPARE(profile->textOf(u"SSID"), QString("Default"));
+        QCOMPARE(profile->textOf(u"AUTHEN_TYPE"), QString("0"));
         Topology reopened;
         QVERIFY(importPacketTracerXml(saved.xml, reopened).result.ok);
         const auto *laptop = dynamic_cast<const Pc *>(deviceNamed(reopened, "Lap"));
         QVERIFY(laptop);
         QCOMPARE(laptop->nic().name, QString("Wireless0"));
+        QCOMPARE(laptop->nic().ssid, QString("Default"));
         QVERIFY(laptop->dhcpEnabled());
         // No access point: no address, as Packet Tracer 9.0.1 shows this laptop (stop 4 re-check).
         QVERIFY(reopened.sim().runUntilIdle());
@@ -3606,7 +3631,7 @@ private slots:
             laptop1->nic().ssid = "NetSimLab";
             laptop1->nic().wirelessKey = "lab12345";
             // An access point left at NetSim's defaults and a laptop with a fresh wireless card, nothing set:
-            // does Packet Tracer join them on its own?
+            // both hold Packet Tracer's "Default", open, so they join on their own.
             Device *apDefault = addModel(t, "AccessPoint-PT", "AP-Default", 900, 1500);
             auto *laptop2 = dynamic_cast<Pc *>(addModel(t, "Laptop-PT", "Laptop2", 1050, 1500));
             QVERIFY(apDefault && laptop2);
@@ -3624,7 +3649,7 @@ private slots:
             t.notifyChanged();
             t.sim().runUntilIdle();
             QVERIFY(laptop1->nic().link && laptop1->nic().peer()->device == ap);
-            QVERIFY(!laptop2->nic().link);
+            QVERIFY(laptop2->nic().link && laptop2->nic().peer()->device == apDefault);
             PtIds ids(5);
             const PktExport saved = exportPacketTracerFromScratch(t, 0, &library, &ids);
             QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
@@ -3758,9 +3783,8 @@ private slots:
             "   cabinet: note where the second one sits (inside the cabinet next to the first, or elsewhere — tell Claude);\n"
             "   the hub (Hub-PT) shows 7 ports; Laptop1 connects to the access point \"AccessPoint-PT\" (NetSimLab);\n"
             "   the PC \"PC-PT\" pings 192.168.50.1.\n"
-            "2. netsim-lab.pkt, Laptop2 (a fresh wireless card, nothing set): does it connect to AP-Default or any access\n"
-            "   point on its own? Tell Claude yes/no and to which, and what SSID Laptop2's Config > Wireless0 shows.\n"
-            "   (Either answer is fine for \"pass\".)\n"
+            "2. netsim-lab.pkt, Laptop2 (a fresh wireless card, nothing set): NetSim expects Laptop2 to connect to\n"
+            "   AP-Default; does it? Tell Claude yes/no (and to which access point, if another one).\n"
             "3. netsim-lab-wireless-changed.pkt: the access point and laptop use \"NetSimLab2\" with key \"lab67890\"\n"
             "   and the laptop connects.\n"
             "4. greifswald-esw-kept.pkt: the HWIC-4ESW cards are still in every router; the edits listed in round 3 are there:\n"
@@ -3769,7 +3793,7 @@ private slots:
                   .arg(ab.pcName, ab.address.toString(), Ipv4Network(ab.address, ab.prefix).mask().toString(), ab.gateway.toString())
             + "6. Optional: if you have a real Packet Tracer activity (.pka): open it in NetSim (File → Open) and tell Claude\n"
               "   whether it opens. Not needed for \"pass\".\n"
-              "Pass = items 1, 3, 4 and 5 are true and Packet Tracer repaired nothing.\n"
+              "Pass = items 1 to 5 are true and Packet Tracer repaired nothing.\n"
               "Then Save As each file with \"-pt\" added to its name, in this folder, and tell Claude \"stop 5 passed\" (or what you saw).\n")
                          .toUtf8());
     }
