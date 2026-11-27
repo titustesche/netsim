@@ -2671,7 +2671,11 @@ private slots:
         QCOMPARE(exportPacketTracer(o.t, *o.import.document).warnings, QStringList());
         const PktExport saved = exportPacketTracer(o.t, *o.import.document, 2);
         QVERIFY(saved.result.ok);
-        QCOMPARE(saved.warnings, QStringList({"Boxes and text notes are not saved in Packet Tracer files"}));
+        QCOMPARE(saved.warnings, QStringList({"2 boxes and text notes are not saved in Packet Tracer files yet; they will be "
+                                               "missing when the file is opened again."}));
+        QCOMPARE(exportPacketTracer(o.t, *o.import.document, 1).warnings,
+                 QStringList({"1 box or text note is not saved in Packet Tracer files yet; it will be missing when the "
+                              "file is opened again."}));
     }
     // Optional: PKT_SAMPLES_DIR holds decoded Packet Tracer XML files. Saving each version 9
     // file unedited changes nothing.

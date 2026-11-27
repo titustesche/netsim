@@ -1387,8 +1387,12 @@ PktExport exportPacketTracer(const Topology &topology, const PktDocument &source
     }
     CableWriter{topology, document, out.warnings, leftOutSlots}.write();
     renameExternalPorts(*document.root, renamed);
-    if (annotationCount > 0)
-        out.warnings << QStringLiteral("Boxes and text notes are not saved in Packet Tracer files");
+    if (annotationCount == 1)
+        out.warnings << QStringLiteral("1 box or text note is not saved in Packet Tracer files yet; it will be missing "
+                                       "when the file is opened again.");
+    else if (annotationCount > 1)
+        out.warnings << QString("%1 boxes and text notes are not saved in Packet Tracer files yet; they will be missing "
+                                "when the file is opened again.").arg(annotationCount);
     if (library) {
         out.warnings << library->takeProblems();
         if (libraryNeeded && !libraryLoaded)

@@ -393,7 +393,7 @@ ApplicationWindow {
             return
         }
         // A Packet Tracer 9 file is saved back; an older one needs a new name.
-        currentFile = (topology.imported && topology.fileFormat !== "pkt") ? "" : url
+        currentFile = topology.needsNewName ? "" : url
         Qt.callLater(canvas.fitToContent)
         if (topology.imported || topology.importWarnings.length > 0)
             importDialog.open()

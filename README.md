@@ -73,7 +73,7 @@ configure it through forms or an IOS-style console, and check it with `ping` and
   saved back. Devices NetSim does not simulate (cameras, sensors, ...) are shown as
   placeholders: they can be moved, renamed and deleted, and keep the cables the file gives
   them (which can be removed), but cannot be cabled in NetSim.
-- **Files:** save and open networks as `*.netsim.json`. `examples/three-routers.netsim.json`
+- **Files:** NetSim opens and saves Packet Tracer files (`.pkt`). `examples/three-routers.pkt`
   is a ready-made lab.
 
 ## Platform look
