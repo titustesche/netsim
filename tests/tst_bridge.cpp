@@ -73,6 +73,34 @@ private slots:
             for (const QVariant &m : c.toMap()["models"].toList())
                 QVERIFY(!sim::findModel(m.toMap()["id"].toString())->id.isEmpty() && sim::findModel(m.toMap()["id"].toString())->kind != sim::DeviceKind::Placeholder);
     }
+    void offersOnlyLibraryModels()
+    {
+        TopologyController topo;
+        const auto ids = [](const QVariantList &models) {
+            QStringList out;
+            for (const QVariant &m : models)
+                out << m.toMap()["id"].toString();
+            return out;
+        };
+        QStringList offered;
+        for (const QVariant &c : topo.categories())
+            offered << ids(c.toMap()["models"].toList());
+        QVERIFY(!offered.contains("IE-9320-26S2C"));
+        for (const char *id : {"3650-24PS", "IE-9320", "2811"})
+            QVERIFY2(offered.contains(id), id);
+        for (const QVariant &family : topo.catalog())
+            QVERIFY(!ids(family.toMap()["models"].toList()).contains("IE-9320-26S2C"));
+        for (const QString &id : offered)
+            QVERIFY2(sim::findModel(id)->inPtLibrary, qPrintable(id));
+        QCOMPARE(topo.addDevice("IE-9320-26S2C", 0, 0), -1);
+        QVERIFY(topo.topology().devices().empty());
+        const int pc = topo.addDevice("PC-PT", 0, 0);
+        QVERIFY(!ids(topo.quickAddOptions(pc, "auto")["models"].toList()).contains("IE-9320-26S2C"));
+        const QVariantMap refused = topo.quickAdd(pc, "IE-9320-26S2C", 100, 100, "auto");
+        QCOMPARE(refused["id"].toInt(), -1);
+        QVERIFY(!refused["error"].toString().isEmpty());
+        QCOMPARE(int(topo.topology().devices().size()), 1);
+    }
     void quickAddOptionsGreyOutWhatCannotConnect()
     {
         TopologyController topo;

@@ -29,6 +29,13 @@ bool hasForbiddenModifier(const QString &portable)
     return false;
 }
 
+// Only models the UI offers can have a key: those the template library holds (design §8).
+bool offered(const QString &model)
+{
+    const sim::DeviceModel *m = sim::findModel(model);
+    return m && m->inPtLibrary;
+}
+
 // Storage keys may not contain '/', so the settings are model id -> key.
 const QString kGroup = "shortcuts";
 const QString kCustom = "shortcutsCustomised";
@@ -57,10 +64,10 @@ QVariantMap UiSettings::load() const
     for (const QString &model : models)
         stored.insert(model, m_s->value(model).toString());
     m_s->endGroup();
-    // A hand-edited or outdated file must not kill a tool key or hold a key for a removed model.
+    // A hand-edited or outdated file must not kill a tool key or hold a key for a model not offered.
     for (const QString &model : models) {
         const QString key = normalise(stored.value(model).toString());
-        if (key.isEmpty() || isReservedKey(key) || out.contains(key) || !sim::findModel(model))
+        if (key.isEmpty() || isReservedKey(key) || out.contains(key) || !offered(model))
             continue;
         out.insert(key, model);
     }
@@ -108,6 +115,10 @@ QString UiSettings::assignShortcut(const QString &key, const QString &model)
         return tr("Not a single key: \"%1\"").arg(key);
     if (isReservedKey(k))
         return tr("%1 is reserved for the editor").arg(k);
+    if (!sim::findModel(model))
+        return tr("Unknown device model: %1").arg(model);
+    if (!offered(model))
+        return tr("NetSim cannot create %1 in Packet Tracer files yet").arg(model);
     QVariantMap map = load();
     const QString holder = map.value(k).toString();
     if (!holder.isEmpty() && holder != model)

@@ -165,12 +165,14 @@ QVariantList TopologyController::diagnostics() const
     return list;
 }
 
+// The UI offers only the models the template library holds: NetSim can save no other new device
+// in a Packet Tracer file (design §8).
 QVariantList TopologyController::catalog() const
 {
     const auto family = [](const QString &name, DeviceKind kind) {
         QVariantList models;
         for (const DeviceModel &m : deviceModels()) {
-            if (m.kind == kind)
+            if (m.kind == kind && m.inPtLibrary)
                 models << QVariantMap{{"id", m.id}, {"name", m.displayName}, {"description", m.description}, {"icon", m.icon}};
         }
         return QVariantMap{{"family", name}, {"models", models}};
@@ -208,7 +210,7 @@ QVariantList TopologyController::categories() const
     for (const Group &g : groups) {
         QVariantList models;
         for (const DeviceModel &m : deviceModels()) {
-            if (m.kind == g.kind)
+            if (m.kind == g.kind && m.inPtLibrary)
                 models << QVariantMap{{"id", m.id}, {"name", m.displayName}, {"description", m.description}, {"icon", m.icon}};
         }
         list << QVariantMap{{"id", g.id}, {"label", g.label}, {"models", models}};
@@ -225,7 +227,7 @@ int TopologyController::addDevice(const QString &model, qreal x, qreal y)
         m = findModel("2960-24TT");
     else if (model == "router")
         m = findModel("2911");
-    if (!m)
+    if (!m || !m->inPtLibrary)
         return -1;
     return m_topology.addDevice(*m, x, y)->id();
 }
@@ -233,19 +235,18 @@ int TopologyController::addDevice(const QString &model, qreal x, qreal y)
 static std::optional<CableType> parseCable(const QString &cable, bool *ok);
 
 namespace {
-// True when some module the model offers has a port of the cable's medium (any port for the automatic cable).
-// A PC's network cards are not offered as a fix: its single port is not meant to be swapped.
+// True when some module a slot of the model offers has a port of the cable's medium (any port for the
+// automatic cable). A PC's network cards are not offered as a fix: its single port is not meant to be swapped.
 bool modelOffersPortFor(const DeviceModel &model, const std::optional<CableType> &type)
 {
     if (model.kind == DeviceKind::Pc)
         return false;
-    for (const QString &id : model.offeredModules) {
-        const ModuleSpec *spec = findModule(id);
-        if (!spec)
-            continue;
-        for (const PortSpec &p : spec->ports)
-            if (!type || p.media == cableMedia(*type))
-                return true;
+    for (int slot = 0; slot < model.slotCount(); ++slot) {
+        for (const ModuleSpec *spec : offeredModulesFor(model, slot)) {
+            for (const PortSpec &p : spec->ports)
+                if (!type || p.media == cableMedia(*type))
+                    return true;
+        }
     }
     return false;
 }
@@ -269,6 +270,8 @@ QVariantMap TopologyController::quickAddOptions(int fromDeviceId, const QString 
     QString fromProblem;
     bool anyOk = false;
     for (const DeviceModel &m : deviceModels()) {
+        if (!m.inPtLibrary)
+            continue;
         bool ok = false;
         QString reason = problem;
         if (usable) {
@@ -307,8 +310,11 @@ QVariantMap TopologyController::quickAdd(int fromDeviceId, const QString &model,
     const QString modelId = model == "pc" ? QStringLiteral("PC-PT")
         : model == "switch" ? QStringLiteral("2960-24TT")
         : model == "router" ? QStringLiteral("2911") : model;
-    if (!findModel(modelId))
+    const DeviceModel *m = findModel(modelId);
+    if (!m)
         return QVariantMap{{"id", -1}, {"error", QString("Unknown device model")}};
+    if (!m->inPtLibrary)
+        return QVariantMap{{"id", -1}, {"error", QString("NetSim cannot create %1 in Packet Tracer files yet").arg(modelId)}};
     const QVariantMap options = quickAddOptions(fromDeviceId, cable);
     if (!options["problem"].toString().isEmpty())
         return QVariantMap{{"id", -1}, {"error", options["problem"].toString()}};
