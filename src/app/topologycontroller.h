@@ -34,9 +34,12 @@ class TopologyController : public QObject {
     Q_PROPERTY(QStringList importWarnings READ importWarnings NOTIFY fileChanged)
     // True when the open network came from a Packet Tracer file and has not been saved since.
     Q_PROPERTY(bool imported READ imported NOTIFY fileChanged)
-    // True after opening a file from an older Packet Tracer version until it is saved: Save asks
-    // for a new name, so the original is kept (design §9.3).
+    // True after opening a file from an older Packet Tracer version (design §9.3) or an activity
+    // (.pka) until it is saved: Save asks for a new name, so the original is kept.
     Q_PROPERTY(bool needsNewName READ needsNewName NOTIFY fileChanged)
+    // Set by load() when Save will write a new file instead of the opened one (an older Packet
+    // Tracer version or an activity): information for the user, not a loss like importWarnings.
+    Q_PROPERTY(QString importNotice READ importNotice NOTIFY fileChanged)
     // What the last save could not keep or write, shown like importWarnings.
     Q_PROPERTY(QStringList saveWarnings READ saveWarnings NOTIFY fileChanged)
 
@@ -60,6 +63,7 @@ public:
     QStringList importWarnings() const { return m_importWarnings; }
     bool imported() const { return m_imported; }
     bool needsNewName() const { return m_needsNewName; }
+    QString importNotice() const { return m_importNotice; }
     QStringList saveWarnings() const { return m_saveWarnings; }
 
     // `model` is a catalog id ("2911", "Laptop-PT", ...); "pc", "switch" and "router"
@@ -121,6 +125,7 @@ private:
     bool m_dirty = false;
     bool m_imported = false;
     bool m_needsNewName = false;
+    QString m_importNotice;
     QStringList m_importWarnings;
     QStringList m_saveWarnings;
     std::unique_ptr<sim::PktDocument> m_source; // the Packet Tracer file being edited

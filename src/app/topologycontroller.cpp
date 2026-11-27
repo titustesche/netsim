@@ -497,6 +497,7 @@ void TopologyController::newFile()
     refresh();
     m_imported = false;
     m_needsNewName = false;
+    m_importNotice.clear();
     m_importWarnings.clear();
     m_saveWarnings.clear();
     m_source.reset();
@@ -532,6 +533,7 @@ QString TopologyController::save(const QUrl &url)
     m_saveWarnings = out.warnings;
     m_imported = false;
     m_needsNewName = false;
+    m_importNotice.clear();
     m_importWarnings.clear();
     setFile(QFileInfo(path).fileName(), false);
     return {};
@@ -569,16 +571,23 @@ QString TopologyController::load(const QUrl &url)
     m_importWarnings = result.warnings;
     m_saveWarnings.clear();
     m_source.reset();
-    m_needsNewName = !result.document || result.document->majorVersion < 9;
-    if (!m_needsNewName) {
+    m_importNotice.clear();
+    if (result.document && result.document->majorVersion >= 9) {
         m_source = std::move(result.document);
+        // NetSim writes no activity files (.pka): an activity is saved back from its own XML, but as
+        // a Packet Tracer network under a new name, so the activity itself is never overwritten.
+        m_needsNewName = suffix == "pka";
+        if (m_needsNewName)
+            m_importNotice = "This is a Packet Tracer activity. NetSim saves it as a Packet Tracer network (.pkt); "
+                             "Save asks for a name.";
         setFile(QFileInfo(path).fileName(), false);
     } else {
         // Imported as before; saved from scratch as a new Packet Tracer 9 file (design §9.3).
+        m_needsNewName = true;
         const QString version = result.packetTracerVersion.section('.', 0, 1);
-        m_importWarnings.prepend(QString("This file is from Packet Tracer %1. NetSim saves it as a new Packet Tracer 9 "
-                                         "file; Save asks for a name. Parts NetSim cannot create are left out and "
-                                         "listed when you save.").arg(version));
+        m_importNotice = QString("This file is from Packet Tracer %1. NetSim saves it as a new Packet Tracer 9 file; "
+                                 "Save asks for a name. Parts NetSim cannot create are left out and listed when you "
+                                 "save.").arg(version);
         setFile(QFileInfo(path).completeBaseName() + " (imported)", false);
     }
     return result.result.error;

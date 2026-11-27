@@ -352,17 +352,24 @@ ApplicationWindow {
         }
     }
     function resetSelection() { editingAnnotationId = -1; clearSelection(); cableFromId = -1; tool = "select" }
-    function newFile() { guarded(() => { resetSelection(); topology.newFile() }) }
+    function newFile() { guarded(() => { resetSelection(); topology.newFile(); suggestedFile = "" }) }
     function openFile() { guarded(() => openDialog.open()) }
     function saveFile(then) {
         saveDialog.then = then || null
         if (currentFile.toString() !== "" && !topology.needsNewName)
             doSave(currentFile)
         else
-            saveDialog.open()
+            openSaveDialog()
     }
-    function saveFileAs() { saveDialog.then = null; saveDialog.open() }
+    function saveFileAs() { saveDialog.then = null; openSaveDialog() }
+    function openSaveDialog() {
+        if (suggestedFile.toString() !== "")
+            saveDialog.selectedFile = suggestedFile
+        saveDialog.open()
+    }
     property url currentFile: ""
+    // The name Save proposes for an opened activity: lab.pka is saved as lab.pkt next to it.
+    property url suggestedFile: ""
     function doSave(url) {
         let target = url
         if (!target.toString().toLowerCase().endsWith(".pkt"))
@@ -374,6 +381,7 @@ ApplicationWindow {
             return
         }
         currentFile = target
+        suggestedFile = ""
         if (topology.saveWarnings.length > 0)
             saveWarningsDialog.open()
         if (saveDialog.then) {
@@ -390,8 +398,11 @@ ApplicationWindow {
             errorDialog.open()
             return
         }
-        // A Packet Tracer 9 file is saved back; an older one needs a new name.
+        // A Packet Tracer 9 file is saved back; an older one or an activity needs a new name.
         currentFile = topology.needsNewName ? "" : url
+        const name = url.toString()
+        suggestedFile = topology.needsNewName && name.toLowerCase().endsWith(".pka")
+                ? Qt.url(name.slice(0, -4) + ".pkt") : ""
         Qt.callLater(canvas.fitToContent)
         if (topology.imported || topology.importWarnings.length > 0)
             importDialog.open()
@@ -442,6 +453,15 @@ ApplicationWindow {
                 text: topology.devices.length + " devices and " + topology.links.length + " cables were opened. "
                       + (!topology.needsNewName ? "Save writes your changes back to the Packet Tracer file."
                                                 : "Save stores this network as a new file.")
+            }
+            // Why Save writes a new file (an older Packet Tracer version or an activity).
+            Text {
+                visible: topology.importNotice !== ""
+                width: parent.width
+                wrapMode: Text.WordWrap
+                color: Theme.text
+                font.pixelSize: Theme.fontSize
+                text: topology.importNotice
             }
             Text {
                 visible: topology.importWarnings.length > 0

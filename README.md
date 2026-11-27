@@ -77,8 +77,9 @@ configure it through forms or an IOS-style console, and check it with `ping` and
   simulate (cameras, sensors, ...) are shown as placeholders: they can be moved, renamed and
   deleted, and keep the cables the file gives them (which can be removed), but cannot be
   cabled in NetSim.
-- **Files:** NetSim opens and saves Packet Tracer files (`.pkt`; `.pka` activity files open
-  too). `examples/three-routers.pkt` is a ready-made lab.
+- **Files:** NetSim opens and saves Packet Tracer files (`.pkt`). Activity files (`.pka`) open
+  too and are saved as a `.pkt` network under a new name. `examples/three-routers.pkt` is a
+  ready-made lab.
 
 ## Platform look
 

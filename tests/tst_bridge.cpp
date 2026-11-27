@@ -1016,10 +1016,11 @@ private slots:
         QCOMPARE(l.topo.load(QUrl::fromLocalFile(path)), QString());
         QVERIFY(fileSpy.count() > 0);
         QCOMPARE(l.topo.devices().size(), 3);
-        QVERIFY(!l.topo.importWarnings().isEmpty());
-        QCOMPARE(l.topo.importWarnings()[0],
-                 QString("This file is from Packet Tracer 7.3. NetSim saves it as a new Packet Tracer 9 file; Save asks "
-                         "for a name. Parts NetSim cannot create are left out and listed when you save."));
+        // The notice is information, not something lost: it is not among the import warnings.
+        const QString notice("This file is from Packet Tracer 7.3. NetSim saves it as a new Packet Tracer 9 file; Save asks "
+                             "for a name. Parts NetSim cannot create are left out and listed when you save.");
+        QCOMPARE(l.topo.importNotice(), notice);
+        QCOMPARE(l.topo.importWarnings(), QStringList({"Net is a Cloud-PT, which NetSim keeps but does not simulate yet"}));
         QVERIFY(l.topo.needsNewName());
         QVERIFY(l.topo.imported());
 
@@ -1029,6 +1030,7 @@ private slots:
                                                 "NetSim cannot create this device in Packet Tracer files yet."),
                  qPrintable(l.topo.saveWarnings().join('\n')));
         QVERIFY(!l.topo.needsNewName());
+        QVERIFY(l.topo.importNotice().isEmpty());
         QVERIFY(!l.topo.imported());
         QCOMPARE(l.topo.fileName(), QString("new.pkt"));
         QCOMPARE(l.topo.devices().size(), 3); // the cloud stays on the canvas for the session
@@ -1045,6 +1047,42 @@ private slots:
         QCOMPARE(m.topo.links().size(), 1);
         m.topo.newFile();
         QVERIFY(!m.topo.needsNewName());
+        QVERIFY(m.topo.importNotice().isEmpty());
+    }
+    // NetSim does not write activity files: an opened .pka is saved as a Packet Tracer network
+    // (.pkt) under a new name, never back over the activity, and keeps its own XML like a .pkt.
+    void activityFileSavesAsNewPkt()
+    {
+        QTemporaryDir dir;
+        const QString path = writePkt(dir, "lab.pka", pktXml());
+        const QByteArray original = bytesOf(path);
+        Lab l;
+        QCOMPARE(l.topo.load(QUrl::fromLocalFile(path)), QString());
+        QCOMPARE(l.topo.devices().size(), 2);
+        QVERIFY(l.topo.imported());
+        QVERIFY(l.topo.needsNewName());
+        QCOMPARE(l.topo.importNotice(), QString("This is a Packet Tracer activity. NetSim saves it as a Packet Tracer "
+                                                "network (.pkt); Save asks for a name."));
+        QCOMPARE(l.topo.importWarnings(), QStringList());
+        QCOMPARE(l.topo.fileName(), QString("lab.pka"));
+
+        const QString saved = dir.filePath("lab.pkt");
+        QCOMPARE(l.topo.save(QUrl::fromLocalFile(saved)), QString());
+        QVERIFY(!l.topo.needsNewName());
+        QVERIFY(l.topo.importNotice().isEmpty());
+        QCOMPARE(l.topo.fileName(), QString("lab.pkt"));
+        QCOMPARE(bytesOf(path), original);
+        QString diffError;
+        // Saved from the activity's own XML, not from scratch: nothing differs but whitespace.
+        QCOMPARE(sim::ptxml::diffPktFiles(bytesOf(path), bytesOf(saved), &diffError), QString());
+        QCOMPARE(diffError, QString());
+
+        Lab m;
+        QCOMPARE(m.topo.load(QUrl::fromLocalFile(saved)), QString());
+        QVERIFY(!m.topo.needsNewName());
+        QVERIFY(m.topo.importNotice().isEmpty());
+        QCOMPARE(m.topo.devices().size(), 2);
+        QCOMPARE(m.topo.links().size(), 1);
     }
     void terminalHistoryAndHelp()
     {
