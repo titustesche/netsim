@@ -28,7 +28,9 @@ static int pings(Topology &t, Device *from, const char *target)
 static Pc *wirelessLaptop(Topology &t, double x, double y, const char *address, const QString &ssid, const QString &key = {})
 {
     Pc *laptop = static_cast<Pc *>(t.addDevice(*findModel("Laptop-PT"), x, y));
-    Q_ASSERT(t.setModule(*laptop, 0, "PT-LAPTOP-NM-1W").ok);
+    // Not inside Q_ASSERT: release builds compile that away, and the card with it.
+    [[maybe_unused]] const bool fitted = t.setModule(*laptop, 0, "PT-LAPTOP-NM-1W").ok;
+    Q_ASSERT(fitted);
     laptop->setDhcpEnabled(false); // the fresh card is on DHCP: "Static", as in Packet Tracer's IP Configuration
     laptop->setAddress(ip(address), 24);
     laptop->nic().ssid = ssid;
