@@ -145,15 +145,23 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          # The full output of the failed test suites only, run once more.
+          # Run each failed test suite once more on its own, with Qt Test writing its results to a
+          # file (ctest shows no output of the failed suites on Windows).
+          logs="build test"
           if [ -f "$RUNNER_TEMP/test.log" ]; then
-            ctest --test-dir build --rerun-failed --output-on-failure > "$RUNNER_TEMP/rerun.log" 2>&1 || true
+            export NETSIM_PT_LIBRARY="$GITHUB_WORKSPACE/resources/pt-library"
+            while read -r name; do
+              out="$RUNNER_TEMP/suite-$name.log"
+              (cd build/tests && "./tst_$name" -o "$out,txt") > "$RUNNER_TEMP/suite-$name.stdout" 2>&1 || true
+              cat "$RUNNER_TEMP/suite-$name.stdout" >> "$out" 2>/dev/null || true
+              logs="$logs suite-$name"
+            done < <(sed -nE 's/^[[:space:]]*[0-9]+ - ([A-Za-z0-9_]+) \(.*/\1/p' "$RUNNER_TEMP/test.log")
           fi
-          for log in build test rerun; do
+          for log in $logs; do
             file="$RUNNER_TEMP/$log.log"
             [ -f "$file" ] || continue
-            if [ "$log" = rerun ]; then
-              lines=$(grep -v -E "^(PASS   :|QDEBUG :|QINFO  :)" "$file" | tail -150)
+            if [ "${log#suite-}" != "$log" ]; then
+              lines=$(grep -v -E "^(PASS   :|QDEBUG :|QINFO  :|SKIP   :)" "$file" | tail -150)
             else
               lines=$(grep -E -i "error|FAILED|FAIL!|QFATAL|Assert|Segmentation|exception" "$file" | head -40 || true)
               [ -n "$lines" ] || lines=$(tail -40 "$file")
