@@ -1,27 +1,27 @@
 # Builds NetSim and runs its tests on Linux, Windows and macOS.
 #
-# - A push to main also publishes a GitHub release with a ready-to-run package for each system.
-# - Pull requests to main and manual runs (Actions tab -> "Run workflow") only build and test;
-#   their packages can be downloaded from the run's summary page.
+# - Every push, to any branch, builds and runs the tests. Pull requests show the result of the
+#   push run for their branch.
+# - On main only, the run also packages the app for each system, and a push to main publishes a
+#   GitHub release with those packages. A manual run (Actions tab -> "Run workflow") on main
+#   packages without releasing; its packages can be downloaded from the run's summary page.
 
 name: Build and release
 
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+    branches: ["**"]
   workflow_dispatch:
 
 # Read-only by default. Only the release job below may write (it creates the release and tag).
 permissions:
   contents: read
 
-# A newer push to the same branch or pull request cancels the run that is still going for it.
-# Pushes to main are never cancelled: each one finishes and becomes a release.
+# A newer push to the same branch cancels the run that is still going for it.
+# Runs on main are never cancelled: each push to main finishes and becomes a release.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   # One Qt version for all three systems.
@@ -87,6 +87,8 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       ASSET: NetSim-${{ needs.version.outputs.version }}-${{ matrix.asset-suffix }}
+      # Package the app only on main; other branches stop after the tests.
+      PACKAGE: ${{ github.ref == 'refs/heads/main' }}
     defaults:
       run:
         shell: bash
@@ -126,18 +128,71 @@ jobs:
           "-DCMAKE_PREFIX_PATH=${QT_ROOT_DIR//\\//}"
           ${{ matrix.cmake-args }}
 
+      # The output is also kept in a file, so that a failure can be shown as an annotation below.
       - name: Build
-        run: cmake --build build --parallel
+        run: cmake --build build --parallel 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       # Tests that need private sample files (the PKT_* variables) skip themselves here.
       - name: Test
         env:
           QT_QPA_PLATFORM: offscreen
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure 2>&1 | tee "$RUNNER_TEMP/test.log"
+
+      # Annotations are readable on the run page and through the API without signing in, unlike
+      # the full log: put the error lines of a failed build or test run there.
+      - name: Show build and test errors
+        if: failure()
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          # Run each failed test suite once more on its own, with Qt Test writing its results to a
+          # file (ctest shows no output of the failed suites on Windows).
+          logs="build test"
+          if [ -f "$RUNNER_TEMP/test.log" ]; then
+            export NETSIM_PT_LIBRARY="$GITHUB_WORKSPACE/resources/pt-library"
+            while read -r name; do
+              out="$RUNNER_TEMP/suite-$name.log"
+              # On Windows Qt puts all programs in the build folder itself, elsewhere they are in
+              # build/tests; ctest runs them from build/tests.
+              exe=$(find "$PWD/build" -maxdepth 2 -type f \( -name "tst_$name" -o -name "tst_$name.exe" \) | head -1)
+              (cd build/tests && "$exe" -o "$out,txt") > "$RUNNER_TEMP/suite-$name.stdout" 2>&1 || true
+              cat "$RUNNER_TEMP/suite-$name.stdout" >> "$out" 2>/dev/null || true
+              logs="$logs suite-$name"
+            done < <(sed -nE 's/^[[:space:]]*[0-9]+ - ([A-Za-z0-9_]+) \(.*/\1/p' "$RUNNER_TEMP/test.log")
+          fi
+          for log in $logs; do
+            file="$RUNNER_TEMP/$log.log"
+            [ -f "$file" ] || continue
+            if [ "${log#suite-}" != "$log" ]; then
+              lines=$(grep -v -E "^(PASS   :|QDEBUG :|QINFO  :|SKIP   :)" "$file" | tail -150)
+            else
+              lines=$(grep -E -i "error|FAILED|FAIL!|QFATAL|Assert|Segmentation|exception" "$file" | head -40 || true)
+              [ -n "$lines" ] || lines=$(tail -40 "$file")
+            fi
+            # Annotations keep line breaks only when they are written as %0A.
+            lines=${lines//'%'/'%25'}
+            lines=${lines//$'\r'/}
+            lines=${lines//$'\n'/'%0A'}
+            echo "::error title=${{ matrix.name }} $log errors::$lines"
+          done
+
+      # All logs of a failed run, to download from the run's summary page: the build and test
+      # output, each failed suite's own results, and ctest's complete log of every suite.
+      - name: Upload the logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.name }}
+          path: |
+            ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/*.stdout
+            build/Testing/Temporary/LastTest*.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       # ---- Linux: an AppImage, one file that runs on most distributions ----
       - name: Package (Linux AppImage)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && env.PACKAGE == 'true'
         env:
           # Where linuxdeploy's Qt plugin looks for the QML imports the app uses.
           QML_SOURCES_PATHS: ${{ github.workspace }}/qml
@@ -178,7 +233,7 @@ jobs:
       # if a Qt library, plugin or QML module is missing from the package. The Qt installation is
       # hidden first, so only what the package contains is used.
       - name: Check the packaged app starts (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && env.PACKAGE == 'true'
         timeout-minutes: 5
         run: |
           test -d AppDir/usr/share/netsim/pt-library
@@ -189,7 +244,7 @@ jobs:
 
       # ---- Windows: a zip with NetSim.exe and everything it needs ----
       - name: Package (Windows zip)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && env.PACKAGE == 'true'
         shell: pwsh
         run: |
           $app = "dist/NetSim"
@@ -209,7 +264,7 @@ jobs:
       # As on Linux: start the packaged app without a screen, with the Qt installation hidden.
       # Only the window-less platform plugin itself is taken from the Qt installation.
       - name: Check the packaged app starts (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && env.PACKAGE == 'true'
         shell: pwsh
         timeout-minutes: 5
         run: |
@@ -227,7 +282,7 @@ jobs:
 
       # ---- macOS: a disk image with NetSim.app ----
       - name: Package (macOS disk image)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && env.PACKAGE == 'true'
         run: |
           mkdir -p package dist
           cp -R build/apppackettracer.app package/NetSim.app
@@ -255,7 +310,7 @@ jobs:
       # As on Linux: start the packaged app without a screen. Only the window-less platform plugin
       # itself is taken from the Qt installation; macdeployqt does not package it.
       - name: Check the packaged app starts (macOS)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && env.PACKAGE == 'true'
         timeout-minutes: 5
         run: |
           env -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH \
@@ -264,6 +319,7 @@ jobs:
           test -s "$RUNNER_TEMP/screenshot.png"
 
       - name: Upload the package
+        if: env.PACKAGE == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: NetSim-${{ matrix.name }}
@@ -274,7 +330,7 @@ jobs:
   release:
     name: Publish the release
     needs: [version, build]
-    # Only for pushes to main; pull requests and manual runs stop after building and testing.
+    # Only for pushes to main; other branches and manual runs publish nothing.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

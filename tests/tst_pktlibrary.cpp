@@ -446,7 +446,8 @@ private slots:
         const bool wasSet = qEnvironmentVariableIsSet("NETSIM_PT_LIBRARY");
         const QByteArray saved = qgetenv("NETSIM_PT_LIBRARY");
         const QStringList folders{"/one folder/pt library", QString::fromUtf8("/zwei \u00fc")};
-        qputenv("NETSIM_PT_LIBRARY", folders.join(QDir::listSeparator()).toUtf8());
+        // The system's 8-bit encoding: on Windows qputenv reads its bytes in the ANSI code page.
+        qputenv("NETSIM_PT_LIBRARY", folders.join(QDir::listSeparator()).toLocal8Bit());
         QCOMPARE(PtTemplateLibrary::defaultFolders(), folders);
         if (wasSet)
             qputenv("NETSIM_PT_LIBRARY", saved);
