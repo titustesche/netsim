@@ -133,8 +133,9 @@ CMake and Ninja that ship with the Qt installer.
 ## Continuous integration and releases
 
 The GitHub Actions workflow `.github/workflows/build-release.yml` builds NetSim and runs all
-test suites on Linux, Windows and macOS for every pull request to `main`. Each push to `main`
-also publishes a release, tagged `v<version>.<run number>` (for example `v0.1.42`), on the
+test suites on Linux, Windows and macOS for every push, to any branch. Work happens on feature
+branches that are merged into `main` by pull request. Each push to `main` also packages the app
+and publishes a release, tagged `v<version>.<run number>` (for example `v0.1.42`), on the
 repository's **Releases** page, with a Linux AppImage, a Windows zip and a macOS disk image
 (one app for Apple Silicon and Intel Macs). The packages are not signed with a developer
 certificate: on macOS, right-click NetSim and choose **Open** the first time; on Windows,
