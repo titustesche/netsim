@@ -142,12 +142,22 @@ jobs:
       # the full log: put the error lines of a failed build or test run there.
       - name: Show build and test errors
         if: failure()
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: |
-          for log in build test; do
+          # The full output of the failed test suites only, run once more.
+          if [ -f "$RUNNER_TEMP/test.log" ]; then
+            ctest --test-dir build --rerun-failed --output-on-failure > "$RUNNER_TEMP/rerun.log" 2>&1 || true
+          fi
+          for log in build test rerun; do
             file="$RUNNER_TEMP/$log.log"
             [ -f "$file" ] || continue
-            lines=$(grep -E -i "error|FAILED|FAIL!|Assert|Segmentation|exception" "$file" | head -40 || true)
-            [ -n "$lines" ] || lines=$(tail -40 "$file")
+            if [ "$log" = rerun ]; then
+              lines=$(grep -v -E "^(PASS   :|QDEBUG :|QINFO  :)" "$file" | tail -150)
+            else
+              lines=$(grep -E -i "error|FAILED|FAIL!|QFATAL|Assert|Segmentation|exception" "$file" | head -40 || true)
+              [ -n "$lines" ] || lines=$(tail -40 "$file")
+            fi
             # Annotations keep line breaks only when they are written as %0A.
             lines=${lines//'%'/'%25'}
             lines=${lines//$'\r'/}
