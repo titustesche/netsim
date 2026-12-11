@@ -176,6 +176,20 @@ jobs:
             echo "::error title=${{ matrix.name }} $log errors::$lines"
           done
 
+      # All logs of a failed run, to download from the run's summary page: the build and test
+      # output, each failed suite's own results, and ctest's complete log of every suite.
+      - name: Upload the logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.name }}
+          path: |
+            ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/*.stdout
+            build/Testing/Temporary/LastTest*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
       # ---- Linux: an AppImage, one file that runs on most distributions ----
       - name: Package (Linux AppImage)
         if: runner.os == 'Linux' && env.PACKAGE == 'true'
