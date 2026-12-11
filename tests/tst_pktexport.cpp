@@ -2719,8 +2719,9 @@ private slots:
         QVERIFY2(saved.result.ok, qPrintable(saved.result.error));
         QCOMPARE(saved.warnings, QStringList({"PC9 (PC-PT) was left out of the saved file: NetSim has no Packet Tracer 9.0.1 "
                                               "template for this model yet.",
-                                              "NetSim's device templates are missing (looked in /nonexistent); reinstalling "
-                                              "NetSim restores them."}));
+                                              "NetSim's device templates are missing (looked in "
+                                                  + QDir::toNativeSeparators("/nonexistent")
+                                                  + "); reinstalling NetSim restores them."}));
     }
     void unchangedSaveDoesNotLoadTheLibrary()
     {

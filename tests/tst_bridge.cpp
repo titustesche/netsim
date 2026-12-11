@@ -1020,15 +1020,24 @@ private slots:
                                 "nowhere). Nothing was saved. Please report this."));
         QCOMPARE(bytesOf(path), original);
         QVERIFY(l.topo.dirty());
-        // A directory that cannot be written to.
+        // A place that cannot be written to: a read-only directory; on Windows, where the read-only
+        // flag does not stop new files in a directory, "inside" an ordinary file.
         QTemporaryDir ro;
+#ifdef Q_OS_WIN
+        QFile blocker(ro.filePath("blocker"));
+        QVERIFY(blocker.open(QIODevice::WriteOnly));
+        blocker.close();
+        const QString target = ro.filePath("blocker/x.pkt");
+#else
         QFile::setPermissions(ro.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+        const QString target = ro.filePath("x.pkt");
+#endif
         Lab m;
         QCOMPARE(m.topo.load(QUrl::fromLocalFile(path)), QString());
-        const QString denied = m.topo.save(QUrl::fromLocalFile(ro.filePath("x.pkt")));
+        const QString denied = m.topo.save(QUrl::fromLocalFile(target));
         QFile::setPermissions(ro.path(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
         QVERIFY(!denied.isEmpty());
-        QVERIFY(!QFileInfo::exists(ro.filePath("x.pkt")));
+        QVERIFY(!QFileInfo::exists(target));
         QCOMPARE(bytesOf(path), original);
     }
     // An older Packet Tracer file is imported as before and saved as a new Packet Tracer 9 file
