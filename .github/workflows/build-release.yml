@@ -152,7 +152,10 @@ jobs:
             export NETSIM_PT_LIBRARY="$GITHUB_WORKSPACE/resources/pt-library"
             while read -r name; do
               out="$RUNNER_TEMP/suite-$name.log"
-              (cd build/tests && "./tst_$name" -o "$out,txt") > "$RUNNER_TEMP/suite-$name.stdout" 2>&1 || true
+              # On Windows Qt puts all programs in the build folder itself, elsewhere they are in
+              # build/tests; ctest runs them from build/tests.
+              exe=$(find "$PWD/build" -maxdepth 2 -type f \( -name "tst_$name" -o -name "tst_$name.exe" \) | head -1)
+              (cd build/tests && "$exe" -o "$out,txt") > "$RUNNER_TEMP/suite-$name.stdout" 2>&1 || true
               cat "$RUNNER_TEMP/suite-$name.stdout" >> "$out" 2>/dev/null || true
               logs="$logs suite-$name"
             done < <(sed -nE 's/^[[:space:]]*[0-9]+ - ([A-Za-z0-9_]+) \(.*/\1/p' "$RUNNER_TEMP/test.log")
