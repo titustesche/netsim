@@ -278,7 +278,8 @@ QVariantMap TopologyController::quickAddOptions(int fromDeviceId, const QString 
             // A fresh device of this model in a scratch network: the same port choice connectDevices makes.
             Topology scratch;
             Device *candidate = scratch.addDevice(m);
-            candidate->name = QStringLiteral("\x01candidate");
+            // Split literal: "\x01candidate" would read as the single escape \x01ca ("c", "a" are hex).
+            candidate->name = QStringLiteral("\x01" "candidate");
             QString error;
             ok = m_topology.freePortPair(*from, *candidate, type, &error).has_value();
             if (!ok) {
