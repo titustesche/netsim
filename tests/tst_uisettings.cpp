@@ -1,4 +1,5 @@
 #include "app/uisettings.h"
+#include "core/catalog.h"
 
 #include <QSettings>
 #include <QSignalSpy>
@@ -20,6 +21,8 @@ private slots:
                                    {"5", "Server-PT"}, {"6", "Laptop-PT"}, {"7", "AccessPoint-PT"}, {"8", "Hub-PT"}};
         QCOMPARE(ui.shortcuts(), expected);
         QCOMPARE(ui.shortcutFor("2911"), QString("3"));
+        for (const QVariant &model : expected)
+            QVERIFY2(sim::findModel(model.toString())->inPtLibrary, qPrintable(model.toString())); // all offered
     }
     void assignsAndPersists()
     {
@@ -93,6 +96,21 @@ private slots:
         // Assigning still works on top of the cleaned map.
         QCOMPARE(ui.assignShortcut("3", "2960-24TT"), QString());
         QCOMPARE(ui.shortcutFor("2960-24TT"), QString("3"));
+    }
+    void dropsModelsNotOffered()
+    {
+        QSettings s(file(), QSettings::IniFormat);
+        s.setValue("shortcutsCustomised", true);
+        s.beginGroup("shortcuts");
+        s.setValue("IE-9320-26S2C", "R"); // a model NetSim cannot create in Packet Tracer files
+        s.setValue("Server-PT", "5");
+        s.endGroup();
+        UiSettings ui(&s);
+        QCOMPARE(ui.shortcuts(), (QVariantMap{{"5", "Server-PT"}}));
+        QVERIFY(!ui.assignShortcut("R", "IE-9320-26S2C").isEmpty());
+        QCOMPARE(ui.shortcutFor("IE-9320-26S2C"), QString());
+        QVERIFY(!ui.assignShortcut("R", "toaster").isEmpty());
+        QCOMPARE(ui.shortcuts(), (QVariantMap{{"5", "Server-PT"}}));
     }
     void remembersPanelState()
     {

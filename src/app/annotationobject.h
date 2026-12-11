@@ -1,10 +1,9 @@
 #pragma once
 
-#include <QJsonObject>
 #include <QObject>
 
 // A drawing on the canvas that is not part of the network: a coloured box or a text
-// note. Annotations are saved with the file and always sit behind devices and cables.
+// note. Annotations always sit behind devices and cables; Packet Tracer files do not get them yet.
 class AnnotationObject : public QObject {
     Q_OBJECT
     Q_PROPERTY(int annotationId READ annotationId CONSTANT)
@@ -38,11 +37,6 @@ public:
     // Top-left corner and size in canvas coordinates; boxes have a minimum size.
     Q_INVOKABLE void setGeometry(qreal x, qreal y, qreal width, qreal height);
     Q_INVOKABLE void moveBy(qreal dx, qreal dy);
-
-    QJsonObject toJson() const;
-    // Returns false if the object does not describe an annotation.
-    static bool isValid(const QJsonObject &json);
-    void fromJson(const QJsonObject &json);
 
 signals:
     void geometryChanged();

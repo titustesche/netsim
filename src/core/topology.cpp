@@ -327,13 +327,11 @@ Result Topology::setModule(Device &device, int slotIndex, const QString &moduleI
     const DeviceModel &model = device.model();
     if (slotIndex < 0 || slotIndex >= model.slotCount())
         return Result::fail(QString("%1 has no slot %2").arg(model.displayName).arg(slotIndex));
-    if (device.moduleInSlot(slotIndex) == moduleId)
+    // A module NetSim keeps but does not simulate can be removed or replaced, as in Packet Tracer
+    // (design §7): its kept ports and their cables go with it. Such a slot is empty in modules().
+    const bool unsimulated = device.slotContent(slotIndex) != device.moduleInSlot(slotIndex);
+    if (device.moduleInSlot(slotIndex) == moduleId && !unsimulated)
         return Result::success();
-    // A module NetSim keeps but does not simulate: replacing it would pull its ports and cables,
-    // and the Packet Tracer file would lose them.
-    if (const QString kept = device.unsimulatedModule(slotIndex); !kept.isEmpty())
-        return Result::fail(QString("Slot %1 of %2 holds a %3, which NetSim keeps but does not simulate; it cannot be changed")
-                                .arg(model.moduleSlots[size_t(slotIndex)].label, device.name, kept));
     if (moduleId.isEmpty() && !device.slotMayBeEmpty(slotIndex))
         return Result::fail("This slot cannot be left empty");
     if (!moduleId.isEmpty()) {
@@ -344,7 +342,7 @@ Result Topology::setModule(Device &device, int slotIndex, const QString &moduleI
     }
     std::vector<int> linkIds;
     for (const auto &iface : device.interfaces()) {
-        if (iface->slot == slotIndex && iface->link)
+        if (iface->slot == slotIndex && iface->link) // ports NetSim does not simulate included
             linkIds.push_back(iface->link->id);
     }
     // One notification, after the ports exist again. Until then nothing may re-associate
@@ -354,6 +352,18 @@ Result Topology::setModule(Device &device, int slotIndex, const QString &moduleI
     for (int linkId : linkIds)
         removeLink(linkId);
     const Result result = device.setModuleUncabled(slotIndex, moduleId);
+    if (result.ok)
+        device.unsimulatedModules.remove(slotIndex);
+    // A computer's fresh wireless card starts on DHCP, as in Packet Tracer: its own laptop with
+    // this card (missing_devices.pkt "Laptop0") is a DHCP client, and it turned NetSim's static,
+    // address-less wireless port into one at stop 4. Files and loaders set the state they hold
+    // afterwards.
+    if (result.ok && device.kind() == DeviceKind::Pc) {
+        auto &pc = static_cast<Pc &>(device);
+        const Interface &nic = pc.nic();
+        if (nic.slot == slotIndex && nic.media == PortMedia::Wireless && !nic.hasAddress)
+            pc.setDhcpEnabled(true);
+    }
     m_notifying = outer;
     notifyChanged();
     return result;

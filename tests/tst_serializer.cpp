@@ -254,22 +254,6 @@ private slots:
         QCOMPARE(before["version"].toInt(), 2);
         QCOMPARE(QJsonDocument(migrateToV3(before, nullptr)).toJson(), QJsonDocument(once).toJson());
     }
-    void exampleFileLoadsAndIsVersion3()
-    {
-        QFile file(QStringLiteral(NETSIM_SOURCE_DIR) + "/examples/three-routers.netsim.json");
-        QVERIFY(file.open(QIODevice::ReadOnly));
-        const QJsonObject json = QJsonDocument::fromJson(file.readAll()).object();
-        QCOMPARE(json["version"].toInt(), 3);
-        Topology t;
-        QStringList warnings;
-        const Result r = fromJson(json, t, &warnings);
-        QVERIFY2(r.ok, qPrintable(r.error));
-        QCOMPARE(warnings, QStringList());
-        QCOMPARE(t.devices().size(), size_t(7));
-        QCOMPARE(t.links().size(), size_t(6));
-        QCOMPARE(QJsonDocument(toJson(t)).toJson(), QJsonDocument(QJsonObject{
-            {"version", 3}, {"devices", json["devices"]}, {"links", json["links"]}}).toJson());
-    }
     void loadErrors_data()
     {
         QTest::addColumn<QJsonObject>("json");
@@ -576,7 +560,6 @@ private slots:
         QCOMPARE(esw->media, PortMedia::Other);
         QCOMPARE(esw->slot, 1);
         QCOMPARE(router->unsimulatedModule(1), QString("HWIC-4ESW"));
-        QVERIFY(!loaded.setModule(*router, 1, "HWIC-2T").ok);
         QCOMPARE(esw->extraConfig, QStringList({" switchport mode access"}));
         QVERIFY(console->link);
         QCOMPARE(console->link->type, CableType::Placeholder);

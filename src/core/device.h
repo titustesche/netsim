@@ -176,11 +176,14 @@ public:
     virtual bool slotMayBeEmpty(int) const { return true; }
     // Packet Tracer modules NetSim keeps but does not simulate, by slot index ("HWIC-4ESW"). Such
     // a slot is empty in modules() but occupied: its ports are kept as ports NetSim does not
-    // simulate (Other media, `slot` set), with their cables.
+    // simulate (Other media, `slot` set), with their cables, until the user removes or replaces
+    // the module (Topology::setModule).
     QMap<int, QString> unsimulatedModules;
     // The module NetSim does not simulate in a slot: its id, "module" when only its ports are
     // known (a slot holding ports NetSim does not simulate holds such a module), "" for none.
     QString unsimulatedModule(int slotIndex) const;
+    // What a slot holds: moduleInSlot, else unsimulatedModule ("HWIC-4ESW", "module" or "").
+    QString slotContent(int slotIndex) const;
 
     // Puts a frame on the cable attached to `out`. Records a trace entry; a frame sent on
     // an interface that is not up is dropped with reason "interface down".

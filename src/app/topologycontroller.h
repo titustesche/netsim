@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/pktdocument.h"
+#include "core/pktlibrary.h"
 #include "core/topology.h"
 
 #include <QHash>
@@ -11,6 +12,7 @@
 
 class AnnotationObject;
 class DeviceObject;
+class QThread;
 
 // Owns the simulated network and exposes its structure to QML.
 class TopologyController : public QObject {
@@ -28,13 +30,16 @@ class TopologyController : public QObject {
     Q_PROPERTY(QList<QObject *> annotations READ annotations NOTIFY annotationsChanged)
     Q_PROPERTY(QString fileName READ fileName NOTIFY fileChanged)
     Q_PROPERTY(bool dirty READ dirty NOTIFY fileChanged)
-    // Set by load(): what an imported Packet Tracer file, or an older network file, contained
-    // that we cannot represent.
+    // Set by load(): what the opened Packet Tracer file contained that we cannot represent.
     Q_PROPERTY(QStringList importWarnings READ importWarnings NOTIFY fileChanged)
-    // True when the open network came from a Packet Tracer file.
+    // True when the open network came from a Packet Tracer file and has not been saved since.
     Q_PROPERTY(bool imported READ imported NOTIFY fileChanged)
-    // "pkt" while editing a Packet Tracer 9 file (Save writes it back), else "netsim".
-    Q_PROPERTY(QString fileFormat READ fileFormat NOTIFY fileChanged)
+    // True after opening a file from an older Packet Tracer version (design §9.3) or an activity
+    // (.pka) until it is saved: Save asks for a new name, so the original is kept.
+    Q_PROPERTY(bool needsNewName READ needsNewName NOTIFY fileChanged)
+    // Set by load() when Save will write a new file instead of the opened one (an older Packet
+    // Tracer version or an activity): information for the user, not a loss like importWarnings.
+    Q_PROPERTY(QString importNotice READ importNotice NOTIFY fileChanged)
     // What the last save could not keep or write, shown like importWarnings.
     Q_PROPERTY(QStringList saveWarnings READ saveWarnings NOTIFY fileChanged)
 
@@ -43,6 +48,8 @@ public:
     ~TopologyController() override;
 
     sim::Topology &topology() { return m_topology; }
+    // Packet Tracer templates for new devices and modules, loaded on first use and kept for the session.
+    const sim::PtTemplateLibrary &library() const { return *m_library; }
 
     QList<QObject *> devices() const { return m_deviceList; }
     QVariantList links() const;
@@ -55,7 +62,8 @@ public:
     bool dirty() const { return m_dirty; }
     QStringList importWarnings() const { return m_importWarnings; }
     bool imported() const { return m_imported; }
-    QString fileFormat() const { return m_source ? QStringLiteral("pkt") : QStringLiteral("netsim"); }
+    bool needsNewName() const { return m_needsNewName; }
+    QString importNotice() const { return m_importNotice; }
     QStringList saveWarnings() const { return m_saveWarnings; }
 
     // `model` is a catalog id ("2911", "Laptop-PT", ...); "pc", "switch" and "router"
@@ -86,9 +94,10 @@ public:
     Q_INVOKABLE QObject *annotation(int id) const;
 
     Q_INVOKABLE void newFile();
-    // Writes Packet Tracer format for a .pkt name (only for a network opened from one), else JSON.
+    // Writes a Packet Tracer file (.pkt only): the opened document with NetSim's edits, or a new one
+    // built from the blank base document for a network without one. Returns "" or an error.
     Q_INVOKABLE QString save(const QUrl &url);
-    // Opens a network file, or imports a Packet Tracer file (.pkt / .pka).
+    // Opens a Packet Tracer file (.pkt / .pka); anything else leaves the open network unchanged.
     Q_INVOKABLE QString load(const QUrl &url);
 
     void markDirty();
@@ -115,9 +124,12 @@ private:
     QString m_fileName;
     bool m_dirty = false;
     bool m_imported = false;
+    bool m_needsNewName = false;
+    QString m_importNotice;
     QStringList m_importWarnings;
     QStringList m_saveWarnings;
     std::unique_ptr<sim::PktDocument> m_source; // the Packet Tracer file being edited
-    QString importPacketTracer(const QByteArray &data, const QString &path);
+    std::unique_ptr<sim::PtTemplateLibrary> m_library;
+    QThread *m_preload = nullptr; // loads m_library in the background; joined on destruction
     bool m_loading = false;
 };

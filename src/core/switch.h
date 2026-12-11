@@ -31,7 +31,7 @@ class AccessPoint : public Device {
 public:
     AccessPoint(Topology &topology, int id, const DeviceModel &model);
 
-    QString ssid = "Default";
+    QString ssid = "Default"; // Packet Tracer's: its access points' WIRELESS_SERVER in the library files, open
     QString wirelessKey; // empty = open network
     double range = 250;  // canvas units
     bool radioEnabled = true;

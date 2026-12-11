@@ -16,7 +16,9 @@
 int main(int argc, char *argv[])
 {
     // Packet Tracer file tools never open a window.
-    if (argc >= 2 && (qstrcmp(argv[1], "--pkt-decode") == 0 || qstrcmp(argv[1], "--pkt-diff") == 0)) {
+    if (argc >= 2
+        && (qstrcmp(argv[1], "--pkt-decode") == 0 || qstrcmp(argv[1], "--pkt-diff") == 0
+            || qstrcmp(argv[1], "--pkt-library-build") == 0)) {
         QCoreApplication tool(argc, argv);
         return runPktTool(tool.arguments().mid(1));
     }
@@ -43,7 +45,7 @@ int main(int argc, char *argv[])
     parser.setApplicationDescription("Network simulator");
     parser.addHelpOption();
     parser.addVersionOption();
-    parser.addPositionalArgument("file", "Network file to open (*.netsim.json)", "[file]");
+    parser.addPositionalArgument("file", "Packet Tracer file to open (*.pkt)", "[file]");
     // Developer option: renders the window to an image and exits. Used to check the UI
     // without a display; "--eval" runs a line of JavaScript on the window first.
     QCommandLineOption shotOption("screenshot", "Save a screenshot of the window and exit.", "png");

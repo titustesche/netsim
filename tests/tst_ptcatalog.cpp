@@ -97,6 +97,83 @@ private slots:
         QVERIFY(hostSlot);
     }
 
+    void libraryFactsWin()
+    {
+        const auto verified = [](const char *model, const char *module) {
+            const PtModelLayout *layout = findPtModel(model);
+            return layout
+                   && std::find(layout->verifiedModules.begin(), layout->verifiedModules.end(), QString(module))
+                          != layout->verifiedModules.end();
+        };
+        // The library's 2950T-24 names its two uplinks in its configuration.
+        const PtModelLayout *sw = findPtModel("2950T-24");
+        QVERIFY(sw);
+        const QStringList builtIn = names(sw->builtIn);
+        QVERIFY(builtIn.size() >= 2);
+        QCOMPARE(builtIn.mid(builtIn.size() - 2), QStringList({"GigabitEthernet0/1", "GigabitEthernet0/2"}));
+
+        // Defaults are the fitted modules of the template device picked by the design §2 rule.
+        const PtModelLayout *ml = findPtModel("3650-24PS");
+        QVERIFY(ml);
+        QCOMPARE(ml->defaultModules,
+                 std::vector<QString>({"", "", "", "", "AC-POWER-SUPPLY", "POWER-COVER-PLATE"}));
+        const PtModelLayout *ie = findPtModel("IE-9320");
+        QVERIFY(ie);
+        QVERIFY(!ie->defaultModules.empty());
+        QCOMPARE(ie->defaultModules[0], QString("9320-AC-POWER-SUPPLY"));
+        for (size_t i = 1; i < ie->defaultModules.size(); ++i)
+            QCOMPARE(ie->defaultModules[i], QString());
+        QVERIFY(verified("IE-9320", "GLC-TE")); // seen only in samples, still kept
+        // PT8200's template is the empty Router0 of Network Devices, not a modules.pkt one with an SFP.
+        const PtModelLayout *pt8200 = findPtModel("PT8200");
+        QVERIFY(pt8200);
+        for (const QString &module : pt8200->defaultModules)
+            QCOMPARE(module, QString());
+
+        const PtModuleLayout *sfp = findPtModule("HWIC-1GE-SFP");
+        QVERIFY(sfp);
+        QVERIFY(sfp->portsKnown);
+        QCOMPARE(names(sfp->ports), QStringList({"GigabitEthernet%1/0"}));
+        QCOMPARE(sfp->ports[0].ptType, QString("eFiberGigabitEthernet"));
+        const PtModuleLayout *nim = findPtModule("NIM-2T");
+        QVERIFY(nim);
+        QVERIFY(nim->portsKnown);
+        QCOMPARE(names(nim->ports), QStringList({"Serial%1/0", "Serial%1/1"}));
+        for (const PtPortLayout &port : nim->ports)
+            QCOMPARE(port.ptType, QString("eSmartSerial"));
+
+        for (const char *model : {"1941", "2911"}) {
+            QVERIFY2(verified(model, "HWIC-2T"), model);
+            QVERIFY2(verified(model, "HWIC-1GE-SFP"), model);
+        }
+        QVERIFY(verified("ISR4331", "NIM-2T"));
+        QVERIFY(verified("PT8200", "NIM-2T"));
+        QVERIFY(verified("1841", "WIC-2T"));
+        QVERIFY(verified("1841", "WIC-1T"));
+    }
+
+    void libraryFlags()
+    {
+        for (const char *id : {"2911", "3650-24PS", "IE-9320", "IE-3400"}) {
+            const PtModelLayout *model = findPtModel(id);
+            QVERIFY2(model, id);
+            QVERIFY2(model->inLibrary, id);
+        }
+        for (const char *id : {"WIC-2T", "WIC-1T", "HWIC-2T", "AC-POWER-SUPPLY"}) {
+            const PtModuleLayout *module = findPtModule(id);
+            QVERIFY2(module, id);
+            QVERIFY2(module->inLibrary, id);
+        }
+        const PtModelLayout *model = findPtModel("IE-9320-26S2C");
+        QVERIFY(model);
+        QVERIFY(!model->inLibrary);
+        for (const char *id : {"NM-4A/S", "NM-2E2W", "WIC-1ENET"}) {
+            const PtModuleLayout *module = findPtModule(id);
+            QVERIFY2(module, id);
+            QVERIFY2(!module->inLibrary, id);
+        }
+    }
+
     void namesAnEighteenFortyOne()
     {
         const auto port = [](const char *type) { return QByteArray("<PORT><TYPE>") + type + "</TYPE></PORT>"; };

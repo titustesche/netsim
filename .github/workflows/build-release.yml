@@ -1,0 +1,310 @@
+# Builds NetSim and runs its tests on Linux, Windows and macOS.
+#
+# - A push to main also publishes a GitHub release with a ready-to-run package for each system.
+# - Pull requests to main and manual runs (Actions tab -> "Run workflow") only build and test;
+#   their packages can be downloaded from the run's summary page.
+
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# Read-only by default. Only the release job below may write (it creates the release and tag).
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request cancels the run that is still going for it.
+# Pushes to main are never cancelled: each one finishes and becomes a release.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+env:
+  # One Qt version for all three systems.
+  QT_VERSION: "6.11.3"
+  # From Qt 6.11 on, the Qt download server lays out its Windows packages differently. The latest
+  # aqtinstall release (3.3.0) cannot install them yet; the fix is merged but not released, so we
+  # install aqtinstall from that exact commit. Switch back to a release once one includes the fix.
+  AQT_SOURCE: "git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4"
+
+jobs:
+  version:
+    name: Work out the version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: CMakeLists.txt
+          sparse-checkout-cone-mode: false
+
+      # The project version from CMakeLists.txt plus this workflow's run number, e.g. 0.1.42.
+      - id: version
+        run: |
+          base=$(sed -nE 's/^project\([A-Za-z0-9_]+ VERSION ([0-9]+(\.[0-9]+)*).*/\1/p' CMakeLists.txt)
+          if [ -z "$base" ]; then
+            echo "::error::No 'project(... VERSION x.y ...)' line found in CMakeLists.txt"
+            exit 1
+          fi
+          echo "version=$base.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "Version: $base.$GITHUB_RUN_NUMBER"
+
+  build:
+    name: Build and test (${{ matrix.name }})
+    needs: version
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      # Let the other systems finish even if one fails, so all problems show at once.
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04 has an older C library than newer Ubuntu releases, so the AppImage
+          # built on it also runs on older Linux distributions.
+          - name: linux
+            os: ubuntu-22.04
+            qt-arch: linux_gcc_64
+            asset-suffix: linux-x86_64.AppImage
+            cmake-args: ""
+          # Microsoft's C++ compiler (MSVC), 64-bit.
+          - name: windows
+            os: windows-latest
+            qt-arch: win64_msvc2022_64
+            asset-suffix: windows-x64.zip
+            cmake-args: "-DCMAKE_CXX_COMPILER=cl"
+          # One app for both Apple Silicon and Intel Macs (Qt's macOS libraries contain both).
+          - name: macos
+            os: macos-latest
+            qt-arch: clang_64
+            asset-suffix: macos.dmg
+            # Quoted: the ";" would otherwise end the shell command.
+            cmake-args: '"-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"'
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      ASSET: NetSim-${{ needs.version.outputs.version }}-${{ matrix.asset-suffix }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: ${{ matrix.qt-arch }}
+          cache: true
+          aqtsource: ${{ env.AQT_SOURCE }}
+
+      - name: Install Ninja
+        run: python -m pip install ninja
+
+      # Libraries Qt's window system support needs (on top of those the Qt step installs), and
+      # FUSE, which AppImages use to run.
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb-cursor0 libxkbcommon-x11-0 libegl1 libopengl0 \
+            libfontconfig1 libfreetype6 libdbus-1-3 libfuse2
+
+      - name: Set up the MSVC compiler
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          "-DCMAKE_PREFIX_PATH=${QT_ROOT_DIR//\\//}"
+          ${{ matrix.cmake-args }}
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      # Tests that need private sample files (the PKT_* variables) skip themselves here.
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure
+
+      # ---- Linux: an AppImage, one file that runs on most distributions ----
+      - name: Package (Linux AppImage)
+        if: runner.os == 'Linux'
+        env:
+          # Where linuxdeploy's Qt plugin looks for the QML imports the app uses.
+          QML_SOURCES_PATHS: ${{ github.workspace }}/qml
+          # Also ship the window-less platform, so the packaged app can be checked below.
+          EXTRA_PLATFORM_PLUGINS: libqoffscreen.so
+          # Run the linuxdeploy AppImages by unpacking them instead of mounting them.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          LINUXDEPLOY_OUTPUT_VERSION: ${{ env.VERSION }}
+        run: |
+          # linuxdeploy has no recent numbered releases; its "continuous" builds are the ones
+          # that know current Qt versions.
+          tools="$RUNNER_TEMP/linuxdeploy"
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/linuxdeploy-x86_64.AppImage" \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fsSL -o "$tools/linuxdeploy-plugin-qt-x86_64.AppImage" \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x "$tools"/*.AppImage
+          export PATH="$tools:$PATH"
+          export QMAKE="$QT_ROOT_DIR/bin/qmake"
+
+          # The app looks for its Packet Tracer template library in ../share/netsim/pt-library,
+          # seen from its program file (usr/bin inside the AppImage).
+          mkdir -p AppDir/usr/share/netsim
+          cp -R build/pt-library AppDir/usr/share/netsim/
+
+          mkdir -p dist
+          export LDAI_OUTPUT="$PWD/dist/$ASSET"
+          export OUTPUT="$LDAI_OUTPUT"
+          linuxdeploy-x86_64.AppImage --appdir AppDir \
+            --executable build/apppackettracer \
+            --desktop-file tools/ci/netsim.desktop \
+            --icon-file tools/ci/netsim.svg \
+            --plugin qt --output appimage
+          test -f "dist/$ASSET"
+
+      # Start the packaged app without a screen, save a picture of its window and quit. This fails
+      # if a Qt library, plugin or QML module is missing from the package. The Qt installation is
+      # hidden first, so only what the package contains is used.
+      - name: Check the packaged app starts (Linux)
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          test -d AppDir/usr/share/netsim/pt-library
+          env -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH -u LD_LIBRARY_PATH \
+            QT_QPA_PLATFORM=offscreen APPIMAGE_EXTRACT_AND_RUN=1 \
+            "dist/$ASSET" --screenshot "$RUNNER_TEMP/screenshot.png"
+          test -s "$RUNNER_TEMP/screenshot.png"
+
+      # ---- Windows: a zip with NetSim.exe and everything it needs ----
+      - name: Package (Windows zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $app = "dist/NetSim"
+          New-Item -ItemType Directory -Force -Path $app | Out-Null
+          Copy-Item build/apppackettracer.exe "$app/NetSim.exe"
+          # The app looks for its Packet Tracer template library in pt-library next to NetSim.exe.
+          Copy-Item -Recurse build/pt-library "$app/pt-library"
+          windeployqt --release --qmldir qml --no-compiler-runtime "$app/NetSim.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Put Microsoft's C++ runtime next to the program, so no separate installer is needed.
+          $runtime = Get-ChildItem -Path "$env:VCToolsRedistDir\x64" -Directory -Filter "Microsoft.VC*.CRT" |
+            Get-ChildItem -Filter *.dll
+          if (-not $runtime) { throw "Microsoft C++ runtime DLLs not found under $env:VCToolsRedistDir" }
+          $runtime | Copy-Item -Destination $app
+          Compress-Archive -Path $app -DestinationPath "dist/$env:ASSET"
+
+      # As on Linux: start the packaged app without a screen, with the Qt installation hidden.
+      # Only the window-less platform plugin itself is taken from the Qt installation.
+      - name: Check the packaged app starts (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $qtPlatforms = Join-Path $env:QT_ROOT_DIR "plugins\platforms"
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -and -not $_.StartsWith($env:QT_ROOT_DIR, [StringComparison]::OrdinalIgnoreCase) }) -join ';'
+          Remove-Item Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH -ErrorAction SilentlyContinue
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:QT_QPA_PLATFORM_PLUGIN_PATH = $qtPlatforms
+          $shot = Join-Path $env:RUNNER_TEMP "screenshot.png"
+          $exe = Resolve-Path "dist/NetSim/NetSim.exe"
+          $process = Start-Process -FilePath $exe -ArgumentList "--screenshot", "`"$shot`"" -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or -not (Test-Path $shot)) {
+            throw "The packaged NetSim did not start (exit code $($process.ExitCode))"
+          }
+
+      # ---- macOS: a disk image with NetSim.app ----
+      - name: Package (macOS disk image)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p package dist
+          cp -R build/apppackettracer.app package/NetSim.app
+          # The template library is already inside the app (Contents/Resources/pt-library).
+          test -d package/NetSim.app/Contents/Resources/pt-library
+          macdeployqt package/NetSim.app -qmldir=qml
+          # NetSim uses no databases; Qt's database drivers only bring warnings about missing
+          # third-party libraries.
+          rm -rf package/NetSim.app/Contents/PlugIns/sqldrivers
+          # Ad-hoc signature: not tied to an Apple developer account (so macOS still asks the
+          # first time), but Apple Silicon Macs do not run code without any signature at all.
+          codesign --force --deep --sign - package/NetSim.app
+          codesign --verify --deep --strict package/NetSim.app
+          # Drag-to-install: the disk image shows NetSim next to a link to Applications.
+          ln -s /Applications package/Applications
+          # hdiutil sometimes fails on build machines with "Resource busy"; try a few times.
+          for attempt in 1 2 3; do
+            if hdiutil create -volname NetSim -srcfolder package -format UDZO -ov "dist/$ASSET"; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 10
+          done
+
+      # As on Linux: start the packaged app without a screen. Only the window-less platform plugin
+      # itself is taken from the Qt installation; macdeployqt does not package it.
+      - name: Check the packaged app starts (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        run: |
+          env -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH \
+            QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORM_PLUGIN_PATH="$QT_ROOT_DIR/plugins/platforms" \
+            package/NetSim.app/Contents/MacOS/apppackettracer --screenshot "$RUNNER_TEMP/screenshot.png"
+          test -s "$RUNNER_TEMP/screenshot.png"
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetSim-${{ matrix.name }}
+          path: dist/${{ env.ASSET }}
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish the release
+    needs: [version, build]
+    # Only for pushes to main; pull requests and manual runs stop after building and testing.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: v${{ needs.version.outputs.version }}
+    steps:
+      - name: Download the packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: NetSim-*
+          path: assets
+          merge-multiple: true
+
+      # Tag v<version> on the pushed commit, release notes generated from the changes since the
+      # previous release, marked as the latest release.
+      - name: Create the release
+        run: |
+          ls -l assets
+          count=$(find assets -type f | wc -l)
+          if [ "$count" -ne 3 ]; then
+            echo "::error::Expected 3 packages, found $count"
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            # This run was re-run after the release was made: replace its files.
+            gh release upload "$TAG" assets/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" assets/* --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --title "NetSim $VERSION" --generate-notes --latest
+          fi

@@ -28,7 +28,10 @@ static int pings(Topology &t, Device *from, const char *target)
 static Pc *wirelessLaptop(Topology &t, double x, double y, const char *address, const QString &ssid, const QString &key = {})
 {
     Pc *laptop = static_cast<Pc *>(t.addDevice(*findModel("Laptop-PT"), x, y));
-    Q_ASSERT(t.setModule(*laptop, 0, "PT-LAPTOP-NM-1W").ok);
+    // Not inside Q_ASSERT: release builds compile that away, and the card with it.
+    [[maybe_unused]] const bool fitted = t.setModule(*laptop, 0, "PT-LAPTOP-NM-1W").ok;
+    Q_ASSERT(fitted);
+    laptop->setDhcpEnabled(false); // the fresh card is on DHCP: "Static", as in Packet Tracer's IP Configuration
     laptop->setAddress(ip(address), 24);
     laptop->nic().ssid = ssid;
     laptop->nic().wirelessKey = key;
@@ -56,11 +59,106 @@ private slots:
         QCOMPARE(pc->nic().media, PortMedia::Wireless);
         QVERIFY(pc->nic().adminUp);
         QVERIFY(!pc->nic().hasAddress); // a new card starts unconfigured
+        QVERIFY(pc->dhcpEnabled());      // and, being wireless, on DHCP, as in Packet Tracer
         QCOMPARE(t.setModule(*pc, 0, "").error, QString("This slot cannot be left empty"));
         QCOMPARE(pc->interfaces().size(), size_t(1));
         QVERIFY(!t.setModule(*pc, 0, "HWIC-2T").ok);
         QVERIFY(t.setModule(*pc, 0, "PT-HOST-NM-1CFE").ok);
         QCOMPARE(pc->nic().media, PortMedia::Copper);
+    }
+    // A fresh wireless card holds what Packet Tracer's own templates hold for every computer's card
+    // (WIRELESS_CLIENT in End Devices.pkt, modules.pkt, missing_devices.pkt): SSID "Default", open.
+    // Its access point's are the same, so the two find each other without any setting.
+    void freshWirelessCardHoldsPacketTracerDefaults()
+    {
+        Topology t;
+        AccessPoint *ap = accessPoint(t, 0, 0);
+        QCOMPARE(ap->ssid, QString("Default"));
+        QCOMPARE(ap->wirelessKey, QString());
+        Pc *laptop = static_cast<Pc *>(t.addDevice(*findModel("Laptop-PT"), 100, 0));
+        QVERIFY(t.setModule(*laptop, 0, "PT-LAPTOP-NM-1W").ok);
+        QCOMPARE(laptop->nic().ssid, QString("Default"));
+        QCOMPARE(laptop->nic().wirelessKey, QString());
+        QVERIFY(laptop->nic().link);
+        QCOMPARE(laptop->nic().peer()->device, static_cast<Device *>(ap));
+        Pc *pc = addPc(t, "10.0.0.1", 24);
+        QVERIFY(t.setModule(*pc, 0, "PT-HOST-NM-1W").ok);
+        QCOMPARE(pc->nic().ssid, QString("Default"));
+        // Wired ports have no network name.
+        QVERIFY(t.setModule(*laptop, 0, "PT-LAPTOP-NM-1CFE").ok);
+        QCOMPARE(laptop->nic().ssid, QString());
+    }
+    // A fresh wireless card starts on DHCP, as in Packet Tracer (its own laptop with this card,
+    // missing_devices.pkt "Laptop0", and its re-save of NetSim's static one at stop 4). Associated
+    // with an access point but with no DHCP server, it ends up on a 169.254.x.x address.
+    void freshWirelessCardStartsOnDhcp()
+    {
+        Topology t;
+        accessPoint(t, 0, 0);
+        Pc *laptop = static_cast<Pc *>(t.addDevice(*findModel("Laptop-PT"), 100, 0));
+        QVERIFY(!laptop->dhcpEnabled()); // the wired card stays static
+        QVERIFY(t.setModule(*laptop, 0, "PT-LAPTOP-NM-1W").ok);
+        QVERIFY(laptop->dhcpEnabled());
+        QVERIFY(laptop->nic().link); // "Default", like the access point
+        QVERIFY(t.sim().runUntilIdle());
+        QCOMPARE(laptop->dhcp().state(), DhcpClient::Failed);
+        QVERIFY(laptop->nic().hasAddress);
+        QCOMPARE(laptop->nic().address.value() >> 16, quint32(0xA9FE)); // 169.254.x.x
+        QCOMPARE(laptop->nic().prefix, 16);
+
+        // Static, then a new wireless card: on DHCP again (a fresh card has no address).
+        laptop->setDhcpEnabled(false);
+        QVERIFY(laptop->setAddress(ip("10.0.0.2"), 24).ok);
+        QVERIFY(t.setModule(*laptop, 0, "PT-LAPTOP-NM-1CFE").ok);
+        QVERIFY(!laptop->dhcpEnabled());
+        QVERIFY(t.setModule(*laptop, 0, "PT-LAPTOP-NM-1W").ok);
+        QVERIFY(laptop->dhcpEnabled());
+    }
+    // A wireless port that is not associated with an access point has no address and sends no DHCP
+    // request, as in Packet Tracer 9.0.1: its laptop with a fresh wireless card and no access point
+    // shows no address (stop 4 re-check; its save keeps the port's IP empty, as on every wireless
+    // host without an access point in the library files). Once associated it asks for one.
+    void wirelessPortWithoutAccessPointGetsNoAddress()
+    {
+        Topology t;
+        Pc *laptop = static_cast<Pc *>(t.addDevice(*findModel("Laptop-PT"), 100, 0));
+        QVERIFY(t.setModule(*laptop, 0, "PT-LAPTOP-NM-1W").ok);
+        QVERIFY(laptop->dhcpEnabled());
+        const auto sentByLaptop = [&] {
+            int n = 0;
+            for (const TraceEntry &e : t.sim().traceLog())
+                n += e.deviceId == laptop->id() ? 1 : 0;
+            return n;
+        };
+        const auto unaddressed = [&] {
+            QVERIFY(!laptop->nic().link);
+            QVERIFY(!laptop->nic().isUp());
+            QCOMPARE(laptop->dhcp().state(), DhcpClient::Idle);
+            QVERIFY(!laptop->nic().hasAddress);
+            QCOMPARE(sentByLaptop(), 0);
+        };
+        QCOMPARE(laptop->nic().ssid, QString("Default")); // a network name, but no access point
+        QVERIFY(t.sim().runUntilIdle());
+        unaddressed();
+        if (QTest::currentTestFailed())
+            return;
+
+        // An access point offering it: associated, no DHCP server, so 169.254.x.x.
+        AccessPoint *ap = accessPoint(t, 0, 0);
+        t.notifyChanged();
+        QVERIFY(laptop->nic().link);
+        QVERIFY(t.sim().runUntilIdle());
+        QCOMPARE(laptop->dhcp().state(), DhcpClient::Failed);
+        QVERIFY(laptop->nic().hasAddress);
+        QCOMPARE(laptop->nic().address.value() >> 16, quint32(0xA9FE));
+        QVERIFY(sentByLaptop() > 0);
+
+        // The access point gone: the address goes too.
+        t.removeDevice(ap->id());
+        QVERIFY(t.sim().runUntilIdle());
+        QVERIFY(!laptop->nic().link);
+        QCOMPARE(laptop->dhcp().state(), DhcpClient::Idle);
+        QVERIFY(!laptop->nic().hasAddress);
     }
     void associatesBySsidKeyAndRange()
     {
@@ -176,11 +274,8 @@ private slots:
         QVERIFY(t.links().empty());
         QCOMPARE(laptop->nic().media, PortMedia::Copper);
         QVERIFY(t.sim().runUntilIdle());
-        // Back to wireless: a fresh card has no SSID yet.
+        // Back to wireless: a fresh card on "Default" joins again by itself, as in Packet Tracer.
         QVERIFY(t.setModule(*laptop, 0, "PT-LAPTOP-NM-1W").ok);
-        QCOMPARE(ap->clientCount(), 0);
-        laptop->nic().ssid = "Default";
-        t.notifyChanged();
         QCOMPARE(ap->clientCount(), 1);
     }
     void nearestAccessPointAndRoaming()

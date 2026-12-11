@@ -44,9 +44,8 @@ struct OwnedState {
     std::vector<ConfigBlock> config;
     QMap<int, QString> vlans; // without 1 and 1002-1005
     QString ssid, wirelessKey, wirelessAuth;
-    // The module in each slot as NetSim has it ("" = empty). A module NetSim does not simulate
-    // leaves its slot empty here (or keeps the card a slot cannot do without), so this is
-    // compared with itself, not with the file.
+    // Device::slotContent per slot ("" = empty): a module NetSim does not simulate is named here,
+    // though its slot is empty in NetSim (a host keeps the card it cannot do without instead).
     std::vector<QString> modules;
 };
 

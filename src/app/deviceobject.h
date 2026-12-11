@@ -37,9 +37,11 @@ class DeviceObject : public QObject {
     Q_PROPERTY(bool radioEnabled READ radioEnabled NOTIFY changed)
     // Access point: number of associated computers. Computer: 1 when associated.
     Q_PROPERTY(int wirelessClients READ wirelessClients NOTIFY changed)
-    // Module slots that offer modules: [{slot (index), label, module, options: [{id, description}], required,
-    // unsimulated}]; a slot holding a module NetSim does not simulate is listed with no options,
-    // unsimulated true and moduleLabel ("HWIC-4ESW (not simulated)").
+    // Module slots: [{slot (index), label, module, moduleLabel, options: [{id, description}], required,
+    // unsimulated}]. options are the offered modules (offeredModulesFor), plus a fitted module that is
+    // not offered ("kept from the opened file"). A slot holding a module NetSim does not simulate has
+    // unsimulated true, module its id ("" if unknown) and moduleLabel ("HWIC-4ESW (not simulated)",
+    // "A module NetSim does not simulate"). Empty slots with no options are left out.
     Q_PROPERTY(QVariantList slots READ moduleSlots NOTIFY changed)
     Q_PROPERTY(QString name READ name NOTIFY changed)
     Q_PROPERTY(qreal x READ x NOTIFY positionChanged)

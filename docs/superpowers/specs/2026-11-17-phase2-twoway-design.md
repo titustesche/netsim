@@ -40,7 +40,7 @@ Invented reconciliations are dropped. How the principle is applied:
 | Device defaults | Packet Tracer's palette defaults are followed. The one deviation is a power supply on the 3650 and IE-9320, and it avoids a conflict: NetSim always simulates devices as on, while Packet Tracer's bare 3650 is off. The library holds those devices exactly as Packet Tracer saved them with the supply fitted (§2). |
 | Modules | They come only from Packet Tracer's definitions, that is, the library. The earlier "copy from the open file" fallback is **dropped**: Packet Tracer never builds a module from a file's contents, and with `1841.pkt` the case that fallback was meant for is covered anyway. |
 | Fresh-card port state | Exactly what Packet Tracer wrote for a freshly fitted card (§6). |
-| Placement | Packet Tracer's own stacking: per-model rack heights, a new rack with a power distribution device when one is full, hosts in a row 86 apart, own-container devices in their own container (§4). |
+| Placement | Packet Tracer's own stacking: per-model rack heights, a new rack with a power distribution device when one is full, hosts in a grid in the office's left room (where the user placed them in Packet Tracer), own-container devices in their own container (§4). |
 | Serial numbers, MACs | Each new device gets its own, in Packet Tracer's patterns (§3). |
 | Unsimulated modules | Packet Tracer lets the user remove or replace any module, so NetSim does too (§7). The phase-1 lock is dropped. |
 | Sidebar and module lists | Packet Tracer's palette offers exactly what it can create. NetSim offers exactly what its library holds (§8). |
@@ -290,7 +290,7 @@ The rules below mirror where Packet Tracer itself put devices in the library fil
   - **Heights:** each model's height is learnt from the library. It is the `X` step after that model in its own rack, for example 1941 7, 2911 7, 2960-24TT 4. A model with no observed step gets the most common height, 4.
   - **A full rack** (beyond the highest top seen in the library, about 132; UNVERIFIED) gets a new rack after it. As Packet Tracer does, the new rack gets its own Power Distribution Device: the rack `NODE` and the power distribution device are cloned from the library file that shows a second rack.
   - `X_PN` and `Y_PN` follow research §3.3.
-- **Desk devices** (PC-PT, Laptop-PT) go in the office where Packet Tracer puts hosts. That is the container of the existing hosts in the document, else the office of the template's container. They sit in Packet Tracer's row: `X` = 86 × n at the first free n, `Y` = 215.
+- **Desk devices** (PC-PT, Laptop-PT) go in the office where Packet Tracer puts hosts. That is the container of the existing hosts in the document, else the office of the template's container. They take the first free spot of a grid in the office's large left room, where the user placed hosts in Packet Tracer: from (337, 341), 108 apart, 5 spots per row (the room's interior on the office image is x 297-812, y 300-881); further rows continue down the same columns. (Packet Tracer's own row, `X` = 86 × n, `Y` = 215, lies above the rooms.)
 - **Own-container devices** (IE-3400 among catalog models) are cloned together with their template's container `NODE` and its items, at Packet Tracer's position for that kind. Packet Tracer gave each such device a container of its own.
 - **Consistency.** `PHYSICAL`, `PARENT_PATH` and `CONTAINER_ID` must resolve, and the NODE `NAME` must equal `ENGINE/NAME`. The consistency check verifies this (§10).
 

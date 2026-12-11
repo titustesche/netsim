@@ -61,20 +61,25 @@ configure it through forms or an IOS-style console, and check it with `ping` and
   devices and models, layout, addresses, gateways, static routes, interface state,
   modules, cable types, VLANs, DHCP (clients, router pools, relay) and wireless settings.
   Anything the file uses that is not supported yet (dynamic routing, NAT, ...) is listed
-  after the import instead of silently lost. A Packet Tracer 9 file can then be edited and
-  saved back as `.pkt` (the original is only replaced when you save to its name):
-  NetSim writes just what you changed (names, positions, addresses, routes, interface state,
-  VLANs, DHCP, wireless settings, cable types, removed cables and devices) into a copy of the
-  file's own XML. Everything else - physical workspace, scenarios, NAT, routing protocols,
-  lines NetSim does not know - stays as Packet Tracer saved it.
-  Limits of this first version: no new devices (a network built in NetSim cannot be saved as
-  `.pkt` yet), no module changes on imported devices, boxes and text notes are not saved
-  (a warning says so), and files from Packet Tracer before version 9 can be read but not
-  saved back. Devices NetSim does not simulate (cameras, sensors, ...) are shown as
-  placeholders: they can be moved, renamed and deleted, and keep the cables the file gives
-  them (which can be removed), but cannot be cabled in NetSim.
-- **Files:** save and open networks as `*.netsim.json`. `examples/three-routers.netsim.json`
-  is a ready-made lab.
+  after the import instead of silently lost. *Save* writes `.pkt` files that Packet Tracer 9
+  opens. An opened Packet Tracer 9 file is saved back into a copy of its own XML (the original
+  is only replaced when you save to its name): NetSim writes just what you changed - names,
+  positions, addresses, routes, interface state, VLANs, DHCP, wireless settings, cable types,
+  new and removed devices, cables and modules - and everything else (physical workspace, scenarios, NAT,
+  routing protocols, lines NetSim does not know) stays as Packet Tracer saved it. New devices
+  and modules are copied from Packet Tracer 9.0.1 templates that ship with NetSim; a network
+  built in NetSim is saved the same way, starting from a blank Packet Tracer document.
+  A file from a Packet Tracer version before 9 is saved as a new Packet Tracer 9 file, so Save
+  asks for a name and the original is kept. Left out of the saved file, each with a warning
+  after the save (they stay on the canvas for the session): devices and modules NetSim has no
+  template for yet, devices NetSim cannot create in Packet Tracer files (placeholders, below),
+  and boxes and text notes, which are not saved in `.pkt` files yet. Devices NetSim does not
+  simulate (cameras, sensors, ...) are shown as placeholders: they can be moved, renamed and
+  deleted, and keep the cables the file gives them (which can be removed), but cannot be
+  cabled in NetSim.
+- **Files:** NetSim opens and saves Packet Tracer files (`.pkt`). Activity files (`.pka`) open
+  too and are saved as a `.pkt` network under a new name. `examples/three-routers.pkt` is a
+  ready-made lab.
 
 ## Platform look
 
@@ -125,6 +130,16 @@ open build/dev/apppackettracer.app        # macOS
 Or open `CMakeLists.txt` in Qt Creator. `./bt.sh` builds and runs the tests using the
 CMake and Ninja that ship with the Qt installer.
 
+## Continuous integration and releases
+
+The GitHub Actions workflow `.github/workflows/build-release.yml` builds NetSim and runs all
+test suites on Linux, Windows and macOS for every pull request to `main`. Each push to `main`
+also publishes a release, tagged `v<version>.<run number>` (for example `v0.1.42`), on the
+repository's **Releases** page, with a Linux AppImage, a Windows zip and a macOS disk image
+(one app for Apple Silicon and Intel Macs). The packages are not signed with a developer
+certificate: on macOS, right-click NetSim and choose **Open** the first time; on Windows,
+SmartScreen may warn about an unknown publisher (**More info → Run anyway**).
+
 ## Layout
 
 | Path | Contents |
@@ -143,4 +158,4 @@ tree, EtherChannel, undo/redo.
 
 Requested for a later version:
 
-- wireless router (needs NAT), switching modules for routers, export to `.pkt`.
+- wireless router (needs NAT), switching modules for routers.

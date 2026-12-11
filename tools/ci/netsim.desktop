@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NetSim
+Comment=Network simulator that opens and saves Packet Tracer files
+Exec=apppackettracer %f
+Icon=netsim
+Terminal=false
+Categories=Education;ComputerScience;

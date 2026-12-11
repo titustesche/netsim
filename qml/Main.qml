@@ -352,23 +352,28 @@ ApplicationWindow {
         }
     }
     function resetSelection() { editingAnnotationId = -1; clearSelection(); cableFromId = -1; tool = "select" }
-    function newFile() { guarded(() => { resetSelection(); topology.newFile() }) }
+    function newFile() { guarded(() => { resetSelection(); topology.newFile(); suggestedFile = "" }) }
     function openFile() { guarded(() => openDialog.open()) }
     function saveFile(then) {
         saveDialog.then = then || null
-        if (currentFile.toString() !== "")
+        if (currentFile.toString() !== "" && !topology.needsNewName)
             doSave(currentFile)
         else
-            saveDialog.open()
+            openSaveDialog()
     }
-    function saveFileAs() { saveDialog.then = null; saveDialog.open() }
-    function pickSaveFormat() { saveDialog.selectedNameFilter.index = topology.fileFormat === "pkt" ? 1 : 0 }
+    function saveFileAs() { saveDialog.then = null; openSaveDialog() }
+    function openSaveDialog() {
+        if (suggestedFile.toString() !== "")
+            saveDialog.selectedFile = suggestedFile
+        saveDialog.open()
+    }
     property url currentFile: ""
+    // The name Save proposes for an opened activity: lab.pka is saved as lab.pkt next to it.
+    property url suggestedFile: ""
     function doSave(url) {
         let target = url
-        const lower = target.toString().toLowerCase()
-        if (!lower.endsWith(".json") && !lower.endsWith(".pkt"))
-            target = Qt.url(target.toString() + (saveDialog.selectedNameFilter.index === 1 ? ".pkt" : ".netsim.json"))
+        if (!target.toString().toLowerCase().endsWith(".pkt"))
+            target = Qt.url(target.toString() + ".pkt")
         const error = topology.save(target)
         if (error !== "") {
             errorDialog.text = error
@@ -376,6 +381,7 @@ ApplicationWindow {
             return
         }
         currentFile = target
+        suggestedFile = ""
         if (topology.saveWarnings.length > 0)
             saveWarningsDialog.open()
         if (saveDialog.then) {
@@ -392,8 +398,11 @@ ApplicationWindow {
             errorDialog.open()
             return
         }
-        // A Packet Tracer 9 file is saved back; an older one needs a new name.
-        currentFile = (topology.imported && topology.fileFormat !== "pkt") ? "" : url
+        // A Packet Tracer 9 file is saved back; an older one or an activity needs a new name.
+        currentFile = topology.needsNewName ? "" : url
+        const name = url.toString()
+        suggestedFile = topology.needsNewName && name.toLowerCase().endsWith(".pka")
+                ? Qt.url(name.slice(0, -4) + ".pkt") : ""
         Qt.callLater(canvas.fitToContent)
         if (topology.imported || topology.importWarnings.length > 0)
             importDialog.open()
@@ -414,7 +423,7 @@ ApplicationWindow {
         id: openDialog
         title: "Open network"
         fileMode: FileDialog.OpenFile
-        nameFilters: ["Networks and Packet Tracer files (*.netsim.json *.json *.pkt *.pka)", "All files (*)"]
+        nameFilters: ["Packet Tracer files (*.pkt *.pka)", "All files (*)"]
         onAccepted: app.doOpen(selectedFile)
     }
     FileDialog {
@@ -422,8 +431,7 @@ ApplicationWindow {
         property var then: null
         title: "Save network"
         fileMode: FileDialog.SaveFile
-        nameFilters: ["NetSim network (*.netsim.json)", "Packet Tracer (*.pkt)"]
-        onVisibleChanged: if (visible) app.pickSaveFormat()
+        nameFilters: ["Packet Tracer (*.pkt)"]
         onAccepted: app.doSave(selectedFile)
     }
     // Result of importing a Packet Tracer file
@@ -432,7 +440,7 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: Math.min(620, app.width - 80)
         modal: true
-        title: topology.imported ? "Packet Tracer file imported" : "Network file updated"
+        title: "Packet Tracer file imported"
         standardButtons: Dialog.Ok
         background: Rectangle { radius: Theme.radius + 2; color: Theme.surface; border.color: Theme.border; border.width: 1 }
         contentItem: Column {
@@ -442,12 +450,18 @@ ApplicationWindow {
                 wrapMode: Text.WordWrap
                 color: Theme.text
                 font.pixelSize: Theme.fontSize
-                text: topology.imported
-                      ? topology.devices.length + " devices and " + topology.links.length + " cables were opened. "
-                        + (topology.fileFormat === "pkt" ? "Save writes your changes back to the Packet Tracer file."
-                                                         : "Save stores this network as a new file.")
-                      : "This file was saved by an older version of NetSim, whose models are now Packet Tracer's. "
-                        + "Save writes it in the new format."
+                text: topology.devices.length + " devices and " + topology.links.length + " cables were opened. "
+                      + (!topology.needsNewName ? "Save writes your changes back to the Packet Tracer file."
+                                                : "Save stores this network as a new file.")
+            }
+            // Why Save writes a new file (an older Packet Tracer version or an activity).
+            Text {
+                visible: topology.importNotice !== ""
+                width: parent.width
+                wrapMode: Text.WordWrap
+                color: Theme.text
+                font.pixelSize: Theme.fontSize
+                text: topology.importNotice
             }
             Text {
                 visible: topology.importWarnings.length > 0
@@ -494,7 +508,7 @@ ApplicationWindow {
         id: aboutDialog
         title: "About NetSim"
         text: "NetSim " + Qt.application.version
-        informativeText: "A network simulator for learning: build a topology, configure it, and watch the packets.\n\nOpens Cisco Packet Tracer files (.pkt)."
+        informativeText: "A network simulator for learning: build a topology, configure it, and watch the packets.\n\nOpens and saves Cisco Packet Tracer files (.pkt)."
         buttons: MessageDialog.Ok
     }
     MessageDialog {

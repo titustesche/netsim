@@ -302,6 +302,7 @@ struct Importer {
             pc.setDhcpEnabled(true); // asks for its address once it is cabled
             return;
         }
+        pc.setDhcpEnabled(false); // the file's state, not a fresh wireless card's DHCP
         const QString ipText = portNode->textOf(u"IP");
         if (!ipText.isEmpty()) {
             const auto address = Ipv4Address::parse(ipText);
@@ -347,7 +348,7 @@ struct Importer {
         const Element *common = wireless ? wireless->child(u"WIRELESS_COMMON") : nullptr;
         if (!common)
             return;
-        *ssid = common->textOf(u"SSID");
+        *ssid = common->textOf(u"SSID"); // the file's, even none, in place of a fresh card's "Default"
         const QString auth = common->textOf(u"AUTHEN_TYPE"), encrypt = common->textOf(u"ENCRYPT_TYPE");
         const Element *keyNode = common->find(u"KEY");
         const QString passphrase = keyNode ? keyNode->text : QString();
@@ -899,6 +900,16 @@ PktImport importPacketTracerFile(const QByteArray &file, Topology &target)
         return outcome;
     }
     return importPacketTracerXml(xml, target);
+}
+
+std::optional<OwnedState> snapshotPtDevice(Element &device, int majorVersion)
+{
+    Topology scratch;
+    Importer importer(scratch, majorVersion);
+    importer.importDevice(device, {});
+    if (scratch.devices().empty() || scratch.devices().front()->kind() == DeviceKind::Placeholder)
+        return std::nullopt;
+    return ownedState(*scratch.devices().front());
 }
 
 } // namespace sim

@@ -5,26 +5,38 @@
 #include "core/pktexport.h"
 #include "core/pktfile.h"
 #include "core/pktimport.h"
-#include "core/serializer.h"
 
 #include <QFile>
 #include <QFileInfo>
-#include <QJsonArray>
-#include <QJsonDocument>
 #include <QSaveFile>
 #include <QSet>
+#include <QThread>
+#include <QTimer>
 
 using namespace sim;
 
-TopologyController::TopologyController(QObject *parent) : QObject(parent)
+TopologyController::TopologyController(QObject *parent)
+    : QObject(parent), m_library(std::make_unique<PtTemplateLibrary>(PtTemplateLibrary::defaultFolders()))
 {
     m_topology.onChanged = [this] { refresh(); };
     // A DHCP lease arriving is shown, but does not make the file unsaved.
     m_topology.onRuntimeChanged = [this] { refresh(false); };
+    // Loading the template library takes over a second (Task 4 measured 1281 ms): it is loaded in
+    // the background once the window is up, so the first save adding a device does not wait.
+    // ensureLoaded() runs once whichever thread calls it first; a save meanwhile waits for it.
+    QTimer::singleShot(2000, this, [this] {
+        sim::PtTemplateLibrary *library = m_library.get();
+        m_preload = QThread::create([library] { library->ensureLoaded(); });
+        m_preload->start(QThread::LowPriority);
+    });
 }
 
 TopologyController::~TopologyController()
 {
+    if (m_preload) { // the library must outlive the worker using it
+        m_preload->wait();
+        delete m_preload;
+    }
     m_topology.onChanged = nullptr;
     m_topology.onRuntimeChanged = nullptr;
     // Terminal sessions reference core devices: tear them down while the devices exist.
@@ -153,12 +165,14 @@ QVariantList TopologyController::diagnostics() const
     return list;
 }
 
+// The UI offers only the models the template library holds: NetSim can save no other new device
+// in a Packet Tracer file (design §8).
 QVariantList TopologyController::catalog() const
 {
     const auto family = [](const QString &name, DeviceKind kind) {
         QVariantList models;
         for (const DeviceModel &m : deviceModels()) {
-            if (m.kind == kind)
+            if (m.kind == kind && m.inPtLibrary)
                 models << QVariantMap{{"id", m.id}, {"name", m.displayName}, {"description", m.description}, {"icon", m.icon}};
         }
         return QVariantMap{{"family", name}, {"models", models}};
@@ -196,7 +210,7 @@ QVariantList TopologyController::categories() const
     for (const Group &g : groups) {
         QVariantList models;
         for (const DeviceModel &m : deviceModels()) {
-            if (m.kind == g.kind)
+            if (m.kind == g.kind && m.inPtLibrary)
                 models << QVariantMap{{"id", m.id}, {"name", m.displayName}, {"description", m.description}, {"icon", m.icon}};
         }
         list << QVariantMap{{"id", g.id}, {"label", g.label}, {"models", models}};
@@ -213,7 +227,7 @@ int TopologyController::addDevice(const QString &model, qreal x, qreal y)
         m = findModel("2960-24TT");
     else if (model == "router")
         m = findModel("2911");
-    if (!m)
+    if (!m || !m->inPtLibrary)
         return -1;
     return m_topology.addDevice(*m, x, y)->id();
 }
@@ -221,19 +235,18 @@ int TopologyController::addDevice(const QString &model, qreal x, qreal y)
 static std::optional<CableType> parseCable(const QString &cable, bool *ok);
 
 namespace {
-// True when some module the model offers has a port of the cable's medium (any port for the automatic cable).
-// A PC's network cards are not offered as a fix: its single port is not meant to be swapped.
+// True when some module a slot of the model offers has a port of the cable's medium (any port for the
+// automatic cable). A PC's network cards are not offered as a fix: its single port is not meant to be swapped.
 bool modelOffersPortFor(const DeviceModel &model, const std::optional<CableType> &type)
 {
     if (model.kind == DeviceKind::Pc)
         return false;
-    for (const QString &id : model.offeredModules) {
-        const ModuleSpec *spec = findModule(id);
-        if (!spec)
-            continue;
-        for (const PortSpec &p : spec->ports)
-            if (!type || p.media == cableMedia(*type))
-                return true;
+    for (int slot = 0; slot < model.slotCount(); ++slot) {
+        for (const ModuleSpec *spec : offeredModulesFor(model, slot)) {
+            for (const PortSpec &p : spec->ports)
+                if (!type || p.media == cableMedia(*type))
+                    return true;
+        }
     }
     return false;
 }
@@ -257,6 +270,8 @@ QVariantMap TopologyController::quickAddOptions(int fromDeviceId, const QString 
     QString fromProblem;
     bool anyOk = false;
     for (const DeviceModel &m : deviceModels()) {
+        if (!m.inPtLibrary)
+            continue;
         bool ok = false;
         QString reason = problem;
         if (usable) {
@@ -295,8 +310,11 @@ QVariantMap TopologyController::quickAdd(int fromDeviceId, const QString &model,
     const QString modelId = model == "pc" ? QStringLiteral("PC-PT")
         : model == "switch" ? QStringLiteral("2960-24TT")
         : model == "router" ? QStringLiteral("2911") : model;
-    if (!findModel(modelId))
+    const DeviceModel *m = findModel(modelId);
+    if (!m)
         return QVariantMap{{"id", -1}, {"error", QString("Unknown device model")}};
+    if (!m->inPtLibrary)
+        return QVariantMap{{"id", -1}, {"error", QString("NetSim cannot create %1 in Packet Tracer files yet").arg(modelId)}};
     const QVariantMap options = quickAddOptions(fromDeviceId, cable);
     if (!options["problem"].toString().isEmpty())
         return QVariantMap{{"id", -1}, {"error", options["problem"].toString()}};
@@ -484,6 +502,8 @@ void TopologyController::newFile()
     m_loading = false;
     refresh();
     m_imported = false;
+    m_needsNewName = false;
+    m_importNotice.clear();
     m_importWarnings.clear();
     m_saveWarnings.clear();
     m_source.reset();
@@ -500,42 +520,26 @@ static QString commit(QSaveFile &file, const QByteArray &data, const QString &pa
 QString TopologyController::save(const QUrl &url)
 {
     const QString path = url.isLocalFile() ? url.toLocalFile() : url.toString();
-    const bool pkt = QFileInfo(path).suffix().toLower() == "pkt";
+    if (QFileInfo(path).suffix().toLower() != "pkt")
+        return "NetSim saves Packet Tracer files (.pkt)";
+    // A network without a source document (built in NetSim, or opened from an older Packet Tracer
+    // version) is exported into the blank base document; afterwards it is an ordinary opened file.
+    const int notes = int(m_annotations.size());
+    PktExport out = m_source ? exportPacketTracer(m_topology, *m_source, notes, m_library.get())
+                             : exportPacketTracerFromScratch(m_topology, notes, m_library.get());
+    if (!out.result)
+        return out.result.error;
     QSaveFile file(path);
-    if (pkt) {
-        if (!m_source)
-            return "Exporting networks built in NetSim comes in a later version";
-        PktExport out = exportPacketTracer(m_topology, *m_source, int(m_annotations.size()));
-        if (!out.result)
-            return out.result.error;
-        if (!file.open(QIODevice::WriteOnly))
-            return QString("Cannot write %1: %2").arg(path, file.errorString());
-        const QString error = commit(file, encodePktFile(out.xml), path);
-        if (!error.isEmpty())
-            return error;
-        m_source = std::move(out.document); // the next save compares against what is on disk
-        m_saveWarnings = out.warnings;
-        m_imported = false;
-        m_importWarnings.clear();
-        setFile(QFileInfo(path).fileName(), false);
-        return {};
-    }
     if (!file.open(QIODevice::WriteOnly))
         return QString("Cannot write %1: %2").arg(path, file.errorString());
-    QJsonObject root = toJson(m_topology);
-    QJsonArray notes;
-    for (QObject *object : std::as_const(m_annotations))
-        notes.append(static_cast<AnnotationObject *>(object)->toJson());
-    if (!notes.isEmpty())
-        root["annotations"] = notes;
-    const QString error = commit(file, QJsonDocument(root).toJson(), path);
+    const QString error = commit(file, encodePktFile(out.xml), path);
     if (!error.isEmpty())
         return error;
-    m_saveWarnings.clear();
-    if (m_source)
-        m_saveWarnings << "Packet Tracer content not kept in .netsim.json: physical workspace, scenarios, clusters, options";
-    m_source.reset();
+    m_source = std::move(out.document); // the next save compares against what is on disk
+    m_saveWarnings = out.warnings;
     m_imported = false;
+    m_needsNewName = false;
+    m_importNotice.clear();
     m_importWarnings.clear();
     setFile(QFileInfo(path).fileName(), false);
     return {};
@@ -543,55 +547,22 @@ QString TopologyController::save(const QUrl &url)
 
 QString TopologyController::load(const QUrl &url)
 {
+    const QString notPacketTracer = QStringLiteral("This is not a Packet Tracer file.");
     const QString path = url.isLocalFile() ? url.toLocalFile() : url.toString();
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix != "pkt" && suffix != "pka")
+        return notPacketTracer;
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return QString("Cannot open %1: %2").arg(path, file.errorString());
-    const QByteArray data = file.readAll();
-    const QString suffix = QFileInfo(path).suffix().toLower();
-    QJsonParseError parseError;
-    const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
-    // Packet Tracer files are binary; anything that is not JSON is tried as one.
-    if (suffix == "pkt" || suffix == "pka" || doc.isNull())
-        return importPacketTracer(data, path);
-    if (!doc.isObject())
-        return "Not a network file";
+    QByteArray xml;
+    if (!decodePktFile(file.readAll(), &xml))
+        return notPacketTracer;
 
-    // Validate before touching anything: a failed load must leave the open network intact.
-    {
-        Topology scratch;
-        const Result check = fromJson(doc.object(), scratch);
-        if (!check)
-            return check.error;
-    }
-    emit aboutToReset();
-    dropAllObjects();
-    clearAnnotations();
-    m_loading = true;
-    QStringList migrationWarnings; // what an older file contained that no longer exists
-    const Result result = fromJson(doc.object(), m_topology, &migrationWarnings);
-    for (const QJsonValue &value : doc.object()["annotations"].toArray()) {
-        const QJsonObject note = value.toObject();
-        if (AnnotationObject::isValid(note)) // a damaged note is skipped, not fatal
-            createAnnotation(note["kind"].toString())->fromJson(note);
-    }
-    m_loading = false;
-    emit annotationsChanged();
-    refresh();
-    m_imported = false;
-    m_source.reset();
-    m_saveWarnings.clear();
-    m_importWarnings = migrationWarnings;
-    setFile(QFileInfo(path).fileName(), false);
-    return result.error;
-}
-
-QString TopologyController::importPacketTracer(const QByteArray &data, const QString &path)
-{
     // Validate first: a file we cannot read must leave the open network intact.
     {
         Topology scratch;
-        const PktImport check = importPacketTracerFile(data, scratch);
+        const PktImport check = importPacketTracerXml(xml, scratch);
         if (!check.result)
             return check.result.error;
     }
@@ -599,19 +570,30 @@ QString TopologyController::importPacketTracer(const QByteArray &data, const QSt
     dropAllObjects();
     clearAnnotations();
     m_loading = true;
-    PktImport result = importPacketTracerFile(data, m_topology);
+    PktImport result = importPacketTracerXml(xml, m_topology);
     m_loading = false;
     refresh();
     m_imported = true;
     m_importWarnings = result.warnings;
     m_saveWarnings.clear();
     m_source.reset();
+    m_importNotice.clear();
     if (result.document && result.document->majorVersion >= 9) {
         m_source = std::move(result.document);
+        // NetSim writes no activity files (.pka): an activity is saved back from its own XML, but as
+        // a Packet Tracer network under a new name, so the activity itself is never overwritten.
+        m_needsNewName = suffix == "pka";
+        if (m_needsNewName)
+            m_importNotice = "This is a Packet Tracer activity. NetSim saves it as a Packet Tracer network (.pkt); "
+                             "Save asks for a name.";
         setFile(QFileInfo(path).fileName(), false);
     } else {
-        m_importWarnings.prepend(QString("Packet Tracer %1 files can be opened but not saved back; use Save As .netsim.json")
-                                     .arg(result.packetTracerVersion));
+        // Imported as before; saved from scratch as a new Packet Tracer 9 file (design §9.3).
+        m_needsNewName = true;
+        const QString version = result.packetTracerVersion.section('.', 0, 1);
+        m_importNotice = QString("This file is from Packet Tracer %1. NetSim saves it as a new Packet Tracer 9 file; "
+                                 "Save asks for a name. Parts NetSim cannot create are left out and listed when you "
+                                 "save.").arg(version);
         setFile(QFileInfo(path).completeBaseName() + " (imported)", false);
     }
     return result.result.error;

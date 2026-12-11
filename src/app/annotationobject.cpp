@@ -55,35 +55,3 @@ void AnnotationObject::moveBy(qreal dx, qreal dy)
 {
     setGeometry(m_x + dx, m_y + dy, m_width, m_height);
 }
-
-QJsonObject AnnotationObject::toJson() const
-{
-    QJsonObject json{{"kind", m_kind}, {"x", m_x}, {"y", m_y}, {"color", m_color}};
-    if (m_kind == "box") {
-        json["width"] = m_width;
-        json["height"] = m_height;
-    } else {
-        json["text"] = m_text;
-        json["fontSize"] = m_fontSize;
-    }
-    return json;
-}
-
-bool AnnotationObject::isValid(const QJsonObject &json)
-{
-    const QString kind = json["kind"].toString();
-    return (kind == "box" || kind == "text") && json["x"].isDouble() && json["y"].isDouble();
-}
-
-void AnnotationObject::fromJson(const QJsonObject &json)
-{
-    m_x = json["x"].toDouble();
-    m_y = json["y"].toDouble();
-    m_width = m_kind == "box" ? qMax(json["width"].toDouble(), kMinBoxSize) : 0;
-    m_height = m_kind == "box" ? qMax(json["height"].toDouble(), kMinBoxSize) : 0;
-    const QString color = json["color"].toString();
-    if (QColor::isValidColorName(color))
-        m_color = color;
-    m_text = json["text"].toString();
-    m_fontSize = qBound(8, json["fontSize"].toInt(16), 72);
-}

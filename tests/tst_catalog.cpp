@@ -1,6 +1,7 @@
 #include "testutil.h"
 
 #include "core/multilayerswitch.h"
+#include "core/pktimport.h"
 #include "core/ptcatalog.h"
 #include "core/serializer.h"
 
@@ -49,6 +50,40 @@ static QStringList offered(const char *model, int slotIndex)
     ids.sort();
     return ids;
 }
+// What the UI offers: only modules the template library holds.
+static QStringList offeredNow(const char *model, int slotIndex)
+{
+    QStringList ids;
+    for (const ModuleSpec *module : offeredModulesFor(*findModel(model), slotIndex))
+        ids << module->id;
+    ids.sort();
+    return ids;
+}
+
+// An IE-9320 as a sample author saved it: the power supply in slot 0, GLC-TEs in the SFP slots at
+// indexes 4, 6 and 7, then its 28 built-in ports.
+static QByteArray ie9320WithGlcTes()
+{
+    QString slotTree;
+    const DeviceModel &model = *findModel("IE-9320");
+    for (int i = 0; i < model.slotCount(); ++i) {
+        const QString type = model.moduleSlots[size_t(i)].ptType;
+        const QString fitted = i == 0 ? "9320-AC-POWER-SUPPLY" : (i == 4 || i == 6 || i == 7) ? "GLC-TE" : "";
+        slotTree += fitted.isEmpty() ? QString("<SLOT><TYPE>%1</TYPE></SLOT>").arg(type)
+                                  : QString("<SLOT><TYPE>%1</TYPE><MODULE><TYPE>%1</TYPE><MODEL>%2</MODEL></MODULE></SLOT>")
+                                        .arg(type, fitted);
+    }
+    QString ports;
+    for (int i = 0; i < 28; ++i)
+        ports += "<PORT><TYPE>eCopperGigabitEthernet</TYPE><POWER>true</POWER></PORT>";
+    return QString("<PACKETTRACER5><VERSION>9.0.1.0858</VERSION><NETWORK><DEVICES><DEVICE><ENGINE>"
+                   "<TYPE customModel=\"\" model=\"IE-9320\">MultiLayerSwitch</TYPE><NAME translate=\"true\">Switch0</NAME>"
+                   "<SAVE_REF_ID>save-ref-id:1</SAVE_REF_ID><MODULE><TYPE>eNonRemovableModule</TYPE><MODEL></MODEL>%1%2</MODULE>"
+                   "</ENGINE><WORKSPACE><LOGICAL><X>100</X><Y>100</Y></LOGICAL></WORKSPACE></DEVICE></DEVICES><LINKS></LINKS>"
+                   "</NETWORK></PACKETTRACER5>")
+        .arg(slotTree, ports)
+        .toUtf8();
+}
 
 class TestCatalog : public QObject {
     Q_OBJECT
@@ -62,7 +97,7 @@ private slots:
         QCOMPARE(findModel("Laptop-PT")->kind, DeviceKind::Pc);
         QCOMPARE(findModel("Server-PT")->ptType, QString("Server"));
 
-        // Every model and module is Packet Tracer's; two modules no file has shown yet are vouched for.
+        // Every model and module is Packet Tracer's.
         for (const DeviceModel &m : deviceModels()) {
             const PtModelLayout *layout = findPtModel(m.id);
             QVERIFY2(layout, qPrintable(m.id));
@@ -70,8 +105,7 @@ private slots:
             QCOMPARE(m.slotCount(), int(layout->moduleSlots.size()));
         }
         for (const ModuleSpec &module : moduleSpecs())
-            QVERIFY2(findPtModule(module.id) || QStringList({"HWIC-1GE-SFP", "NIM-2T"}).contains(module.id),
-                     qPrintable(module.id));
+            QVERIFY2(findPtModule(module.id), qPrintable(module.id));
         // Every model of a family NetSim simulates is offered when Packet Tracer's names and
         // types for its ports are known (IE-2000: four port types no file shows).
         const QStringList families{"Router", "Switch", "MultiLayerSwitch", "Pc", "Laptop", "Server", "Hub", "AccessPoint"};
@@ -118,7 +152,7 @@ private slots:
         QCOMPARE(offered("Server-PT", 1), QStringList());
         QCOMPARE(offered("Laptop-PT", 0), QStringList({"PT-LAPTOP-NM-1CFE", "PT-LAPTOP-NM-1W"}));
         QCOMPARE(offered("AccessPoint-PT", 0), QStringList());
-        QCOMPARE(offered("PT8200", 2), QStringList());
+        QCOMPARE(offered("PT8200", 2), QStringList({"NIM-2T"}));
 
         const ModuleSpec *wic = findModule("WIC-2T");
         QCOMPARE(wic->ptType, QString("eInterfaceCard"));
@@ -139,6 +173,51 @@ private slots:
         QVERIFY(!t.setModule(*server, 1, "PT-HOST-NM-1CGE").ok);
         QVERIFY(t.setModule(*server, 0, "PT-HOST-NM-1CGE").ok);
         QVERIFY(!t.setModule(*server, 0, "").ok);
+    }
+    void followsTheLibrary()
+    {
+        Topology t;
+        // Defaults are the template devices' modules; port-less ones are fitted but never offered.
+        Device *mls = add(t, "3650-24PS");
+        QCOMPARE(mls->moduleInSlot(4), QString("AC-POWER-SUPPLY"));
+        QCOMPARE(mls->moduleInSlot(5), QString("POWER-COVER-PLATE"));
+        QCOMPARE(offered("3650-24PS", 4), QStringList());
+        Device *ie = add(t, "IE-9320");
+        QCOMPARE(ie->moduleInSlot(0), QString("9320-AC-POWER-SUPPLY"));
+        for (int slot = 0; slot < ie->model().slotCount(); ++slot)
+            QVERIFY2(ie->moduleInSlot(slot) != "GLC-TE", qPrintable(QString::number(slot)));
+        QCOMPARE(offered("IE-9320", 0), QStringList());
+
+        // GLC-TE still fits an IE-9320, as a sample fitted it, though no SFP module is offered.
+        const DeviceModel &ieModel = *findModel("IE-9320");
+        QVERIFY(findModule("GLC-TE"));
+        QVERIFY(moduleFits(ieModel, 4, *findModule("GLC-TE")));
+        QCOMPARE(offered("IE-9320", 4), QStringList());
+        Topology imported;
+        const PktImport result = importPacketTracerXml(ie9320WithGlcTes(), imported);
+        QVERIFY2(result.result.ok, qPrintable(result.result.error));
+        QCOMPARE(result.warnings, QStringList());
+        QCOMPARE(imported.devices().size(), size_t(1));
+        const Device &back = *imported.devices().front();
+        QCOMPARE(back.model().id, QString("IE-9320"));
+        for (int slot : {4, 6, 7}) {
+            QCOMPARE(back.moduleInSlot(slot), QString("GLC-TE"));
+            QCOMPARE(back.unsimulatedModule(slot), QString());
+        }
+
+        const QStringList ports = portNames(add(t, "2950T-24"));
+        QCOMPARE(ports.mid(ports.size() - 2), QStringList({"Gi0/1", "Gi0/2"}));
+
+        // The UI offers only what the template library holds.
+        QCOMPARE(offeredNow("1841", 0), QStringList({"HWIC-2T", "WIC-1T", "WIC-2T"}));
+        QCOMPARE(offeredNow("2911", 0), QStringList({"HWIC-1GE-SFP", "HWIC-2T"}));
+        QCOMPARE(offeredNow("2811", 4), QStringList());
+        QCOMPARE(offered("2811", 4), QStringList({"NM-2E2W", "NM-4A/S"}));
+        QCOMPARE(offeredNow("ISR4331", 0), QStringList()); // SFP slots are not offered
+        QVERIFY(findModel("2911")->inPtLibrary);
+        QVERIFY(!findModel("IE-9320-26S2C")->inPtLibrary);
+        QVERIFY(findModule("WIC-2T")->inPtLibrary);
+        QVERIFY(!findModule("NM-4A/S")->inPtLibrary);
     }
     void accessPointRadioIsInternal()
     {
@@ -274,6 +353,10 @@ private slots:
         QCOMPARE(named(r1, "Serial0/1/0").media, PortMedia::Serial);
         QCOMPARE(named(r1, "GigabitEthernet0/0/0").media, PortMedia::Fiber);
         QVERIFY(!named(r1, "Serial0/1/0").adminUp);
+        // Packet Tracer 9.0.1's own fitted serial cards clock at 2000000 (STOP 4); Ethernet ports have none.
+        QCOMPARE(named(r1, "Serial0/1/0").clockRate, quint32(2000000));
+        QCOMPARE(named(r1, "Serial0/1/1").clockRate, quint32(2000000));
+        QCOMPARE(named(r1, "GigabitEthernet0/0/0").clockRate, quint32(0));
         QCOMPARE(r1->moduleInSlot(1), QString("HWIC-2T"));
 
         QCOMPARE(t.setModule(*r1, 4, "HWIC-2T").error, QString("2911 has no slot 4"));

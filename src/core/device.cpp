@@ -6,6 +6,18 @@
 
 namespace sim {
 
+namespace {
+// The clock rate of a serial port nobody configured: Packet Tracer 9.0.1 writes
+// " clock rate 2000000" and sets the clock-rate flag on every serial port of the cards it fits
+// itself (its 1941/2911 HWIC-2T, ISR4331 NIM-2T and 1841 WIC-2T in the library files, and its
+// re-save of NetSim's fitted cards at Packet Tracer stop 4).
+constexpr quint32 kPacketTracerClockRate = 2000000;
+// The network a wireless card nobody configured joins: every computer's WIRELESS_CLIENT in Packet
+// Tracer 9.0.1's library files (End Devices, modules, missing_devices) holds SSID "Default" with
+// open authentication, the same as its access points' WIRELESS_SERVER (AccessPoint's defaults).
+const QString kPacketTracerSsid = QStringLiteral("Default");
+}
+
 Interface *Interface::peer() const
 {
     if (!link)
@@ -133,6 +145,10 @@ void Device::createModelPorts(bool adminUp, bool mdix, bool switchport)
         iface.ptType = port.ptType;
         iface.mdix = mdix;
         iface.switchport = switchport;
+        if (port.media == PortMedia::Serial)
+            iface.clockRate = kPacketTracerClockRate;
+        if (port.media == PortMedia::Wireless)
+            iface.ssid = kPacketTracerSsid;
     }
     for (int index = 0; index < m_model.slotCount(); ++index) {
         if (!m_model.defaultModules[size_t(index)].isEmpty())
@@ -154,6 +170,12 @@ QString Device::unsimulatedModule(int slotIndex) const
             return QStringLiteral("module");
     }
     return {};
+}
+
+QString Device::slotContent(int slotIndex) const
+{
+    const QString module = moduleInSlot(slotIndex);
+    return module.isEmpty() ? unsimulatedModule(slotIndex) : module;
 }
 
 Result Device::setModuleUncabled(int slotIndex, const QString &moduleId)
@@ -196,6 +218,10 @@ Result Device::setModuleUncabled(int slotIndex, const QString &moduleId)
             iface->mdix = m_mdix;
             iface->switchport = m_switchport;
             iface->slot = slotIndex;
+            if (port.media == PortMedia::Serial)
+                iface->clockRate = kPacketTracerClockRate;
+            if (port.media == PortMedia::Wireless)
+                iface->ssid = kPacketTracerSsid;
             position = m_interfaces.insert(position, std::move(iface)) + 1;
         }
     }

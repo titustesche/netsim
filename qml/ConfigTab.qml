@@ -467,21 +467,25 @@ Item {
                             implicitHeight: 30
                             font.pixelSize: 12
                             // A computer's card slot cannot be empty. A module NetSim does not simulate
-                            // is shown as it is and cannot be changed.
-                            enabled: slotRow.info !== null && !slotRow.info.unsimulated
+                            // is shown as it is and can be removed or replaced like any other.
+                            enabled: slotRow.info !== null
                             readonly property var choices: !slotRow.info ? []
-                                : slotRow.info.unsimulated ? [{ id: slotRow.info.module, label: slotRow.info.moduleLabel }]
                                 : (slotRow.info.required ? [] : [{ id: "", label: "Empty" }])
+                                      .concat(slotRow.info.unsimulated
+                                              ? [{ id: slotRow.info.module, label: slotRow.info.moduleLabel, kept: true }] : [])
                                       .concat(slotRow.info.options.map(o => ({ id: o.id, label: o.id + " — " + o.description })))
                             model: choices
                             textRole: "label"
                             currentIndex: {
                                 for (let i = 0; i < choices.length; ++i)
-                                    if (slotRow.info && choices[i].id === slotRow.info.module)
+                                    if (slotRow.info && (slotRow.info.unsimulated ? choices[i].kept === true
+                                                                                   : choices[i].id === slotRow.info.module))
                                         return i
                                 return 0
                             }
                             onActivated: i => {
+                                if (choices[i].kept)
+                                    return // the module already there
                                 const error = root.device.setModule(slotRow.info.slot, choices[i].id)
                                 if (error !== "")
                                     root.failed(error)

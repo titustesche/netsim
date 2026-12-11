@@ -66,4 +66,16 @@ set_target_properties(apppackettracer PROPERTIES
 
 target_link_libraries(apppackettracer PRIVATE simapp Qt6::Quick Qt6::QuickControls2)
 
+# Packet Tracer template library (design §1.1): Contents/Resources/pt-library on macOS, else pt-library
+# next to the executable.
+file(GLOB PT_LIBRARY_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/pt-library/*.pkt")
+if(APPLE)
+    target_sources(apppackettracer PRIVATE ${PT_LIBRARY_FILES})
+    set_source_files_properties(${PT_LIBRARY_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/pt-library)
+else()
+    add_custom_command(TARGET apppackettracer POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/resources/pt-library"
+                "$<TARGET_FILE_DIR:apppackettracer>/pt-library")
+endif()
+
 add_subdirectory(tests)
