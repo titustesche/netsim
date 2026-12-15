@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(packettracer VERSION 0.1 LANGUAGES CXX)
+project(packettracer VERSION 0.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -65,6 +65,8 @@ set_target_properties(apppackettracer PROPERTIES
 )
 
 target_link_libraries(apppackettracer PRIVATE simapp Qt6::Quick Qt6::QuickControls2)
+# The version lives only in project() above; releases add the CI run number to it.
+target_compile_definitions(apppackettracer PRIVATE NETSIM_VERSION="${PROJECT_VERSION}")
 
 # Packet Tracer template library (design §1.1): Contents/Resources/pt-library on macOS, else pt-library
 # next to the executable.
