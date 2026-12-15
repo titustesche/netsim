@@ -27,7 +27,7 @@ int main(int argc, char *argv[])
     app.setOrganizationName("NetSim");
     app.setApplicationName("NetSim");
     app.setApplicationDisplayName("NetSim");
-    app.setApplicationVersion("0.1");
+    app.setApplicationVersion(QStringLiteral(NETSIM_VERSION));
     // Stock controls (switches, pop-up buttons, sliders, dialogs, scroll bars) use the
     // platform's own look where Qt has one. QT_QUICK_CONTROLS_STYLE overrides this.
     if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {

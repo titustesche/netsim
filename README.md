@@ -5,7 +5,7 @@ Build a topology of PCs, switches and routers, address it with any IPv4 subnets,
 configure it through forms or an IOS-style console, and check it with `ping` and
 `tracert` while watching the packets.
 
-## What v0.1 does
+## What NetSim does
 
 - **Devices:** PC, laptop and server; hub; access point; switches (2960-24TT, 2950-24, Switch-PT);
   Layer 3 switch (3560-24PS: switchports, routed ports, `ip routing`); routers (2911,
@@ -152,7 +152,7 @@ SmartScreen may warn about an unknown publisher (**More info → Run anyway**).
 | `tests` | Qt Test suites for core, CLI and bridge. |
 | `docs/superpowers` | Design spec and implementation plan. |
 
-## Not in v0.1 (backlog)
+## Not in NetSim yet (backlog)
 
 Dynamic routing (RIP/OSPF), NAT, ACLs, IPv6, services on the server (DNS, HTTP), spanning
 tree, EtherChannel, undo/redo.
