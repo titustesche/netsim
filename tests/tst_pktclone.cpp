@@ -751,36 +751,98 @@ private slots:
         QVERIFY(tpl);
         PtIds ids(16);
         PtTemplateCloner cloner(m_library, ids);
-        std::vector<Element *> containers;
-        for (const QString name : {"Industrial0", "Industrial1"}) {
+        Element *device = cloner.addDevice(root, "MultiLayerSwitch", "IE-3400", "Industrial0");
+        QVERIFY(device);
+        Element *node = nodeOf(root, *device);
+        Element *container = containerOf(node);
+        QCOMPARE(container->textOf(u"TYPE"), tpl->container->textOf(u"TYPE"));
+        QCOMPARE(container->textOf(u"NAME"), tpl->container->textOf(u"NAME"));
+        QVERIFY(container->textOf(u"UUID_STR") != tpl->container->textOf(u"UUID_STR"));
+        QCOMPARE(container->textOf(u"X"), QString("0"));
+        QCOMPARE(container->textOf(u"Y"), QString("0"));
+        QCOMPARE(container->child(u"CHILDREN")->all(u"NODE"), std::vector<Element *>({node}));
+        // its item follows the device's new NODE, at the template's spot (0, 0)
+        const std::vector<Element *> items = allNamed(*container->child(u"ICP_ITEMS"), u"ICP_ITEM");
+        QCOMPARE(items.size(), size_t(1));
+        QCOMPARE(items[0]->textOf(u"PO_UUID"), node->textOf(u"UUID_STR"));
+        QCOMPARE(items[0]->textOf(u"ID"), node->textOf(u"UUID_STR"));
+        QCOMPARE(items[0]->textOf(u"X_Y"), QString("0_0"));
+        const Element *cpur = device->child(u"WORKSPACE")->child(u"PHYSICAL_CPUR");
+        QCOMPARE(cpur->textOf(u"ICP_CONTAINER_SCENE_X"), QString("0"));
+        QCOMPARE(cpur->textOf(u"ICP_CONTAINER_SCENE_Y"), QString("0"));
+        // in a parent with the template container's parent's name
+        QCOMPARE(containerOf(container)->textOf(u"NAME"), containerOf(tpl->container)->textOf(u"NAME"));
+        // a panel re-created from the template keeps the document's clock
+        const Element *panelClock = containerOf(container)->child(u"ENVIRONMENT");
+        QVERIFY(panelClock);
+        QCOMPARE(panelClock->textOf(u"TIME_IN_SECONDS"),
+                 containerOf(containerOf(container))->child(u"ENVIRONMENT")->textOf(u"TIME_IN_SECONDS"));
+        const QStringList problems = ptConsistencyProblems(root);
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
+    }
+
+    // Further devices of an own-container model share the panel's cabinet, as Packet Tracer's
+    // icp-demo-1.pka keeps 4 IR1101 in one cabinet, each at its own spot (normalised cabinet
+    // coordinates); the spots follow that file's grid: X 0.08 / 0.50, rows 0.10 apart from Y 0.07.
+    void ownContainerDevicesShareOneCabinet()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        PtIds ids(20);
+        PtTemplateCloner cloner(m_library, ids);
+        std::vector<Element *> nodes;
+        for (const QString name : {"Industrial0", "Industrial1", "Industrial2"}) {
             Element *device = cloner.addDevice(root, "MultiLayerSwitch", "IE-3400", name);
             QVERIFY(device);
-            Element *node = nodeOf(root, *device);
-            Element *container = containerOf(node);
-            QCOMPARE(container->textOf(u"TYPE"), tpl->container->textOf(u"TYPE"));
-            QCOMPARE(container->textOf(u"NAME"), tpl->container->textOf(u"NAME"));
-            QVERIFY(container->textOf(u"UUID_STR") != tpl->container->textOf(u"UUID_STR"));
-            QCOMPARE(container->textOf(u"X"), QString("0"));
-            QCOMPARE(container->textOf(u"Y"), QString("0"));
-            QCOMPARE(container->child(u"CHILDREN")->all(u"NODE"), std::vector<Element *>({node}));
-            // its item follows the device's new NODE
-            const std::vector<Element *> items = allNamed(*container->child(u"ICP_ITEMS"), u"ICP_ITEM");
-            QCOMPARE(items.size(), size_t(1));
-            QCOMPARE(items[0]->textOf(u"PO_UUID"), node->textOf(u"UUID_STR"));
-            QCOMPARE(items[0]->textOf(u"ID"), node->textOf(u"UUID_STR"));
-            // in a parent with the template container's parent's name
-            QCOMPARE(containerOf(container)->textOf(u"NAME"), containerOf(tpl->container)->textOf(u"NAME"));
-            // a panel re-created from the template keeps the document's clock
-            const Element *panelClock = containerOf(container)->child(u"ENVIRONMENT");
-            QVERIFY(panelClock);
-            QCOMPARE(panelClock->textOf(u"TIME_IN_SECONDS"),
-                     containerOf(containerOf(container))->child(u"ENVIRONMENT")->textOf(u"TIME_IN_SECONDS"));
-            containers.push_back(container);
-            const QStringList problems = ptConsistencyProblems(root);
-            QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
+            nodes.push_back(nodeOf(root, *device));
         }
-        QVERIFY(containers[0] != containers[1]);
-        QCOMPARE(containerOf(containers[0]), containerOf(containers[1]));
+        Element *cabinet = containerOf(nodes[0]);
+        QCOMPARE(containerOf(nodes[1]), cabinet);
+        QCOMPARE(containerOf(nodes[2]), cabinet);
+        QCOMPARE(cabinet->child(u"CHILDREN")->all(u"NODE"), nodes);
+        int cabinets = 0;
+        for (Element *n : containerOf(cabinet)->child(u"CHILDREN")->all(u"NODE"))
+            cabinets += n->textOf(u"TYPE") == cabinet->textOf(u"TYPE");
+        QCOMPARE(cabinets, 1);
+
+        // one item per device, naming its NODE, at the device's scene spot
+        const std::vector<Element *> items = allNamed(*cabinet->child(u"ICP_ITEMS"), u"ICP_ITEM");
+        QCOMPARE(items.size(), size_t(3));
+        const QStringList spots = {"0_0", "0.5_0.07", "0.08_0.17"};
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            const QString uuid = nodes[i]->textOf(u"UUID_STR");
+            QCOMPARE(items[i]->textOf(u"PO_UUID"), uuid);
+            QCOMPARE(items[i]->textOf(u"ID"), uuid);
+            QCOMPARE(items[i]->textOf(u"TYPE"), items[0]->textOf(u"TYPE"));
+            QCOMPARE(items[i]->textOf(u"MOUNT_X_Y"), items[0]->textOf(u"MOUNT_X_Y"));
+            QCOMPARE(items[i]->textOf(u"X_Y"), spots[int(i)]);
+            Element *device = nullptr;
+            for (Element *d : devicesOf(root)->all(u"DEVICE"))
+                if (d->child(u"WORKSPACE")->textOf(u"PHYSICAL").endsWith(uuid))
+                    device = d;
+            QVERIFY(device);
+            const Element *cpur = device->child(u"WORKSPACE")->child(u"PHYSICAL_CPUR");
+            QCOMPARE(cpur->textOf(u"ICP_CONTAINER_SCENE_X") + "_" + cpur->textOf(u"ICP_CONTAINER_SCENE_Y"), spots[int(i)]);
+            QCOMPARE(cpur->textOf(u"CONTAINER_ID"), cabinet->textOf(u"UUID_STR"));
+        }
+        const QStringList problems = ptConsistencyProblems(root);
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
+
+        // a freed spot is taken again
+        Element *second = nullptr;
+        for (Element *d : devicesOf(root)->all(u"DEVICE"))
+            if (engineName(*d) == "Industrial1")
+                second = d;
+        QVERIFY(second);
+        cabinet->child(u"ICP_ITEMS")->remove(items[1]);
+        nodes[1]->parent->remove(nodes[1]);
+        devicesOf(root)->remove(second);
+        Element *next = cloner.addDevice(root, "MultiLayerSwitch", "IE-3400", "Next");
+        QVERIFY(next);
+        QCOMPARE(containerOf(nodeOf(root, *next)), cabinet);
+        QCOMPARE(next->child(u"WORKSPACE")->child(u"PHYSICAL_CPUR")->textOf(u"ICP_CONTAINER_SCENE_X"), QString("0.5"));
+        QCOMPARE(next->child(u"WORKSPACE")->child(u"PHYSICAL_CPUR")->textOf(u"ICP_CONTAINER_SCENE_Y"), QString("0.07"));
     }
 
     void coordSettingsComeFromASibling()

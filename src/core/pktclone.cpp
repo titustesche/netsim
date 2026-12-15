@@ -6,7 +6,9 @@
 #include "core/pktports.h"
 
 #include <QHash>
+#include <QLineF>
 #include <QPoint>
+#include <QPointF>
 #include <QRegularExpression>
 #include <QSet>
 #include <QUuid>
@@ -804,6 +806,100 @@ Element &addOwnContainer(Element &parent, const Element &container, const QStrin
     return list.insert(int(list.children.size()), std::move(copy));
 }
 
+// UNVERIFIED (design §4): the spots of an own container shared by several devices, in normalised
+// container coordinates. Packet Tracer's icp-demo-1.pka keeps 4 IR1101 in one industrial cabinet at
+// X 0.08 / 0.50 and Y 0.07 / 0.17; the grid follows it: 2 columns, rows 0.10 apart from Y 0.07, as
+// long as a row stays inside the cabinet. A device Packet Tracer placed itself sits at (0, 0), as in
+// every library file, and takes the nearest spot.
+constexpr double kOwnSpotXs[] = {0.08, 0.50};
+constexpr double kOwnFirstY = 0.07;
+constexpr double kOwnRowStep = 0.10;
+constexpr int kOwnRows = int((1.0 - kOwnFirstY) / kOwnRowStep); // rows 0.07 to 0.87
+
+QPointF ownSpot(int index)
+{
+    constexpr int columns = int(std::size(kOwnSpotXs));
+    return {kOwnSpotXs[index % columns], kOwnFirstY + kOwnRowStep * (index / columns)};
+}
+
+// The items of an own container that name a device's NODE (PO_UUID set).
+std::vector<Element *> deviceItems(Element &container)
+{
+    Element *items = container.child(u"ICP_ITEMS");
+    std::vector<Element *> out;
+    if (items)
+        for (Element *item : items->all(u"ICP_ITEM"))
+            if (!item->textOf(u"PO_UUID").isEmpty())
+                out.push_back(item);
+    return out;
+}
+
+// The first spot of the own-container grid that no device item of `container` takes; a device takes
+// the spot nearest to its X_Y. Empty when every spot is taken.
+std::optional<QPointF> freeOwnSpot(Element &container)
+{
+    constexpr int spots = int(std::size(kOwnSpotXs)) * kOwnRows;
+    QSet<int> taken;
+    for (const Element *item : deviceItems(container)) {
+        const QStringList xy = item->textOf(u"X_Y").split('_');
+        const QPointF at(xy.value(0).toDouble(), xy.value(1).toDouble());
+        int nearest = 0;
+        for (int i = 1; i < spots; ++i)
+            if (QLineF(at, ownSpot(i)).length() < QLineF(at, ownSpot(nearest)).length())
+                nearest = i;
+        taken.insert(nearest);
+    }
+    for (int i = 0; i < spots; ++i)
+        if (!taken.contains(i))
+            return ownSpot(i);
+    return std::nullopt;
+}
+
+// The first own container in `parent` of the template container's kind (TYPE and NAME, with items)
+// that has a free spot; `spot` gets that spot. Null if there is none.
+Element *sharedOwnContainer(Element &parent, const Element &templateContainer, QPointF *spot)
+{
+    for (Element *node : nodesIn(parent)) {
+        if (node->textOf(u"TYPE") != templateContainer.textOf(u"TYPE") || node->textOf(u"NAME") != templateContainer.textOf(u"NAME")
+            || !node->child(u"ICP_ITEMS"))
+            continue;
+        if (const auto free = freeOwnSpot(*node)) {
+            *spot = *free;
+            return node;
+        }
+    }
+    return nullptr;
+}
+
+// Puts the device NODE `newNode` at `spot` of the shared own container: a copy of the template
+// container's item for its device, and the device's ICP_CONTAINER_SCENE_X/Y, both at the spot.
+void placeInSharedContainer(Element &container, const Element &templateContainer, const QString &templateNode,
+                            const QString &newNode, QPointF spot, Element &device)
+{
+    const QString x = QString::number(spot.x()), y = QString::number(spot.y());
+    const Element *templateItems = templateContainer.child(u"ICP_ITEMS");
+    const Element *templateItem = nullptr;
+    if (templateItems)
+        for (const Element *item : templateItems->all(u"ICP_ITEM"))
+            if (item->textOf(u"PO_UUID") == templateNode)
+                templateItem = item;
+    if (Element *items = container.child(u"ICP_ITEMS"); items && templateItem) {
+        auto item = templateItem->clone();
+        item->setChildText("X_Y", x + "_" + y);
+        for (const char *field : {"PO_UUID", "ID"})
+            if (item->child(QString::fromLatin1(field)))
+                item->setChildText(field, newNode);
+        items->insert(int(items->children.size()), std::move(item));
+    }
+    Element *workspace = device.child(u"WORKSPACE");
+    if (Element *cpur = workspace ? workspace->child(u"PHYSICAL_CPUR") : nullptr) {
+        if (Element *sceneX = cpur->child(u"ICP_CONTAINER_SCENE_X"))
+            sceneX->text = x;
+        if (Element *sceneY = cpur->child(u"ICP_CONTAINER_SCENE_Y"))
+            sceneY->text = y;
+    }
+}
+
 } // namespace
 
 PtTemplateCloner::PtTemplateCloner(PtTemplateLibrary &library, PtIds &ids) : m_library(library), m_ids(ids) {}
@@ -861,8 +957,16 @@ Element *PtTemplateCloner::addDevice(Element &root, const QString &ptType, const
         return &put(root, *devices, *office, std::move(device), std::move(node), name, QString::number(spot.x()), QString::number(spot.y()));
     }
     case PtContainerKind::Own: {
+        // Several devices share one container, each at its own spot, as in Packet Tracer's
+        // icp-demo-1.pka; a new container only when the panel has none with a free spot.
         Element &parent = nodeAtNamePath(*workspace, holderOf(*tpl->container), m_ids);
-        Element &own = addOwnContainer(parent, *tpl->container, tpl->node->textOf(u"UUID_STR"), node->textOf(u"UUID_STR"), m_ids);
+        const QString templateNode = tpl->node->textOf(u"UUID_STR"), newNode = node->textOf(u"UUID_STR");
+        QPointF spot;
+        if (Element *shared = sharedOwnContainer(parent, *tpl->container, &spot)) {
+            placeInSharedContainer(*shared, *tpl->container, templateNode, newNode, spot, *device);
+            return &put(root, *devices, *shared, std::move(device), std::move(node), name, QString(), QString());
+        }
+        Element &own = addOwnContainer(parent, *tpl->container, templateNode, newNode, m_ids);
         return &put(root, *devices, own, std::move(device), std::move(node), name, QString(), QString());
     }
     }

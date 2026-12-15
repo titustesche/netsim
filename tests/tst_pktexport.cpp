@@ -3607,8 +3607,7 @@ private slots:
             }
             Device *ie3400 = deviceNamed(t, "IE-3400");
             QVERIFY(deviceNamed(t, "3650-24PS") && deviceNamed(t, "IE-9320") && ie3400);
-            // UNVERIFIED (design §4): a second IE-3400 gets an Industrial Control Panel of its own; the user
-            // reports where Packet Tracer shows it.
+            // A second IE-3400 shares the first one's cabinet, next to it (stop 5 re-check).
             QVERIFY(add("IE-3400", "IE-3400-2"));
             // Enough rack devices for the first rack to fill up (design §4): the next one starts a second rack.
             for (int n = 2; rackDevices < 16 || rackUnits < library.rackCapacity(); ++n) {
