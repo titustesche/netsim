@@ -609,6 +609,33 @@ int nextRackX(const Element &rack, const QHash<QString, Element *> &byNode, PtTe
     return top < 0 ? 0 : top + height;
 }
 
+// UNVERIFIED (design §4): the most devices one rack power strip powers. Packet Tracer's own
+// Network Devices.pkt hangs 16 devices on rack 1's first strip and puts the next strip in place
+// right above them (Power Distribution Device1 at X 90, Y 0); on open, Packet Tracer added a strip
+// itself to a NetSim rack with 21 devices on one strip (stop 5). That file's rack 2 holds 17 devices
+// on one strip, so the exact limit is not proven.
+constexpr int kDevicesPerStrip = 16;
+constexpr auto kStripModel = u"Power Distribution Device";
+
+// How many devices hang on the rack's last power strip: those above its highest Power Distribution
+// Device; all of the rack's devices when it has none.
+int devicesOnLastStrip(const Element &rack, const QHash<QString, Element *> &byNode)
+{
+    int stripX = -1;
+    QList<int> deviceXs;
+    for (const Element *node : nodesIn(rack)) {
+        const Element *device = byNode.value(node->textOf(u"UUID_STR"));
+        if (!device)
+            continue;
+        const int x = node->textOf(u"X").toInt();
+        if (modelOf(*device) == kStripModel)
+            stripX = std::max(stripX, x);
+        else
+            deviceXs << x;
+    }
+    return int(std::count_if(deviceXs.begin(), deviceXs.end(), [&](int x) { return x > stripX; }));
+}
+
 // The first spot of the desk grid that no NODE in `container` sits on. Rows of kDeskColumns spots,
 // 108 apart: the left room holds 5 rows (Y 341-773); further rows continue down the same columns
 // (through the corridor and the lower left rooms), inside the office drawing up to Y 1961.
@@ -778,6 +805,17 @@ Element &put(Element &root, Element &devices, Element &container, std::unique_pt
     return devices.insert(int(devices.children.size()), std::move(device));
 }
 
+// A new Power Distribution Device in `rack` at `x` (`y` empty: the template's), copied from the
+// library's second rack.
+void addStrip(Element &root, Element &devices, Element &rack, const PtRackTemplate &tpl, PtIds &ids,
+              const QString &x, const QString &y)
+{
+    auto pdd = tpl.pddDevice->clone();
+    auto pddNode = tpl.pddNode->clone();
+    ptRegenerateDevice(*pdd, *pddNode, ids);
+    put(root, devices, rack, std::move(pdd), std::move(pddNode), freePddName(devices), x, y);
+}
+
 // A new rack after the full one in the same parent, copied from the library's second rack, with a
 // new Power Distribution Device at X 0 (design §4). Returns the new rack.
 Element &addRack(Element &root, Element &devices, Element &full, const PtRackTemplate &tpl, PtIds &ids)
@@ -786,10 +824,7 @@ Element &addRack(Element &root, Element &devices, Element &full, const PtRackTem
     removeNodes(*rack);
     renewUuids(*rack, ids, {});
     Element &added = full.parent->insert(full.parent->indexOf(&full) + 1, std::move(rack));
-    auto pdd = tpl.pddDevice->clone();
-    auto pddNode = tpl.pddNode->clone();
-    ptRegenerateDevice(*pdd, *pddNode, ids);
-    put(root, devices, added, std::move(pdd), std::move(pddNode), freePddName(devices), "0", QString());
+    addStrip(root, devices, added, tpl, ids, "0", QString());
     return added;
 }
 
@@ -917,7 +952,7 @@ Element *PtTemplateCloner::addDevice(Element &root, const QString &ptType, const
     // Everything that can fail is decided before the document changes.
     Element *rack = nullptr;
     int rackX = 0;
-    std::optional<PtRackTemplate> newRack;
+    std::optional<PtRackTemplate> newRack, newStrip;
     if (tpl->containerKind == PtContainerKind::Rack) {
         rack = lastUsedRack(*workspace, byNode);
         if (!rack)
@@ -925,8 +960,17 @@ Element *PtTemplateCloner::addDevice(Element &root, const QString &ptType, const
         if (!rack)
             return nullptr;
         rackX = nextRackX(*rack, byNode, m_library);
+        // A full last strip gets a new strip on top first, then the device on top of that strip.
+        // Without a strip in the library the device goes on the full strip (Packet Tracer adds one).
+        int needed = m_library.rackHeight(model);
+        if (devicesOnLastStrip(*rack, byNode) >= kDevicesPerStrip) {
+            newStrip = m_library.rackTemplate();
+            if (newStrip)
+                needed += m_library.rackHeight(modelOf(*newStrip->pddDevice));
+        }
         // UNVERIFIED (design §4): the rack's capacity, the highest rack top seen in the library.
-        if (rackX + m_library.rackHeight(model) > m_library.rackCapacity()) {
+        if (rackX + needed > m_library.rackCapacity()) {
+            newStrip.reset(); // the new rack has a strip of its own
             newRack = m_library.rackTemplate();
             if (!newRack)
                 return nullptr;
@@ -947,6 +991,10 @@ Element *PtTemplateCloner::addDevice(Element &root, const QString &ptType, const
         if (newRack) {
             rack = &addRack(root, *devices, *rack, *newRack, m_ids);
             rackX = m_library.rackHeight(modelOf(*newRack->pddDevice));
+        } else if (newStrip) {
+            // At Y 0, as Network Devices.pkt's strip in place (only a new rack's first strip has Y 200).
+            addStrip(root, *devices, *rack, *newStrip, m_ids, QString::number(rackX), "0");
+            rackX += m_library.rackHeight(modelOf(*newStrip->pddDevice));
         }
         return &put(root, *devices, *rack, std::move(device), std::move(node), name, QString::number(rackX), QString());
     case PtContainerKind::Office: {

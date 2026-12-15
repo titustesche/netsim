@@ -610,6 +610,91 @@ private slots:
         QVERIFY(ptConsistencyProblems(root).isEmpty());
     }
 
+    // Packet Tracer's Network Devices.pkt hangs 16 devices on a rack's first power strip and puts the
+    // next strip in place (rack 1: Power Distribution Device1 at X 90, 4 high, Y 0); on open it added a
+    // strip itself to a NetSim rack with 21 devices on one strip (stop 5).
+    void rackStripPowersAtMost16Devices()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        Element *home = homeRack(root);
+        QVERIFY(home);
+        PtIds ids(21);
+        PtTemplateCloner cloner(m_library, ids);
+        for (int i = 0; i < 16; ++i)
+            QVERIFY(cloner.addDevice(root, "Switch", "2960-24TT", QString("Switch%1").arg(i)));
+        const size_t before = devicesOf(root)->all(u"DEVICE").size();
+        QCOMPARE(home->child(u"CHILDREN")->all(u"NODE").size(), size_t(17)); // the strip and 16 switches
+        QCOMPARE(home->child(u"CHILDREN")->all(u"NODE").back()->textOf(u"X"), QString("64"));
+
+        // the 17th device: first a new strip on top, then the device on top of the strip
+        Element *device = cloner.addDevice(root, "Switch", "2960-24TT", "Switch16");
+        QVERIFY(device);
+        const std::vector<Element *> devices = devicesOf(root)->all(u"DEVICE");
+        QCOMPARE(devices.size(), before + 2);
+        QCOMPARE(devices.back(), device);
+        Element *strip = devices[devices.size() - 2];
+        QCOMPARE(engineName(*strip), QString("Power Distribution Device1"));
+        QCOMPARE(strip->child(u"ENGINE")->child(u"TYPE")->attribute(u"model"), QString("Power Distribution Device"));
+        Element *stripNode = nodeOf(root, *strip);
+        QCOMPARE(containerOf(stripNode), home);
+        QCOMPARE(stripNode->textOf(u"X"), QString("68"));
+        QCOMPARE(stripNode->textOf(u"Y"), QString("0"));
+        const Element *stripCpur = strip->child(u"WORKSPACE")->child(u"PHYSICAL_CPUR");
+        QCOMPARE(stripCpur->textOf(u"X"), QString("68"));
+        QCOMPARE(stripCpur->textOf(u"Y"), QString("0"));
+        QCOMPARE(stripCpur->textOf(u"CONTAINER_ID"), home->textOf(u"UUID_STR"));
+        QVERIFY(stripNode->textOf(u"UUID_STR") != m_library.rackTemplate()->pddNode->textOf(u"UUID_STR"));
+        QCOMPARE(containerOf(nodeOf(root, *device)), home);
+        QCOMPARE(nodeOf(root, *device)->textOf(u"X"), QString("72"));
+        QStringList problems = ptConsistencyProblems(root);
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
+
+        // the next devices hang on the new strip
+        Element *next = cloner.addDevice(root, "Switch", "2960-24TT", "Switch17");
+        QVERIFY(next);
+        QCOMPARE(devicesOf(root)->all(u"DEVICE").size(), before + 3);
+        QCOMPARE(nodeOf(root, *next)->textOf(u"X"), QString("76"));
+        problems = ptConsistencyProblems(root);
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
+    }
+
+    // A strip that would not fit with the device sends both to a new rack, which has its own strip.
+    void stripAndDeviceThatDoNotFitStartANewRack()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        Element *home = homeRack(root);
+        PtIds ids(22);
+        PtTemplateCloner cloner(m_library, ids);
+        // 16 devices filling the home rack up to just below its top: the next one would fit alone,
+        // but not with a strip below it
+        const int capacity = m_library.rackCapacity();
+        const int switchHeight = m_library.rackHeight("2960-24TT");
+        const int stripHeight = m_library.rackHeight("Power Distribution Device");
+        QCOMPARE(switchHeight, 4);
+        QCOMPARE(stripHeight, 4);
+        const int top = capacity - switchHeight - 1; // where the 17th device would go
+        for (int i = 0; i < 16; ++i)
+            QVERIFY(cloner.addDevice(root, "Switch", "2960-24TT", QString("Switch%1").arg(i)));
+        // move the last one up so that the rack's top is `top`
+        Element *last = home->child(u"CHILDREN")->all(u"NODE").back();
+        last->setChildText("X", QString::number(top - switchHeight));
+        Element *device = cloner.addDevice(root, "Switch", "2960-24TT", "Switch16");
+        QVERIFY(device);
+        Element *rack = containerOf(nodeOf(root, *device));
+        QVERIFY(rack != home);
+        QCOMPARE(nodeOf(root, *device)->textOf(u"X"), QString::number(stripHeight));
+        int strips = 0;
+        for (Element *node : home->child(u"CHILDREN")->all(u"NODE"))
+            strips += node->textOf(u"NAME").startsWith("Power Distribution Device");
+        QCOMPARE(strips, 1);
+        const QStringList problems = ptConsistencyProblems(root);
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
+    }
+
     void fullRackStartsANewOne()
     {
         const auto document = m_library.baseDocument();
@@ -641,16 +726,17 @@ private slots:
             rackNodes += node->textOf(u"TYPE") == "4";
         QCOMPARE(rackNodes, 2);
 
-        // holding a new Power Distribution Device at 0 and the switch on top of it
+        // holding a new Power Distribution Device at 0 and the switch on top of it (Device1 is the full
+        // rack's second strip)
         const std::vector<Element *> held = rack->child(u"CHILDREN")->all(u"NODE");
         QCOMPARE(held.size(), size_t(2));
-        QCOMPARE(held[0]->textOf(u"NAME"), QString("Power Distribution Device1"));
+        QCOMPARE(held[0]->textOf(u"NAME"), QString("Power Distribution Device2"));
         QCOMPARE(held[0]->textOf(u"X"), QString("0"));
         QCOMPARE(held[1], nodeOf(root, *device));
         QCOMPARE(held[1]->textOf(u"X"), QString("4"));
         const std::vector<Element *> devices = devicesOf(root)->all(u"DEVICE");
         Element *pdd = devices[devices.size() - 2];
-        QCOMPARE(engineName(*pdd), QString("Power Distribution Device1"));
+        QCOMPARE(engineName(*pdd), QString("Power Distribution Device2"));
         QCOMPARE(nodeOf(root, *pdd), held[0]);
         QVERIFY(held[0]->textOf(u"UUID_STR") != m_library.rackTemplate()->pddNode->textOf(u"UUID_STR"));
         QVERIFY(rack->textOf(u"UUID_STR") != m_library.rackTemplate()->rack->textOf(u"UUID_STR"));
