@@ -3698,8 +3698,13 @@ private slots:
                 QCOMPARE(node->textOf(u"ICP_CSX"), cpur->textOf(u"ICP_CONTAINER_SCENE_X"));
                 QCOMPARE(node->textOf(u"ICP_CSY"), cpur->textOf(u"ICP_CONTAINER_SCENE_Y"));
             }
-            QCOMPARE(physicalNode(root, *deviceNamed(root, "IE-3400-2"))->textOf(u"ICP_CSX"), QString("0.5"));
-            QCOMPARE(physicalNode(root, *deviceNamed(root, "IE-3400-2"))->textOf(u"ICP_CSY"), QString("0.07"));
+            // Directly right of IE-3400, at the top: where the user put it in Packet Tracer (stop 5 re-check 2).
+            QCOMPARE(physicalNode(root, *deviceNamed(root, "IE-3400-2"))->textOf(u"ICP_CSX"), QString("0.154"));
+            QCOMPARE(physicalNode(root, *deviceNamed(root, "IE-3400-2"))->textOf(u"ICP_CSY"), QString("0"));
+            QStringList cabinetItems;
+            for (const ptxml::Element *item : cabinet->child(u"ICP_ITEMS")->all(u"ICP_ITEM"))
+                cabinetItems << item->textOf(u"X_Y");
+            QCOMPARE(cabinetItems, QStringList({"0_0", "0.154_0"}));
             QVERIFY(wirelessCommonOf(saved, refOf(*deviceNamed(root, "AccessPoint-PT")), u"WIRELESS_SERVER")->textOf(u"SSID") == "NetSimLab");
             QVERIFY(wirelessCommonOf(saved, refOf(*deviceNamed(root, "Laptop1")), u"WIRELESS_CLIENT")->textOf(u"SSID") == "NetSimLab");
             qInfo().noquote() << t.devices().size() << "devices," << rackDevices << "in racks";

@@ -6,9 +6,9 @@
 #include "core/pktports.h"
 
 #include <QHash>
-#include <QLineF>
 #include <QPoint>
 #include <QPointF>
+#include <QRectF>
 #include <QRegularExpression>
 #include <QSet>
 #include <QUuid>
@@ -843,23 +843,36 @@ Element &addOwnContainer(Element &parent, const Element &container, const QStrin
     return list.insert(int(list.children.size()), std::move(copy));
 }
 
-// UNVERIFIED (design §4): the spots of an own container shared by several devices, in normalised
-// container coordinates. Packet Tracer's icp-demo-1.pka keeps 4 IR1101 in one industrial cabinet at
-// X 0.08 / 0.50 and Y 0.07 / 0.17; the grid takes its columns and first row from it: 2 columns, rows
-// from Y 0.07, as long as a row stays inside the cabinet. The rows are 0.15 apart, not that file's
-// 0.10: an IE-3400 is about 0.137 of the cabinet tall (an estimate, not measured), so rows 0.10 apart
-// overlap. A device Packet Tracer placed itself sits at (0, 0), as in every library file, and takes
-// the nearest spot.
-constexpr double kOwnSpotXs[] = {0.08, 0.50};
-constexpr double kOwnFirstY = 0.07;
-constexpr double kOwnRowStep = 0.15;
-constexpr int kOwnRows = int((1.0 - kOwnFirstY) / kOwnRowStep); // rows 0.07 to 0.82
-constexpr int kOwnSpots = int(std::size(kOwnSpotXs)) * kOwnRows;
+// The size of an own-container device in its cabinet, as fractions of the cabinet's width and height
+// (the unit of ICP_CSX/ICP_CSY and the items' X_Y; Packet Tracer maps them to its cabinet widget's
+// width and height). Design §4.
+struct OwnSize {
+    double width, height;
+};
 
-QPointF ownSpot(int index)
+// IE-3400. Width: the user's placement in Packet Tracer, flush right of a first IE-3400 at 0/0
+// (stop 5 re-check 2: X 0.154005; an earlier re-save 0.154418, 0.0004 or half a pixel apart).
+// UNVERIFIED height: the width times the picture's 380/229 (art/PhysicalView/Devices/IE3400.png)
+// times the cabinet's width/height, 0.514 (the inner area of art/RackView/ICP/gRealIcpCabinet_frame*.png)
+// to 0.539 (an earlier screen measurement): 0.131 to 0.138; the larger, so rows never overlap.
+constexpr OwnSize kIe3400Size{0.154, 0.138};
+// UNVERIFIED: PLC-PT, not placed in Packet Tracer; the IE-3400's scale applied to its pictures,
+// art/PhysicalView/Devices/iRealPLC.png (482 x 331) and PLC-PT-CircuitBreaker-ON.png (116 x 331)
+// side by side: (482 + 116) / 229 x 0.154 wide, 331 / 380 x 0.138 tall.
+constexpr OwnSize kPlcSize{0.402, 0.120};
+// UNVERIFIED: any other model, the largest known width and height (so it overlaps nothing).
+constexpr OwnSize kOwnFallbackSize{0.402, 0.138};
+// Positions closer than this count as touching, not overlapping: Packet Tracer's own drag noise
+// (Y 0.0006 for a device the user put at the top) and rounding (about a pixel of the cabinet).
+constexpr double kOwnTolerance = 0.001;
+
+OwnSize ownSize(const QString &model)
 {
-    constexpr int columns = int(std::size(kOwnSpotXs));
-    return {kOwnSpotXs[index % columns], kOwnFirstY + kOwnRowStep * (index / columns)};
+    if (model == u"IE-3400")
+        return kIe3400Size;
+    if (model == u"PLC-PT")
+        return kPlcSize;
+    return kOwnFallbackSize;
 }
 
 // The items of an own container that name a device's NODE (PO_UUID set).
@@ -874,35 +887,53 @@ std::vector<Element *> deviceItems(Element &container)
     return out;
 }
 
-// The first spot of the own-container grid that no device item of `container` takes; a device takes
-// the spot nearest to its X_Y. Empty when every spot is taken.
-std::optional<QPointF> freeOwnSpot(Element &container)
+// The spot for a new device of `size` in an own container, packed as the user does in Packet Tracer
+// (stop 5 re-check 2): side by side from the top left, each device's left edge at the previous one's
+// right edge, a new row below the row's devices when the next one does not fit in the width. Every
+// device item is a rectangle (its X_Y and its model's size); the spots tried are (0, 0), right of
+// each device at its top and below each device at the left edge, top to bottom and left to right;
+// the first inside the cabinet that overlaps no device wins. So a device that was removed leaves its
+// spot free, and one Packet Tracer or the user placed is kept clear of. Empty when the cabinet is full.
+std::optional<QPointF> freeOwnSpot(Element &container, const QHash<QString, Element *> &byNode, OwnSize size)
 {
-    QSet<int> taken;
+    std::vector<QRectF> taken;
     for (const Element *item : deviceItems(container)) {
         const QStringList xy = item->textOf(u"X_Y").split('_');
-        const QPointF at(xy.value(0).toDouble(), xy.value(1).toDouble());
-        int nearest = 0;
-        for (int i = 1; i < kOwnSpots; ++i)
-            if (QLineF(at, ownSpot(i)).length() < QLineF(at, ownSpot(nearest)).length())
-                nearest = i;
-        taken.insert(nearest);
+        const Element *device = byNode.value(item->textOf(u"PO_UUID"));
+        const OwnSize itemSize = device ? ownSize(modelOf(*device)) : kOwnFallbackSize;
+        taken.emplace_back(xy.value(0).toDouble(), xy.value(1).toDouble(), itemSize.width, itemSize.height);
     }
-    for (int i = 0; i < kOwnSpots; ++i)
-        if (!taken.contains(i))
-            return ownSpot(i);
+    std::vector<QPointF> spots = {{0, 0}};
+    for (const QRectF &rect : taken) {
+        spots.emplace_back(rect.right(), rect.top());
+        spots.emplace_back(0, rect.bottom());
+    }
+    std::stable_sort(spots.begin(), spots.end(),
+                     [](const QPointF &a, const QPointF &b) { return a.y() != b.y() ? a.y() < b.y() : a.x() < b.x(); });
+    for (const QPointF &spot : spots) {
+        if (spot.x() + size.width > 1 + kOwnTolerance || spot.y() + size.height > 1 + kOwnTolerance)
+            continue;
+        const QRectF wanted(spot, QSizeF(size.width, size.height));
+        const auto overlaps = [&](const QRectF &rect) {
+            return wanted.left() < rect.right() - kOwnTolerance && rect.left() < wanted.right() - kOwnTolerance
+                && wanted.top() < rect.bottom() - kOwnTolerance && rect.top() < wanted.bottom() - kOwnTolerance;
+        };
+        if (std::none_of(taken.begin(), taken.end(), overlaps))
+            return spot;
+    }
     return std::nullopt;
 }
 
 // The first own container in `parent` of the template container's kind (TYPE and NAME, with items)
-// that has a free spot; `spot` gets that spot. Null if there is none.
-Element *sharedOwnContainer(Element &parent, const Element &templateContainer, QPointF *spot)
+// with room for a device of `size`; `spot` gets its place. Null if there is none.
+Element *sharedOwnContainer(Element &parent, const Element &templateContainer, const QHash<QString, Element *> &byNode,
+                            OwnSize size, QPointF *spot)
 {
     for (Element *node : nodesIn(parent)) {
         if (node->textOf(u"TYPE") != templateContainer.textOf(u"TYPE") || node->textOf(u"NAME") != templateContainer.textOf(u"NAME")
             || !node->child(u"ICP_ITEMS"))
             continue;
-        if (const auto free = freeOwnSpot(*node)) {
+        if (const auto free = freeOwnSpot(*node, byNode, size)) {
             *spot = *free;
             return node;
         }
@@ -1020,7 +1051,7 @@ Element *PtTemplateCloner::addDevice(Element &root, const QString &ptType, const
         Element &parent = nodeAtNamePath(*workspace, holderOf(*tpl->container), m_ids);
         const QString templateNode = tpl->node->textOf(u"UUID_STR"), newNode = node->textOf(u"UUID_STR");
         QPointF spot;
-        if (Element *shared = sharedOwnContainer(parent, *tpl->container, &spot)) {
+        if (Element *shared = sharedOwnContainer(parent, *tpl->container, byNode, ownSize(model), &spot)) {
             placeInSharedContainer(*shared, *tpl->container, templateNode, spot, *device, *node);
             return &put(root, *devices, *shared, std::move(device), std::move(node), name, QString(), QString());
         }

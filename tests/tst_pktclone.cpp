@@ -873,7 +873,8 @@ private slots:
 
     // Further devices of an own-container model share the panel's cabinet, as Packet Tracer's
     // icp-demo-1.pka keeps 4 IR1101 in one cabinet, each at its own spot (normalised cabinet
-    // coordinates); the spots follow that file's columns X 0.08 / 0.50, rows 0.15 apart from Y 0.07.
+    // coordinates). They go side by side from the top left, each one's left edge at the previous one's
+    // right edge, where the user put the second IE-3400 in Packet Tracer (X 0.154005, Y 0.0006).
     // Each spot is in three places that agree, as in Packet Tracer's own files: the item's X_Y, the
     // device's ICP_CONTAINER_SCENE_X/Y and its NODE's ICP_CSX/ICP_CSY (the one Packet Tracer reads).
     void ownContainerDevicesShareOneCabinet()
@@ -901,7 +902,7 @@ private slots:
         // one item per device, naming its NODE, at the device's scene spot
         const std::vector<Element *> items = allNamed(*cabinet->child(u"ICP_ITEMS"), u"ICP_ITEM");
         QCOMPARE(items.size(), size_t(3));
-        const QStringList spots = {"0_0", "0.5_0.07", "0.08_0.22"};
+        const QStringList spots = {"0_0", "0.154_0", "0.308_0"};
         for (size_t i = 0; i < nodes.size(); ++i) {
             const QString uuid = nodes[i]->textOf(u"UUID_STR");
             QCOMPARE(items[i]->textOf(u"PO_UUID"), uuid);
@@ -934,15 +935,48 @@ private slots:
         Element *next = cloner.addDevice(root, "MultiLayerSwitch", "IE-3400", "Next");
         QVERIFY(next);
         QCOMPARE(containerOf(nodeOf(root, *next)), cabinet);
-        QCOMPARE(next->child(u"WORKSPACE")->child(u"PHYSICAL_CPUR")->textOf(u"ICP_CONTAINER_SCENE_X"), QString("0.5"));
-        QCOMPARE(next->child(u"WORKSPACE")->child(u"PHYSICAL_CPUR")->textOf(u"ICP_CONTAINER_SCENE_Y"), QString("0.07"));
-        QCOMPARE(nodeOf(root, *next)->textOf(u"ICP_CSX"), QString("0.5"));
-        QCOMPARE(nodeOf(root, *next)->textOf(u"ICP_CSY"), QString("0.07"));
+        QCOMPARE(next->child(u"WORKSPACE")->child(u"PHYSICAL_CPUR")->textOf(u"ICP_CONTAINER_SCENE_X"), QString("0.154"));
+        QCOMPARE(next->child(u"WORKSPACE")->child(u"PHYSICAL_CPUR")->textOf(u"ICP_CONTAINER_SCENE_Y"), QString("0"));
+        QCOMPARE(nodeOf(root, *next)->textOf(u"ICP_CSX"), QString("0.154"));
+        QCOMPARE(nodeOf(root, *next)->textOf(u"ICP_CSY"), QString("0"));
     }
 
-    // A cabinet holds 12 devices: 2 columns, 6 rows 0.15 apart from Y 0.07 to 0.82 (an IE-3400 is about
-    // 0.137 of the cabinet tall, so rows 0.10 apart overlapped). The 13th device gets a cabinet of its own.
-    void ownContainerHoldsTwelveDevices()
+    // A device Packet Tracer (or the user) placed keeps its place; the next one goes to the first spot
+    // of the packing that overlaps no device: here flush right of a second IE-3400 the user moved to
+    // X 0.1540049545829892, Y 0.0006049822064056413 (Packet Tracer's re-save, stop 5 re-check 2).
+    void ownContainerFreeSpotAvoidsPlacedDevices()
+    {
+        const auto document = m_library.baseDocument();
+        QVERIFY(document);
+        Element &root = *document->root;
+        PtIds ids(22);
+        PtTemplateCloner cloner(m_library, ids);
+        Element *first = cloner.addDevice(root, "MultiLayerSwitch", "IE-3400", "Industrial0");
+        Element *second = cloner.addDevice(root, "MultiLayerSwitch", "IE-3400", "Industrial1");
+        QVERIFY(first && second);
+        Element *cabinet = containerOf(nodeOf(root, *first));
+        const std::vector<Element *> items = allNamed(*cabinet->child(u"ICP_ITEMS"), u"ICP_ITEM");
+        QCOMPARE(items.size(), size_t(2));
+        items[1]->setChildText("X_Y", "0.1540049545829892_0.0006049822064056413");
+        nodeOf(root, *second)->setChildText("ICP_CSX", "0.154005");
+        nodeOf(root, *second)->setChildText("ICP_CSY", "0.000604982");
+        Element *next = cloner.addDevice(root, "MultiLayerSwitch", "IE-3400", "Next");
+        QVERIFY(next);
+        QCOMPARE(containerOf(nodeOf(root, *next)), cabinet);
+        QCOMPARE(nodeOf(root, *next)->textOf(u"ICP_CSX") + "_" + nodeOf(root, *next)->textOf(u"ICP_CSY"),
+                 QString("0.308005_0.000604982"));
+
+        // one moved away leaves its spot free again
+        items[1]->setChildText("X_Y", "0.5_0.5");
+        Element *again = cloner.addDevice(root, "MultiLayerSwitch", "IE-3400", "Again");
+        QVERIFY(again);
+        QCOMPARE(nodeOf(root, *again)->textOf(u"ICP_CSX") + "_" + nodeOf(root, *again)->textOf(u"ICP_CSY"), QString("0.154_0"));
+    }
+
+    // A cabinet is packed in rows: 6 IE-3400 side by side (0.154 wide each; a 7th would end at 1.078),
+    // the next row directly below at Y + 0.138 (an IE-3400's height), 7 rows (to 0.966). The 43rd
+    // device gets a cabinet of its own in the same panel.
+    void ownContainerPacksRowsUntilFull()
     {
         const auto document = m_library.baseDocument();
         QVERIFY(document);
@@ -950,23 +984,28 @@ private slots:
         PtIds ids(21);
         PtTemplateCloner cloner(m_library, ids);
         std::vector<Element *> nodes;
-        for (int i = 0; i < 13; ++i) {
+        for (int i = 0; i < 43; ++i) {
             Element *device = cloner.addDevice(root, "MultiLayerSwitch", "IE-3400", QString("Industrial%1").arg(i));
             QVERIFY(device);
             nodes.push_back(nodeOf(root, *device));
         }
         Element *cabinet = containerOf(nodes[0]);
-        QStringList spots;
-        for (int i = 0; i < 12; ++i) {
+        QStringList spots, expected;
+        const QStringList xs = {"0", "0.154", "0.308", "0.462", "0.616", "0.77"};
+        const QStringList ys = {"0", "0.138", "0.276", "0.414", "0.552", "0.69", "0.828"};
+        for (const QString &y : ys)
+            for (const QString &x : xs)
+                expected << x + "_" + y;
+        for (int i = 0; i < 42; ++i) {
             QCOMPARE(containerOf(nodes[size_t(i)]), cabinet);
             spots << nodes[size_t(i)]->textOf(u"ICP_CSX") + "_" + nodes[size_t(i)]->textOf(u"ICP_CSY");
         }
-        QCOMPARE(spots, QStringList({"0_0", "0.5_0.07", "0.08_0.22", "0.5_0.22", "0.08_0.37", "0.5_0.37", "0.08_0.52",
-                                     "0.5_0.52", "0.08_0.67", "0.5_0.67", "0.08_0.82", "0.5_0.82"}));
-        Element *own = containerOf(nodes[12]);
+        QCOMPARE(spots, expected);
+        Element *own = containerOf(nodes[42]);
         QVERIFY(own != cabinet);
         QCOMPARE(own->textOf(u"TYPE"), cabinet->textOf(u"TYPE"));
         QCOMPARE(containerOf(own), containerOf(cabinet));
+        QCOMPARE(nodes[42]->textOf(u"ICP_CSX") + "_" + nodes[42]->textOf(u"ICP_CSY"), QString("0_0"));
         const QStringList problems = ptConsistencyProblems(root);
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join("; ")));
     }
