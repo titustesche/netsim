@@ -16,12 +16,15 @@ QList<snap::Target> toTargets(const QVariantList &list)
     return out;
 }
 
-QVariantList toGuides(const QList<QLineF> &lines)
+QVariantList toGuides(const QList<snap::Guide> &guides)
 {
     QVariantList out;
-    out.reserve(lines.size());
-    for (const QLineF &l : lines)
-        out.append(QVariantMap{{"x1", l.x1()}, {"y1", l.y1()}, {"x2", l.x2()}, {"y2", l.y2()}});
+    out.reserve(guides.size());
+    for (const snap::Guide &g : guides) {
+        const QLineF &l = g.line;
+        out.append(QVariantMap{{"x1", l.x1()}, {"y1", l.y1()}, {"x2", l.x2()}, {"y2", l.y2()},
+                               {"kind", g.kind == snap::Guide::Spacing ? "spacing" : "align"}});
+    }
     return out;
 }
 } // namespace

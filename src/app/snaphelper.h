@@ -13,7 +13,7 @@ class SnapHelper : public QObject {
 public:
     using QObject::QObject;
     // targets: list of {x, y, width, height, box: bool}.
-    // Returns {dx, dy, guides: [{x1, y1, x2, y2}, ...]}.
+    // Returns {dx, dy, guides: [{x1, y1, x2, y2, kind: "align" | "spacing"}, ...]}.
     Q_INVOKABLE QVariantMap move(QRectF moving, bool movingIsBox, QPointF proposed,
                                  const QVariantList &targets, qreal threshold) const;
     // Returns {x, y, width, height, guides}.
