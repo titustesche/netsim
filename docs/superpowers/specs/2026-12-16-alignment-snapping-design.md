@@ -224,3 +224,34 @@ on release.
 - Whether `moveSelection` becomes start/move/end or takes an absolute delta.
 - How the guide layer gets its data (property on the workspace or the app).
 - The toggle's exact look, within the existing `Btn` style.
+
+## Feedback round 1 (user, 2026-12-16, after trying it)
+
+These override the rules above where they conflict.
+
+1. **Guide lines end at the objects' centres and sit behind them.**
+   - An alignment guide runs, along its line, from the moving object's centre to the farthest matched
+     target's centre, measured on the other axis. There is no overhang.
+   - The guide layer is drawn behind cables and devices, directly above the annotation layer, so lines
+     still show over a box's fill.
+   - Guides for a box's centre or inset line keep spanning that box (my call).
+2. **Equal spacing snaps (PowerPoint-style).** On each axis, a candidate puts the moving rectangle at the
+   same gap as its neighbours:
+   - **between A and B:** gap(A, moving) == gap(moving, B);
+   - **beyond a pair:** gap(B, moving) == gap(A, B), on either side.
+
+   Rules for which targets count:
+   - Only targets whose range on the other axis overlaps the moving rectangle's count, i.e. objects in
+     the same row or column.
+   - Only targets of the same rule set count: objects with objects, boxes with boxes.
+   - A, B are the nearest such neighbours.
+
+   Spacing candidates compete with alignment candidates by distance. The guide is a "spacing" guide: a
+   segment across each equal gap, with small end ticks, drawn at the middle of the overlap on the other
+   axis.
+3. **Edges snap to opposite edges for objects too**, as in PowerPoint: a top edge snaps to another object's
+   bottom edge, a left edge to a right edge. This replaces the "same side only" call for objects. Box
+   rules are unchanged.
+4. **Show every guide that matches.** On an axis, every candidate whose offset equals the winning offset
+   (within 0.5 world px) gets its guide. For example, same-size PCs aligned on Y show top, centre and
+   bottom lines at once, instead of one line jumping between them.
