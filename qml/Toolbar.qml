@@ -72,5 +72,13 @@ Rectangle {
                 }
             }
         }
+
+        Btn {
+            Layout.leftMargin: 6
+            text: "Snap"
+            checked: uiSettings.snapEnabled
+            tip: "Align to nearby objects while dragging"
+            onClicked: uiSettings.snapEnabled = !uiSettings.snapEnabled
+        }
     }
 }

@@ -1,3 +1,4 @@
+#include "app/snaphelper.h"
 #include "app/snapping.h"
 
 #include <QtTest>
@@ -236,6 +237,30 @@ private slots:
         QCOMPARE(e.delta, QPointF(20, 300));
         QCOMPARE(e.guides.size(), 1);
         QCOMPARE(e.guides[0], QLineF(20, -108, 20, 1028));
+    }
+    void helperRoundTrip()
+    {
+        const SnapHelper helper;
+        const QVariantList targets{QVariantMap{{"x", 20 - 38}, {"y", 566 - 38}, {"width", 76}, {"height", 76},
+                                               {"box", false}}};
+        const QVariantMap r = helper.move(dev(0, 0), false, {23, 400}, targets, 8);
+        QCOMPARE(r.value("dx").toReal(), 20.0);
+        QCOMPARE(r.value("dy").toReal(), 400.0);
+        const QVariantList guides = r.value("guides").toList();
+        QCOMPARE(guides.size(), 1);
+        const QVariantMap g = guides[0].toMap();
+        QCOMPARE(g.value("x1").toReal(), 20.0);
+        QCOMPARE(g.value("y1").toReal(), 400.0 - 38 - 8);
+        QCOMPARE(g.value("x2").toReal(), 20.0);
+        QCOMPARE(g.value("y2").toReal(), 566.0 + 38 + 8);
+        // resize: the dragged right edge snaps to a box's left edge
+        const QVariantList boxes{QVariantMap{{"x", 300}, {"y", 0}, {"width", 50}, {"height", 50}, {"box", true}}};
+        const QVariantMap z = helper.resize({200, 0, 97, 50}, false, true, false, false, boxes, 8);
+        QCOMPARE(z.value("x").toReal(), 200.0);
+        QCOMPARE(z.value("y").toReal(), 0.0);
+        QCOMPARE(z.value("width").toReal(), 100.0);
+        QCOMPARE(z.value("height").toReal(), 50.0);
+        QCOMPARE(z.value("guides").toList().size(), 1);
     }
 };
 
