@@ -23,6 +23,7 @@ add_library(simapp STATIC
     src/app/topologycontroller.h src/app/topologycontroller.cpp
     src/app/simulationcontroller.h src/app/simulationcontroller.cpp
     src/app/uisettings.h src/app/uisettings.cpp
+    src/app/snapping.h src/app/snapping.cpp
 )
 target_link_libraries(simapp PUBLIC simcli Qt6::Core Qt6::Gui)
 
