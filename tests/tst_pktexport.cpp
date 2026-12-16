@@ -3656,7 +3656,7 @@ private slots:
             QCOMPARE(saved.warnings, QStringList());
             QCOMPARE(consistencyOf(saved), QStringList());
             const ptxml::Element &root = *saved.document->root;
-            // Two racks, each with its own Power Distribution Device and devices on top of it; the first
+            // Two racks, each with its own Power Distribution Device and devices in the slots below it; the first
             // one with a second strip after 16 devices (design §4). Every strip powers at most 16.
             QList<const ptxml::Element *> racks;
             int strips = 0;
@@ -3693,7 +3693,13 @@ private slots:
                 const ptxml::Element *cpur = deviceNamed(root, name)->child(u"WORKSPACE")->child(u"PHYSICAL_CPUR");
                 qInfo().noquote() << name << "is in" << cabinet->textOf(u"NAME") << "at"
                                   << cpur->textOf(u"ICP_CONTAINER_SCENE_X") << cpur->textOf(u"ICP_CONTAINER_SCENE_Y");
+                // Packet Tracer reads the spot from the NODE's ICP_CSX/ICP_CSY only.
+                const ptxml::Element *node = physicalNode(root, *deviceNamed(root, name));
+                QCOMPARE(node->textOf(u"ICP_CSX"), cpur->textOf(u"ICP_CONTAINER_SCENE_X"));
+                QCOMPARE(node->textOf(u"ICP_CSY"), cpur->textOf(u"ICP_CONTAINER_SCENE_Y"));
             }
+            QCOMPARE(physicalNode(root, *deviceNamed(root, "IE-3400-2"))->textOf(u"ICP_CSX"), QString("0.5"));
+            QCOMPARE(physicalNode(root, *deviceNamed(root, "IE-3400-2"))->textOf(u"ICP_CSY"), QString("0.07"));
             QVERIFY(wirelessCommonOf(saved, refOf(*deviceNamed(root, "AccessPoint-PT")), u"WIRELESS_SERVER")->textOf(u"SSID") == "NetSimLab");
             QVERIFY(wirelessCommonOf(saved, refOf(*deviceNamed(root, "Laptop1")), u"WIRELESS_CLIENT")->textOf(u"SSID") == "NetSimLab");
             qInfo().noquote() << t.devices().size() << "devices," << rackDevices << "in racks";
