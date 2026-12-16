@@ -142,7 +142,7 @@ ApplicationWindow {
     // ---- Dragging with alignment snapping ----
     // A drag positions everything absolutely: start geometry + the total offset since the press,
     // so snapped offsets never accumulate. The workspace draws the guide lines.
-    property var snapGuides: [] // [{x1, y1, x2, y2}] in world coordinates
+    property var snapGuides: [] // [{x1, y1, x2, y2, kind: "align" | "spacing"}] in world coordinates
     property var dragState: null
     readonly property real snapThreshold: 8 / canvas.zoom // 8 screen pixels in world units
     // Every device and annotation except the given ids, as targets for `snapper`.

@@ -347,6 +347,42 @@ Item {
             }
         }
 
+        // Snap guides while dragging, resizing or drawing a box, 1 screen pixel wide. They sit above the
+        // annotations (so they show over a box's fill) and behind cables and devices.
+        // "align": a line; "spacing": a segment across an equal gap, with end ticks 6 screen px long.
+        Repeater {
+            model: root.app.snapGuides
+            Item {
+                id: guide
+                required property var modelData
+                readonly property bool horizontal: modelData.y1 === modelData.y2
+                readonly property real thickness: 1 / root.zoom
+                readonly property real tick: modelData.kind === "spacing" ? 6 / root.zoom : 0
+                x: Math.min(modelData.x1, modelData.x2)
+                y: Math.min(modelData.y1, modelData.y2)
+                width: Math.abs(modelData.x2 - modelData.x1)
+                height: Math.abs(modelData.y2 - modelData.y1)
+                Rectangle {
+                    color: Theme.accent
+                    x: guide.horizontal ? 0 : -guide.thickness / 2
+                    y: guide.horizontal ? -guide.thickness / 2 : 0
+                    width: guide.horizontal ? guide.width : guide.thickness
+                    height: guide.horizontal ? guide.thickness : guide.height
+                }
+                Repeater {
+                    model: guide.tick > 0 ? 2 : 0 // the two end ticks, across the segment
+                    Rectangle {
+                        required property int index
+                        color: Theme.accent
+                        x: guide.horizontal ? index * guide.width - guide.thickness / 2 : -guide.tick / 2
+                        y: guide.horizontal ? -guide.tick / 2 : index * guide.height - guide.thickness / 2
+                        width: guide.horizontal ? guide.thickness : guide.tick
+                        height: guide.horizontal ? guide.tick : guide.thickness
+                    }
+                }
+            }
+        }
+
         // Radio range of access points: shown for a selected access point, and for all of
         // them while a wireless computer is selected (so it is clear where to put it).
         Repeater {
@@ -415,22 +451,6 @@ Item {
         }
 
         Item { id: markers }
-
-        // Alignment guides while dragging, resizing or drawing a box: 1 screen pixel wide.
-        Repeater {
-            model: root.app.snapGuides
-            Rectangle {
-                required property var modelData
-                readonly property bool horizontal: modelData.y1 === modelData.y2
-                readonly property real thickness: 1 / root.zoom
-                z: 10 // above devices
-                color: Theme.accent
-                x: horizontal ? Math.min(modelData.x1, modelData.x2) : modelData.x1 - thickness / 2
-                y: horizontal ? modelData.y1 - thickness / 2 : Math.min(modelData.y1, modelData.y2)
-                width: horizontal ? Math.abs(modelData.x2 - modelData.x1) : thickness
-                height: horizontal ? thickness : Math.abs(modelData.y2 - modelData.y1)
-            }
-        }
     }
 
     Component { id: markerComponent; PacketMarker { } }
