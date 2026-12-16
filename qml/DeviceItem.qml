@@ -89,7 +89,7 @@ Item {
         hoverEnabled: true
         preventStealing: true
         cursorShape: root.app.tool === "cable" ? Qt.CrossCursor : Qt.PointingHandCursor
-        property point last
+        property point press // world coordinates
         property bool moved: false
         // Cable tool: a press here dragged more than 6 px pulls a cable out of this device.
         property point pressScene
@@ -97,7 +97,7 @@ Item {
 
         onPressed: mouse => {
             root.world.forceActiveFocus() // commits any field being edited
-            last = mapToItem(root.world, mouse.x, mouse.y)
+            press = mapToItem(root.world, mouse.x, mouse.y)
             pressScene = mapToItem(null, mouse.x, mouse.y)
             moved = false
             cabling = false
@@ -117,21 +117,24 @@ Item {
                 return
             }
             const p = mapToItem(root.world, mouse.x, mouse.y)
-            if (!moved && Math.hypot(p.x - last.x, p.y - last.y) < 4)
-                return
-            moved = true
-            // Dragging one of several selected things moves them all together.
-            if (root.selected && root.app.selectionCount > 1)
-                root.app.moveSelection(p.x - last.x, p.y - last.y)
-            else
-                root.device.setPosition(root.device.x + p.x - last.x, root.device.y + p.y - last.y)
-            last = p
+            if (!moved) {
+                if (Math.hypot(p.x - press.x, p.y - press.y) < 4)
+                    return
+                moved = true
+                // Dragging one of several selected things moves them all together.
+                const set = root.app.dragSet(root.deviceId, -1)
+                root.app.beginDrag(set.devices, set.annotations)
+            }
+            root.app.dragTo(p.x - press.x, p.y - press.y)
         }
         onReleased: mouse => {
             if (cabling) {
                 cabling = false
                 root.app.cableDragReleased(mapToItem(null, mouse.x, mouse.y))
-            } else if (!moved) {
+            } else if (moved) {
+                moved = false
+                root.app.endDrag()
+            } else {
                 root.app.deviceClicked(root.deviceId, mouse.modifiers & Qt.ShiftModifier)
             }
         }
@@ -139,6 +142,9 @@ Item {
             if (cabling)
                 root.app.cableFromId = -1
             cabling = false
+            if (moved)
+                root.app.endDrag()
+            moved = false
         }
     }
 }

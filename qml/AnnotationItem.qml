@@ -23,7 +23,7 @@ Item {
 
     // Moves this annotation, or the whole selection when it is part of one.
     component Grip: MouseArea {
-        property point last
+        property point press // world coordinates
         property bool moved: false
         hoverEnabled: true
         preventStealing: true
@@ -32,25 +32,34 @@ Item {
         cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
         onPressed: mouse => {
             root.world.forceActiveFocus()
-            last = mapToItem(root.world, mouse.x, mouse.y)
+            press = mapToItem(root.world, mouse.x, mouse.y)
             moved = false
         }
         onPositionChanged: mouse => {
             if (!pressed)
                 return
             const p = mapToItem(root.world, mouse.x, mouse.y)
-            if (!moved && Math.hypot(p.x - last.x, p.y - last.y) < 4)
-                return
-            moved = true
-            if (root.selected && root.app.selectionCount > 1)
-                root.app.moveSelection(p.x - last.x, p.y - last.y)
-            else
-                root.annotation.moveBy(p.x - last.x, p.y - last.y)
-            last = p
+            if (!moved) {
+                if (Math.hypot(p.x - press.x, p.y - press.y) < 4)
+                    return
+                moved = true
+                const set = root.app.dragSet(-1, root.annotationId)
+                root.app.beginDrag(set.devices, set.annotations)
+            }
+            root.app.dragTo(p.x - press.x, p.y - press.y)
         }
         onReleased: mouse => {
-            if (!moved)
+            if (moved) {
+                moved = false
+                root.app.endDrag()
+            } else {
                 root.app.annotationClicked(root.annotationId, mouse.modifiers & Qt.ShiftModifier)
+            }
+        }
+        onCanceled: {
+            if (moved)
+                root.app.endDrag()
+            moved = false
         }
     }
 
@@ -87,9 +96,11 @@ Item {
             cursorShape: handle.atLeft === handle.atTop ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor
             property point start
             property rect origin
+            property var targets: []
             onPressed: mouse => {
                 start = mapToItem(root.world, mouse.x, mouse.y)
                 origin = Qt.rect(root.annotation.x, root.annotation.y, root.annotation.width, root.annotation.height)
+                targets = root.app.snapTargets([], [root.annotationId])
             }
             onPositionChanged: mouse => {
                 if (!pressed)
@@ -100,9 +111,13 @@ Item {
                 // The opposite corner stays where it is.
                 const w = Math.max(min, handle.atLeft ? origin.width - dx : origin.width + dx)
                 const h = Math.max(min, handle.atTop ? origin.height - dy : origin.height + dy)
-                root.annotation.setGeometry(handle.atLeft ? origin.x + origin.width - w : origin.x,
-                                            handle.atTop ? origin.y + origin.height - h : origin.y, w, h)
+                const r = root.app.snapResize(Qt.rect(handle.atLeft ? origin.x + origin.width - w : origin.x,
+                                                      handle.atTop ? origin.y + origin.height - h : origin.y, w, h),
+                                              handle.atLeft, !handle.atLeft, handle.atTop, !handle.atTop, targets)
+                root.annotation.setGeometry(r.x, r.y, r.width, r.height)
             }
+            onReleased: { targets = []; root.app.endDrag() }
+            onCanceled: { targets = []; root.app.endDrag() }
         }
     }
     Handle { atLeft: true; atTop: true }
