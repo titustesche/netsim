@@ -3607,8 +3607,7 @@ private slots:
             }
             Device *ie3400 = deviceNamed(t, "IE-3400");
             QVERIFY(deviceNamed(t, "3650-24PS") && deviceNamed(t, "IE-9320") && ie3400);
-            // UNVERIFIED (design §4): a second IE-3400 gets an Industrial Control Panel of its own; the user
-            // reports where Packet Tracer shows it.
+            // A second IE-3400 shares the first one's cabinet, next to it (stop 5 re-check).
             QVERIFY(add("IE-3400", "IE-3400-2"));
             // Enough rack devices for the first rack to fill up (design §4): the next one starts a second rack.
             for (int n = 2; rackDevices < 16 || rackUnits < library.rackCapacity(); ++n) {
@@ -3657,21 +3656,43 @@ private slots:
             QCOMPARE(saved.warnings, QStringList());
             QCOMPARE(consistencyOf(saved), QStringList());
             const ptxml::Element &root = *saved.document->root;
-            // Two racks, each with its own Power Distribution Device and devices on top of it.
+            // Two racks, each with its own Power Distribution Device and devices on top of it; the first
+            // one with a second strip after 16 devices (design §4). Every strip powers at most 16.
             QList<const ptxml::Element *> racks;
+            int strips = 0;
             for (const ptxml::Element *device : devicesOf(root)) {
                 if (device->child(u"ENGINE")->textOf(u"TYPE") != "Power Distribution Device")
                     continue;
+                ++strips;
                 const ptxml::Element *rack = physicalNode(root, *device)->parent->parent;
                 QCOMPARE(rack->textOf(u"TYPE"), QString("4"));
-                QVERIFY(!racks.contains(rack));
                 QVERIFY(rack->child(u"CHILDREN")->all(u"NODE").size() >= 2);
-                racks << rack;
+                if (!racks.contains(rack))
+                    racks << rack;
             }
             QCOMPARE(racks.size(), qsizetype(2));
+            QCOMPARE(strips, 3);
+            for (const ptxml::Element *rack : racks) {
+                QList<QPair<int, QString>> held; // X, name
+                for (const ptxml::Element *node : rack->child(u"CHILDREN")->all(u"NODE"))
+                    held << qMakePair(node->textOf(u"X").toInt(), node->textOf(u"NAME"));
+                std::sort(held.begin(), held.end());
+                QStringList line;
+                int onStrip = 0;
+                for (const auto &[x, name] : held) {
+                    line << QString("%1@%2").arg(name).arg(x);
+                    onStrip = name.startsWith("Power Distribution Device") ? 0 : onStrip + 1;
+                    QVERIFY2(onStrip <= 16, qPrintable(line.join(", ")));
+                }
+                qInfo().noquote() << "rack:" << line.join(", ");
+            }
+            // Both IE-3400s in one cabinet, side by side.
+            const ptxml::Element *cabinet = physicalNode(root, *deviceNamed(root, "IE-3400"))->parent->parent;
+            QCOMPARE(physicalNode(root, *deviceNamed(root, "IE-3400-2"))->parent->parent, cabinet);
             for (const QString &name : {QString("IE-3400"), QString("IE-3400-2")}) {
-                const ptxml::Element *holder = physicalNode(root, *deviceNamed(root, name))->parent->parent;
-                qInfo().noquote() << name << "is in" << holder->textOf(u"NAME") << "(NODE TYPE" << holder->textOf(u"TYPE") << ")";
+                const ptxml::Element *cpur = deviceNamed(root, name)->child(u"WORKSPACE")->child(u"PHYSICAL_CPUR");
+                qInfo().noquote() << name << "is in" << cabinet->textOf(u"NAME") << "at"
+                                  << cpur->textOf(u"ICP_CONTAINER_SCENE_X") << cpur->textOf(u"ICP_CONTAINER_SCENE_Y");
             }
             QVERIFY(wirelessCommonOf(saved, refOf(*deviceNamed(root, "AccessPoint-PT")), u"WIRELESS_SERVER")->textOf(u"SSID") == "NetSimLab");
             QVERIFY(wirelessCommonOf(saved, refOf(*deviceNamed(root, "Laptop1")), u"WIRELESS_CLIENT")->textOf(u"SSID") == "NetSimLab");
@@ -3780,8 +3801,8 @@ private slots:
             + (extraSwitches.isEmpty() ? QString() : ", and the extra switches " + extraSwitches.join(", ")) + ".\n"
             "\n"
             "1. netsim-lab.pkt: opens without error or \"repaired\" message; every device is on (the 3650 too); Physical\n"
-            "   view: two racks, each with its own power strip; the IE-3400s (IE-3400 and IE-3400-2) are in the industrial\n"
-            "   cabinet: note where the second one sits (inside the cabinet next to the first, or elsewhere — tell Claude);\n"
+            "   view: two racks, the first with a second power strip after 16 devices; IE-3400 and IE-3400-2 side by side\n"
+            "   in one industrial cabinet;\n"
             "   the hub (Hub-PT) shows 7 ports; Laptop1 connects to the access point \"AccessPoint-PT\" (NetSimLab);\n"
             "   the PC \"PC-PT\" pings 192.168.50.1.\n"
             "2. netsim-lab.pkt, Laptop2 (a fresh wireless card, nothing set): NetSim expects Laptop2 to connect to\n"

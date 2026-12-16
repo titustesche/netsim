@@ -6,7 +6,9 @@
 #include "core/pktports.h"
 
 #include <QHash>
+#include <QLineF>
 #include <QPoint>
+#include <QPointF>
 #include <QRegularExpression>
 #include <QSet>
 #include <QUuid>
@@ -607,6 +609,33 @@ int nextRackX(const Element &rack, const QHash<QString, Element *> &byNode, PtTe
     return top < 0 ? 0 : top + height;
 }
 
+// UNVERIFIED (design §4): the most devices one rack power strip powers. Packet Tracer's own
+// Network Devices.pkt hangs 16 devices on rack 1's first strip and puts the next strip in place
+// right above them (Power Distribution Device1 at X 90, Y 0); on open, Packet Tracer added a strip
+// itself to a NetSim rack with 21 devices on one strip (stop 5). That file's rack 2 holds 17 devices
+// on one strip, so the exact limit is not proven.
+constexpr int kDevicesPerStrip = 16;
+constexpr auto kStripModel = u"Power Distribution Device";
+
+// How many devices hang on the rack's last power strip: those above its highest Power Distribution
+// Device; all of the rack's devices when it has none.
+int devicesOnLastStrip(const Element &rack, const QHash<QString, Element *> &byNode)
+{
+    int stripX = -1;
+    QList<int> deviceXs;
+    for (const Element *node : nodesIn(rack)) {
+        const Element *device = byNode.value(node->textOf(u"UUID_STR"));
+        if (!device)
+            continue;
+        const int x = node->textOf(u"X").toInt();
+        if (modelOf(*device) == kStripModel)
+            stripX = std::max(stripX, x);
+        else
+            deviceXs << x;
+    }
+    return int(std::count_if(deviceXs.begin(), deviceXs.end(), [&](int x) { return x > stripX; }));
+}
+
 // The first spot of the desk grid that no NODE in `container` sits on. Rows of kDeskColumns spots,
 // 108 apart: the left room holds 5 rows (Y 341-773); further rows continue down the same columns
 // (through the corridor and the lower left rooms), inside the office drawing up to Y 1961.
@@ -776,6 +805,17 @@ Element &put(Element &root, Element &devices, Element &container, std::unique_pt
     return devices.insert(int(devices.children.size()), std::move(device));
 }
 
+// A new Power Distribution Device in `rack` at `x` (`y` empty: the template's), copied from the
+// library's second rack.
+void addStrip(Element &root, Element &devices, Element &rack, const PtRackTemplate &tpl, PtIds &ids,
+              const QString &x, const QString &y)
+{
+    auto pdd = tpl.pddDevice->clone();
+    auto pddNode = tpl.pddNode->clone();
+    ptRegenerateDevice(*pdd, *pddNode, ids);
+    put(root, devices, rack, std::move(pdd), std::move(pddNode), freePddName(devices), x, y);
+}
+
 // A new rack after the full one in the same parent, copied from the library's second rack, with a
 // new Power Distribution Device at X 0 (design §4). Returns the new rack.
 Element &addRack(Element &root, Element &devices, Element &full, const PtRackTemplate &tpl, PtIds &ids)
@@ -784,10 +824,7 @@ Element &addRack(Element &root, Element &devices, Element &full, const PtRackTem
     removeNodes(*rack);
     renewUuids(*rack, ids, {});
     Element &added = full.parent->insert(full.parent->indexOf(&full) + 1, std::move(rack));
-    auto pdd = tpl.pddDevice->clone();
-    auto pddNode = tpl.pddNode->clone();
-    ptRegenerateDevice(*pdd, *pddNode, ids);
-    put(root, devices, added, std::move(pdd), std::move(pddNode), freePddName(devices), "0", QString());
+    addStrip(root, devices, added, tpl, ids, "0", QString());
     return added;
 }
 
@@ -802,6 +839,100 @@ Element &addOwnContainer(Element &parent, const Element &container, const QStrin
     copy->setChildText("Y", "0");
     Element &list = nodeList(parent);
     return list.insert(int(list.children.size()), std::move(copy));
+}
+
+// UNVERIFIED (design §4): the spots of an own container shared by several devices, in normalised
+// container coordinates. Packet Tracer's icp-demo-1.pka keeps 4 IR1101 in one industrial cabinet at
+// X 0.08 / 0.50 and Y 0.07 / 0.17; the grid follows it: 2 columns, rows 0.10 apart from Y 0.07, as
+// long as a row stays inside the cabinet. A device Packet Tracer placed itself sits at (0, 0), as in
+// every library file, and takes the nearest spot.
+constexpr double kOwnSpotXs[] = {0.08, 0.50};
+constexpr double kOwnFirstY = 0.07;
+constexpr double kOwnRowStep = 0.10;
+constexpr int kOwnRows = int((1.0 - kOwnFirstY) / kOwnRowStep); // rows 0.07 to 0.87
+
+QPointF ownSpot(int index)
+{
+    constexpr int columns = int(std::size(kOwnSpotXs));
+    return {kOwnSpotXs[index % columns], kOwnFirstY + kOwnRowStep * (index / columns)};
+}
+
+// The items of an own container that name a device's NODE (PO_UUID set).
+std::vector<Element *> deviceItems(Element &container)
+{
+    Element *items = container.child(u"ICP_ITEMS");
+    std::vector<Element *> out;
+    if (items)
+        for (Element *item : items->all(u"ICP_ITEM"))
+            if (!item->textOf(u"PO_UUID").isEmpty())
+                out.push_back(item);
+    return out;
+}
+
+// The first spot of the own-container grid that no device item of `container` takes; a device takes
+// the spot nearest to its X_Y. Empty when every spot is taken.
+std::optional<QPointF> freeOwnSpot(Element &container)
+{
+    constexpr int spots = int(std::size(kOwnSpotXs)) * kOwnRows;
+    QSet<int> taken;
+    for (const Element *item : deviceItems(container)) {
+        const QStringList xy = item->textOf(u"X_Y").split('_');
+        const QPointF at(xy.value(0).toDouble(), xy.value(1).toDouble());
+        int nearest = 0;
+        for (int i = 1; i < spots; ++i)
+            if (QLineF(at, ownSpot(i)).length() < QLineF(at, ownSpot(nearest)).length())
+                nearest = i;
+        taken.insert(nearest);
+    }
+    for (int i = 0; i < spots; ++i)
+        if (!taken.contains(i))
+            return ownSpot(i);
+    return std::nullopt;
+}
+
+// The first own container in `parent` of the template container's kind (TYPE and NAME, with items)
+// that has a free spot; `spot` gets that spot. Null if there is none.
+Element *sharedOwnContainer(Element &parent, const Element &templateContainer, QPointF *spot)
+{
+    for (Element *node : nodesIn(parent)) {
+        if (node->textOf(u"TYPE") != templateContainer.textOf(u"TYPE") || node->textOf(u"NAME") != templateContainer.textOf(u"NAME")
+            || !node->child(u"ICP_ITEMS"))
+            continue;
+        if (const auto free = freeOwnSpot(*node)) {
+            *spot = *free;
+            return node;
+        }
+    }
+    return nullptr;
+}
+
+// Puts the device NODE `newNode` at `spot` of the shared own container: a copy of the template
+// container's item for its device, and the device's ICP_CONTAINER_SCENE_X/Y, both at the spot.
+void placeInSharedContainer(Element &container, const Element &templateContainer, const QString &templateNode,
+                            const QString &newNode, QPointF spot, Element &device)
+{
+    const QString x = QString::number(spot.x()), y = QString::number(spot.y());
+    const Element *templateItems = templateContainer.child(u"ICP_ITEMS");
+    const Element *templateItem = nullptr;
+    if (templateItems)
+        for (const Element *item : templateItems->all(u"ICP_ITEM"))
+            if (item->textOf(u"PO_UUID") == templateNode)
+                templateItem = item;
+    if (Element *items = container.child(u"ICP_ITEMS"); items && templateItem) {
+        auto item = templateItem->clone();
+        item->setChildText("X_Y", x + "_" + y);
+        for (const char *field : {"PO_UUID", "ID"})
+            if (item->child(QString::fromLatin1(field)))
+                item->setChildText(field, newNode);
+        items->insert(int(items->children.size()), std::move(item));
+    }
+    Element *workspace = device.child(u"WORKSPACE");
+    if (Element *cpur = workspace ? workspace->child(u"PHYSICAL_CPUR") : nullptr) {
+        if (Element *sceneX = cpur->child(u"ICP_CONTAINER_SCENE_X"))
+            sceneX->text = x;
+        if (Element *sceneY = cpur->child(u"ICP_CONTAINER_SCENE_Y"))
+            sceneY->text = y;
+    }
 }
 
 } // namespace
@@ -821,7 +952,7 @@ Element *PtTemplateCloner::addDevice(Element &root, const QString &ptType, const
     // Everything that can fail is decided before the document changes.
     Element *rack = nullptr;
     int rackX = 0;
-    std::optional<PtRackTemplate> newRack;
+    std::optional<PtRackTemplate> newRack, newStrip;
     if (tpl->containerKind == PtContainerKind::Rack) {
         rack = lastUsedRack(*workspace, byNode);
         if (!rack)
@@ -829,8 +960,17 @@ Element *PtTemplateCloner::addDevice(Element &root, const QString &ptType, const
         if (!rack)
             return nullptr;
         rackX = nextRackX(*rack, byNode, m_library);
+        // A full last strip gets a new strip on top first, then the device on top of that strip.
+        // Without a strip in the library the device goes on the full strip (Packet Tracer adds one).
+        int needed = m_library.rackHeight(model);
+        if (devicesOnLastStrip(*rack, byNode) >= kDevicesPerStrip) {
+            newStrip = m_library.rackTemplate();
+            if (newStrip)
+                needed += m_library.rackHeight(modelOf(*newStrip->pddDevice));
+        }
         // UNVERIFIED (design §4): the rack's capacity, the highest rack top seen in the library.
-        if (rackX + m_library.rackHeight(model) > m_library.rackCapacity()) {
+        if (rackX + needed > m_library.rackCapacity()) {
+            newStrip.reset(); // the new rack has a strip of its own
             newRack = m_library.rackTemplate();
             if (!newRack)
                 return nullptr;
@@ -851,6 +991,10 @@ Element *PtTemplateCloner::addDevice(Element &root, const QString &ptType, const
         if (newRack) {
             rack = &addRack(root, *devices, *rack, *newRack, m_ids);
             rackX = m_library.rackHeight(modelOf(*newRack->pddDevice));
+        } else if (newStrip) {
+            // At Y 0, as Network Devices.pkt's strip in place (only a new rack's first strip has Y 200).
+            addStrip(root, *devices, *rack, *newStrip, m_ids, QString::number(rackX), "0");
+            rackX += m_library.rackHeight(modelOf(*newStrip->pddDevice));
         }
         return &put(root, *devices, *rack, std::move(device), std::move(node), name, QString::number(rackX), QString());
     case PtContainerKind::Office: {
@@ -861,8 +1005,16 @@ Element *PtTemplateCloner::addDevice(Element &root, const QString &ptType, const
         return &put(root, *devices, *office, std::move(device), std::move(node), name, QString::number(spot.x()), QString::number(spot.y()));
     }
     case PtContainerKind::Own: {
+        // Several devices share one container, each at its own spot, as in Packet Tracer's
+        // icp-demo-1.pka; a new container only when the panel has none with a free spot.
         Element &parent = nodeAtNamePath(*workspace, holderOf(*tpl->container), m_ids);
-        Element &own = addOwnContainer(parent, *tpl->container, tpl->node->textOf(u"UUID_STR"), node->textOf(u"UUID_STR"), m_ids);
+        const QString templateNode = tpl->node->textOf(u"UUID_STR"), newNode = node->textOf(u"UUID_STR");
+        QPointF spot;
+        if (Element *shared = sharedOwnContainer(parent, *tpl->container, &spot)) {
+            placeInSharedContainer(*shared, *tpl->container, templateNode, newNode, spot, *device);
+            return &put(root, *devices, *shared, std::move(device), std::move(node), name, QString(), QString());
+        }
+        Element &own = addOwnContainer(parent, *tpl->container, templateNode, newNode, m_ids);
         return &put(root, *devices, own, std::move(device), std::move(node), name, QString(), QString());
     }
     }

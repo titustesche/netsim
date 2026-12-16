@@ -289,9 +289,10 @@ The rules below mirror where Packet Tracer itself put devices in the library fil
   - **Position:** `X` = the highest `X` in that rack plus the height of the device there.
   - **Heights:** each model's height is learnt from the library. It is the `X` step after that model in its own rack, for example 1941 7, 2911 7, 2960-24TT 4. A model with no observed step gets the most common height, 4.
   - **A full rack** (beyond the highest top seen in the library, about 132; UNVERIFIED) gets a new rack after it. As Packet Tracer does, the new rack gets its own Power Distribution Device: the rack `NODE` and the power distribution device are cloned from the library file that shows a second rack.
+  - **A full power strip** (16 devices above the rack's last Power Distribution Device; UNVERIFIED, Network Devices.pkt rack 1 and stop 5) gets a new strip on top first, `Y` 0, cloned like a new rack's; the device goes on top of it. The strip's height counts in the full-rack check.
   - `X_PN` and `Y_PN` follow research §3.3.
 - **Desk devices** (PC-PT, Laptop-PT) go in the office where Packet Tracer puts hosts. That is the container of the existing hosts in the document, else the office of the template's container. They take the first free spot of a grid in the office's large left room, where the user placed hosts in Packet Tracer: from (337, 341), 108 apart, 5 spots per row (the room's interior on the office image is x 297-812, y 300-881); further rows continue down the same columns. (Packet Tracer's own row, `X` = 86 × n, `Y` = 215, lies above the rooms.)
-- **Own-container devices** (IE-3400 among catalog models) are cloned together with their template's container `NODE` and its items, at Packet Tracer's position for that kind. Packet Tracer gave each such device a container of its own.
+- **Own-container devices** (IE-3400 among catalog models) are cloned together with their template's container `NODE` and its items, at Packet Tracer's position for that kind. A further device of that kind shares the panel's container, as in Packet Tracer's icp-demo-1.pka (4 IR1101 in one cabinet): a copy of the template's item for it and `ICP_CONTAINER_SCENE_X/Y` at the first free spot of a grid following that file (X 0.08 / 0.50, rows 0.10 apart from Y 0.07; UNVERIFIED). A new container only when none has a free spot.
 - **Consistency.** `PHYSICAL`, `PARENT_PATH` and `CONTAINER_ID` must resolve, and the NODE `NAME` must equal `ENGINE/NAME`. The consistency check verifies this (§10).
 
 ### 5. Blank base document
@@ -555,7 +556,7 @@ The same test, run without `missing_devices.pkt`, covers a device model (3650-24
   - fresh-card state;
   - host DHCP names;
   - copied timestamps.
-- **The second power distribution device** Packet Tracer put inside a full rack is unexplained (research §8). NetSim does not add one.
+- **The second power distribution device** Packet Tracer put inside a full rack (research §8): stop 5 showed Packet Tracer adding one itself to a rack with 21 devices on one strip. NetSim adds a strip after 16 devices (§4); the exact limit is UNVERIFIED (the library's rack 2 holds 17 on one strip).
 - **9.0.1 templates in a 9.0.0 document** keep that document's `VERSION`. This is UNVERIFIED.
 - **Module changes keep the configuration**, where Packet Tracer's power cycle would lose an unsaved one (Principle table). The written file is still a state Packet Tracer can reach.
 - **Cisco content ships inside the library:** Server-PT web pages, IPS signatures, license text (research §5). Distributing beyond the class is the user's decision.
