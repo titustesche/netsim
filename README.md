@@ -57,6 +57,10 @@ configure it through forms or an IOS-style console, and check it with `ping` and
   removes, `Ctrl/Cmd+A` selects all. Dragging one selected item moves the whole selection.
 - **Annotations:** coloured boxes and text notes that always stay behind devices and
   cables. A box is grabbed by its border, so devices inside it remain easy to select.
+- **Alignment snapping:** while dragging, resizing or drawing, devices, text and boxes snap to
+  each other's centres and edges, to the centre lines of a box they sit in (and 16 px inside its
+  border), and to equal spacing between neighbours, with guide lines showing what lines up. The
+  *Snap* button in the toolbar turns it off.
 - **Packet Tracer files, both ways:** *Open* reads `.pkt` / `.pka` files (Packet Tracer 5 to 9):
   devices and models, layout, addresses, gateways, static routes, interface state,
   modules, cable types, VLANs, DHCP (clients, router pools, relay) and wireless settings.

@@ -131,6 +131,26 @@ private slots:
         QCOMPARE(ui.configTab("router"), QString("Routing"));
         QVERIFY(ui.cardCollapsed("router", "Static routes"));
     }
+    void snapEnabledDefaultsOnAndPersists()
+    {
+        {
+            QSettings s(file(), QSettings::IniFormat);
+            UiSettings ui(&s);
+            QVERIFY(ui.snapEnabled());
+            QSignalSpy spy(&ui, &UiSettings::snapEnabledChanged);
+            ui.setSnapEnabled(true); // unchanged: no signal
+            QCOMPARE(spy.count(), 0);
+            ui.setSnapEnabled(false);
+            QCOMPARE(spy.count(), 1);
+            QVERIFY(!ui.snapEnabled());
+            ui.setSnapEnabled(false);
+            QCOMPARE(spy.count(), 1);
+        }
+        QSettings s(file(), QSettings::IniFormat);
+        QCOMPARE(s.value("snapEnabled").toBool(), false);
+        UiSettings ui(&s);
+        QVERIFY(!ui.snapEnabled());
+    }
 };
 
 QTEST_GUILESS_MAIN(TestUiSettings)

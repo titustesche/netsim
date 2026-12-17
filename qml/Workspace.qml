@@ -80,6 +80,35 @@ Item {
         }
         return null
     }
+    // Rectangles used for alignment snapping, in world coordinates. A device is the 76x76
+    // halo around its centre; an annotation is its item, so a text has its label's size.
+    function deviceRect(d) { return Qt.rect(d.x - 38, d.y - 38, 76, 76) }
+    function annotationItem(id) {
+        for (let i = 0; i < annotationRepeater.count; ++i) {
+            const item = annotationRepeater.itemAt(i)
+            if (item && item.annotationId === id)
+                return item
+        }
+        return null
+    }
+    function annotationRect(id) {
+        const item = annotationItem(id)
+        return item ? Qt.rect(item.x, item.y, item.width, item.height) : null
+    }
+    // Every device and annotation except the given ids: [{x, y, width, height, box}].
+    function snapTargets(excludeDevices, excludeAnnotations) {
+        const targets = []
+        for (const d of topology.devices) {
+            if (!excludeDevices.includes(d.deviceId))
+                targets.push({ x: d.x - 38, y: d.y - 38, width: 76, height: 76, box: false })
+        }
+        for (let i = 0; i < annotationRepeater.count; ++i) {
+            const item = annotationRepeater.itemAt(i)
+            if (item && !excludeAnnotations.includes(item.annotationId))
+                targets.push({ x: item.x, y: item.y, width: item.width, height: item.height, box: item.isBox })
+        }
+        return targets
+    }
     function pulseDevice(id) {
         const item = deviceItem(id)
         if (item)
@@ -130,6 +159,9 @@ Item {
         property point last
         property bool moved: false
         property string mode: ""   // "", "pan", "band", "box" while dragging
+        // Box tool: the box being drawn in world coordinates (snapped), and the snap targets.
+        property rect boxRect
+        property var boxTargets: []
 
         onPressed: mouse => {
             root.forceActiveFocus() // commits any field being edited; keys now go to shortcuts
@@ -148,10 +180,24 @@ Item {
                 mode = !left || root.app.tool === "pan" ? "pan"
                      : root.app.tool === "select" ? "band"
                      : root.app.tool === "box" ? "box" : "pan"
+                if (mode === "box")
+                    boxTargets = root.snapTargets([], [])
             }
             if (mode === "pan") {
                 root.panX += mouse.x - last.x
                 root.panY += mouse.y - last.y
+            } else if (mode === "box") {
+                // The corner under the pointer snaps; the press corner stays.
+                const a = root.toWorld(Math.min(start.x, mouse.x), Math.min(start.y, mouse.y))
+                const b = root.toWorld(Math.max(start.x, mouse.x), Math.max(start.y, mouse.y))
+                const left = mouse.x < start.x, top = mouse.y < start.y
+                boxRect = root.app.snapResize(Qt.rect(a.x, a.y, b.x - a.x, b.y - a.y),
+                                              left, !left, top, !top, boxTargets)
+                const p = root.fromWorld(Qt.point(boxRect.x, boxRect.y))
+                band.x = p.x
+                band.y = p.y
+                band.width = boxRect.width * root.zoom
+                band.height = boxRect.height * root.zoom
             } else {
                 band.x = Math.min(start.x, mouse.x)
                 band.y = Math.min(start.y, mouse.y)
@@ -163,6 +209,10 @@ Item {
         onReleased: mouse => {
             const dragMode = mode
             mode = ""
+            if (dragMode === "box") {
+                boxTargets = []
+                root.app.endDrag() // clears the guides
+            }
             if (!moved) {
                 if (mouse.button !== Qt.LeftButton)
                     root.app.tool = "select"
@@ -177,9 +227,16 @@ Item {
             if (dragMode === "band")
                 root.selectInRect(a, b, mouse.modifiers & Qt.ShiftModifier)
             else if (dragMode === "box")
-                root.createBox(a, b)
+                root.createBox(Qt.point(boxRect.x, boxRect.y),
+                               Qt.point(boxRect.x + boxRect.width, boxRect.y + boxRect.height))
         }
-        onCanceled: mode = ""
+        onCanceled: {
+            if (mode === "box") {
+                boxTargets = []
+                root.app.endDrag()
+            }
+            mode = ""
+        }
     }
     // Rubber band (selection) or the outline of a box being drawn.
     Rectangle {
@@ -287,6 +344,42 @@ Item {
                 annotation: modelData
                 app: root.app
                 world: worldLayer
+            }
+        }
+
+        // Snap guides while dragging, resizing or drawing a box, 1 screen pixel wide. They sit above the
+        // annotations (so they show over a box's fill) and behind cables and devices.
+        // "align": a line; "spacing": a segment across an equal gap, with end ticks 6 screen px long.
+        Repeater {
+            model: root.app.snapGuides
+            Item {
+                id: guide
+                required property var modelData
+                readonly property bool horizontal: modelData.y1 === modelData.y2
+                readonly property real thickness: 1 / root.zoom
+                readonly property real tick: modelData.kind === "spacing" ? 6 / root.zoom : 0
+                x: Math.min(modelData.x1, modelData.x2)
+                y: Math.min(modelData.y1, modelData.y2)
+                width: Math.abs(modelData.x2 - modelData.x1)
+                height: Math.abs(modelData.y2 - modelData.y1)
+                Rectangle {
+                    color: Theme.accent
+                    x: guide.horizontal ? 0 : -guide.thickness / 2
+                    y: guide.horizontal ? -guide.thickness / 2 : 0
+                    width: guide.horizontal ? guide.width : guide.thickness
+                    height: guide.horizontal ? guide.thickness : guide.height
+                }
+                Repeater {
+                    model: guide.tick > 0 ? 2 : 0 // the two end ticks, across the segment
+                    Rectangle {
+                        required property int index
+                        color: Theme.accent
+                        x: guide.horizontal ? index * guide.width - guide.thickness / 2 : -guide.tick / 2
+                        y: guide.horizontal ? -guide.tick / 2 : index * guide.height - guide.thickness / 2
+                        width: guide.horizontal ? guide.thickness : guide.tick
+                        height: guide.horizontal ? guide.tick : guide.thickness
+                    }
+                }
             }
         }
 

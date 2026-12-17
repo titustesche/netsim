@@ -139,17 +139,91 @@ ApplicationWindow {
     }
     function clearSelection() { setSelection([], []) }
     function toggled(list, id) { return list.includes(id) ? list.filter(v => v !== id) : list.concat([id]) }
-    function moveSelection(dx, dy) {
-        for (const id of selectedDevices) {
+    // ---- Dragging with alignment snapping ----
+    // A drag positions everything absolutely: start geometry + the total offset since the press,
+    // so snapped offsets never accumulate. The workspace draws the guide lines.
+    property var snapGuides: [] // [{x1, y1, x2, y2, kind: "align" | "spacing"}] in world coordinates
+    property var dragState: null
+    readonly property real snapThreshold: 8 / canvas.zoom // 8 screen pixels in world units
+    // Every device and annotation except the given ids, as targets for `snapper`.
+    function snapTargets(deviceIds, annotationIds) { return canvas.snapTargets(deviceIds, annotationIds) }
+    // What to move when one item is grabbed: the whole selection if the item is part of one.
+    function dragSet(deviceId, annotationId) {
+        const inSelection = deviceId >= 0 ? selectedDevices.includes(deviceId) : selectedAnnotations.includes(annotationId)
+        if (inSelection && selectionCount > 1)
+            return { devices: selectedDevices.slice(), annotations: selectedAnnotations.slice() }
+        return { devices: deviceId >= 0 ? [deviceId] : [], annotations: annotationId >= 0 ? [annotationId] : [] }
+    }
+    function beginDrag(deviceIds, annotationIds) {
+        const devices = [], notes = []
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+        let box = false
+        const include = r => {
+            minX = Math.min(minX, r.x); minY = Math.min(minY, r.y)
+            maxX = Math.max(maxX, r.x + r.width); maxY = Math.max(maxY, r.y + r.height)
+        }
+        for (const id of deviceIds) {
             const d = topology.device(id)
-            if (d)
-                d.setPosition(d.x + dx, d.y + dy)
+            if (!d)
+                continue
+            devices.push({ id: id, x: d.x, y: d.y })
+            include(canvas.deviceRect(d))
         }
-        for (const id of selectedAnnotations) {
+        for (const id of annotationIds) {
             const a = topology.annotation(id)
-            if (a)
-                a.moveBy(dx, dy)
+            if (!a)
+                continue
+            notes.push({ id: id, x: a.x, y: a.y, width: a.width, height: a.height })
+            const r = canvas.annotationRect(id)
+            if (r)
+                include(r)
+            if (a.kind === "box")
+                box = true
         }
+        dragState = {
+            devices: devices, annotations: notes, box: box,
+            rect: minX === Infinity ? null : Qt.rect(minX, minY, maxX - minX, maxY - minY),
+            targets: canvas.snapTargets(deviceIds, annotationIds)
+        }
+    }
+    // dx/dy: the total offset in world coordinates since the press.
+    function dragTo(dx, dy) {
+        if (!dragState)
+            return
+        if (uiSettings.snapEnabled && dragState.rect) {
+            const r = snapper.move(dragState.rect, dragState.box, Qt.point(dx, dy), dragState.targets, snapThreshold)
+            dx = r.dx
+            dy = r.dy
+            snapGuides = r.guides
+        } else if (snapGuides.length > 0) {
+            snapGuides = []
+        }
+        for (const s of dragState.devices) {
+            const d = topology.device(s.id)
+            if (d)
+                d.setPosition(s.x + dx, s.y + dy)
+        }
+        for (const s of dragState.annotations) {
+            const a = topology.annotation(s.id)
+            if (a)
+                a.setGeometry(s.x + dx, s.y + dy, s.width, s.height)
+        }
+    }
+    function endDrag() {
+        dragState = null
+        snapGuides = []
+    }
+    // A box edge being dragged (resize handle or the box tool): returns the rectangle to use,
+    // snapped when snapping is on, and shows its guides. Cleared again with endDrag().
+    function snapResize(rect, left, right, top, bottom, targets) {
+        if (!uiSettings.snapEnabled) {
+            if (snapGuides.length > 0)
+                snapGuides = []
+            return rect
+        }
+        const r = snapper.resize(rect, left, right, top, bottom, targets, snapThreshold)
+        snapGuides = r.guides
+        return Qt.rect(r.x, r.y, r.width, r.height)
     }
     function selectAll() {
         // With a menu shortcut, Cmd+A arrives here even while typing: then it means the text.

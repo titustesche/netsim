@@ -39,6 +39,7 @@ bool offered(const QString &model)
 // Storage keys may not contain '/', so the settings are model id -> key.
 const QString kGroup = "shortcuts";
 const QString kCustom = "shortcutsCustomised";
+const QString kSnap = "snapEnabled";
 } // namespace
 
 UiSettings::UiSettings(QSettings *storage, QObject *parent)
@@ -187,4 +188,15 @@ void UiSettings::setCardCollapsed(const QString &kind, const QString &card, bool
     m_s->setValue("collapsed/" + kind, list);
     m_s->sync();
     emit configStateChanged();
+}
+
+bool UiSettings::snapEnabled() const { return m_s->value(kSnap, true).toBool(); }
+
+void UiSettings::setSnapEnabled(bool on)
+{
+    if (on == snapEnabled())
+        return;
+    m_s->setValue(kSnap, on);
+    m_s->sync();
+    emit snapEnabledChanged();
 }

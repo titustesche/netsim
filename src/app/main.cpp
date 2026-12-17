@@ -1,5 +1,6 @@
 #include "app/devtools.h"
 #include "app/simulationcontroller.h"
+#include "app/snaphelper.h"
 #include "app/topologycontroller.h"
 #include "app/uisettings.h"
 
@@ -59,11 +60,13 @@ int main(int argc, char *argv[])
     SimulationController simulation(&topology);
 
     UiSettings uiSettings;
+    SnapHelper snapper;
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("topology", &topology);
     engine.rootContext()->setContextProperty("simulation", &simulation);
     engine.rootContext()->setContextProperty("uiSettings", &uiSettings);
+    engine.rootContext()->setContextProperty("snapper", &snapper);
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed,
                      &app, []() { QCoreApplication::exit(-1); },
                      Qt::QueuedConnection);

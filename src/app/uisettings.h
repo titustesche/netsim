@@ -10,6 +10,8 @@
 class UiSettings : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantMap shortcuts READ shortcuts NOTIFY shortcutsChanged) // key -> model id
+    // Alignment snapping while dragging (toolbar "Snap"); on by default.
+    Q_PROPERTY(bool snapEnabled READ snapEnabled WRITE setSnapEnabled NOTIFY snapEnabledChanged)
 public:
     // nullptr uses QSettings() (organisation/application names).
     explicit UiSettings(QSettings *storage = nullptr, QObject *parent = nullptr);
@@ -28,9 +30,13 @@ public:
     Q_INVOKABLE bool cardCollapsed(const QString &kind, const QString &card) const;
     Q_INVOKABLE void setCardCollapsed(const QString &kind, const QString &card, bool collapsed);
 
+    bool snapEnabled() const;
+    void setSnapEnabled(bool on);
+
 signals:
     void shortcutsChanged();
     void configStateChanged();
+    void snapEnabledChanged();
 
 private:
     QVariantMap load() const;
