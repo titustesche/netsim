@@ -6,9 +6,9 @@
 #include "core/pktports.h"
 
 #include <QHash>
-#include <QLineF>
 #include <QPoint>
 #include <QPointF>
+#include <QRectF>
 #include <QRegularExpression>
 #include <QSet>
 #include <QUuid>
@@ -591,7 +591,9 @@ Element *deskContainer(Element &workspace, const QHash<QString, Element *> &byNo
     return nullptr;
 }
 
-// The X on top of the highest device in `rack`: its X plus its height; 0 for an empty rack.
+// A rack's X counts slots from the rack's top down: X 0 is the top slot on screen, a higher X sits
+// lower. The X right below the device with the highest X in `rack`: its X plus its height; 0 for an
+// empty rack.
 int nextRackX(const Element &rack, const QHash<QString, Element *> &byNode, PtTemplateLibrary &library)
 {
     int top = -1, height = 0;
@@ -610,15 +612,15 @@ int nextRackX(const Element &rack, const QHash<QString, Element *> &byNode, PtTe
 }
 
 // UNVERIFIED (design §4): the most devices one rack power strip powers. Packet Tracer's own
-// Network Devices.pkt hangs 16 devices on rack 1's first strip and puts the next strip in place
-// right above them (Power Distribution Device1 at X 90, Y 0); on open, Packet Tracer added a strip
-// itself to a NetSim rack with 21 devices on one strip (stop 5). That file's rack 2 holds 17 devices
-// on one strip, so the exact limit is not proven.
+// Network Devices.pkt hangs 16 devices on rack 1's first strip, in the slots below it, and puts the
+// next strip in the slot right below them (Power Distribution Device1 at X 90, Y 0); on open, Packet
+// Tracer added a strip itself to a NetSim rack with 21 devices on one strip (stop 5). That file's
+// rack 2 holds 17 devices on one strip, so the exact limit is not proven.
 constexpr int kDevicesPerStrip = 16;
 constexpr auto kStripModel = u"Power Distribution Device";
 
-// How many devices hang on the rack's last power strip: those above its highest Power Distribution
-// Device; all of the rack's devices when it has none.
+// How many devices hang on the rack's last power strip: those in the slots below its Power Distribution
+// Device with the highest X (a higher X than the strip's); all of the rack's devices when it has none.
 int devicesOnLastStrip(const Element &rack, const QHash<QString, Element *> &byNode)
 {
     int stripX = -1;
@@ -841,20 +843,36 @@ Element &addOwnContainer(Element &parent, const Element &container, const QStrin
     return list.insert(int(list.children.size()), std::move(copy));
 }
 
-// UNVERIFIED (design §4): the spots of an own container shared by several devices, in normalised
-// container coordinates. Packet Tracer's icp-demo-1.pka keeps 4 IR1101 in one industrial cabinet at
-// X 0.08 / 0.50 and Y 0.07 / 0.17; the grid follows it: 2 columns, rows 0.10 apart from Y 0.07, as
-// long as a row stays inside the cabinet. A device Packet Tracer placed itself sits at (0, 0), as in
-// every library file, and takes the nearest spot.
-constexpr double kOwnSpotXs[] = {0.08, 0.50};
-constexpr double kOwnFirstY = 0.07;
-constexpr double kOwnRowStep = 0.10;
-constexpr int kOwnRows = int((1.0 - kOwnFirstY) / kOwnRowStep); // rows 0.07 to 0.87
+// The size of an own-container device in its cabinet, as fractions of the cabinet's width and height
+// (the unit of ICP_CSX/ICP_CSY and the items' X_Y; Packet Tracer maps them to its cabinet widget's
+// width and height). Design §4.
+struct OwnSize {
+    double width, height;
+};
 
-QPointF ownSpot(int index)
+// IE-3400. Width: the user's placement in Packet Tracer, flush right of a first IE-3400 at 0/0
+// (stop 5 re-check 2: X 0.154005; an earlier re-save 0.154418, 0.0004 or half a pixel apart).
+// UNVERIFIED height: the width times the picture's 380/229 (art/PhysicalView/Devices/IE3400.png)
+// times the cabinet's width/height, 0.514 (the inner area of art/RackView/ICP/gRealIcpCabinet_frame*.png)
+// to 0.539 (an earlier screen measurement): 0.131 to 0.138; the larger, so rows never overlap.
+constexpr OwnSize kIe3400Size{0.154, 0.138};
+// UNVERIFIED: PLC-PT, not placed in Packet Tracer; the IE-3400's scale applied to its pictures,
+// art/PhysicalView/Devices/iRealPLC.png (482 x 331) and PLC-PT-CircuitBreaker-ON.png (116 x 331)
+// side by side: (482 + 116) / 229 x 0.154 wide, 331 / 380 x 0.138 tall.
+constexpr OwnSize kPlcSize{0.402, 0.120};
+// UNVERIFIED: any other model, the largest known width and height (so it overlaps nothing).
+constexpr OwnSize kOwnFallbackSize{0.402, 0.138};
+// Positions closer than this count as touching, not overlapping: Packet Tracer's own drag noise
+// (Y 0.0006 for a device the user put at the top) and rounding (about a pixel of the cabinet).
+constexpr double kOwnTolerance = 0.001;
+
+OwnSize ownSize(const QString &model)
 {
-    constexpr int columns = int(std::size(kOwnSpotXs));
-    return {kOwnSpotXs[index % columns], kOwnFirstY + kOwnRowStep * (index / columns)};
+    if (model == u"IE-3400")
+        return kIe3400Size;
+    if (model == u"PLC-PT")
+        return kPlcSize;
+    return kOwnFallbackSize;
 }
 
 // The items of an own container that name a device's NODE (PO_UUID set).
@@ -869,36 +887,53 @@ std::vector<Element *> deviceItems(Element &container)
     return out;
 }
 
-// The first spot of the own-container grid that no device item of `container` takes; a device takes
-// the spot nearest to its X_Y. Empty when every spot is taken.
-std::optional<QPointF> freeOwnSpot(Element &container)
+// The spot for a new device of `size` in an own container, packed as the user does in Packet Tracer
+// (stop 5 re-check 2): side by side from the top left, each device's left edge at the previous one's
+// right edge, a new row below the row's devices when the next one does not fit in the width. Every
+// device item is a rectangle (its X_Y and its model's size); the spots tried are (0, 0), right of
+// each device at its top and below each device at the left edge, top to bottom and left to right;
+// the first inside the cabinet that overlaps no device wins. So a device that was removed leaves its
+// spot free, and one Packet Tracer or the user placed is kept clear of. Empty when the cabinet is full.
+std::optional<QPointF> freeOwnSpot(Element &container, const QHash<QString, Element *> &byNode, OwnSize size)
 {
-    constexpr int spots = int(std::size(kOwnSpotXs)) * kOwnRows;
-    QSet<int> taken;
+    std::vector<QRectF> taken;
     for (const Element *item : deviceItems(container)) {
         const QStringList xy = item->textOf(u"X_Y").split('_');
-        const QPointF at(xy.value(0).toDouble(), xy.value(1).toDouble());
-        int nearest = 0;
-        for (int i = 1; i < spots; ++i)
-            if (QLineF(at, ownSpot(i)).length() < QLineF(at, ownSpot(nearest)).length())
-                nearest = i;
-        taken.insert(nearest);
+        const Element *device = byNode.value(item->textOf(u"PO_UUID"));
+        const OwnSize itemSize = device ? ownSize(modelOf(*device)) : kOwnFallbackSize;
+        taken.emplace_back(xy.value(0).toDouble(), xy.value(1).toDouble(), itemSize.width, itemSize.height);
     }
-    for (int i = 0; i < spots; ++i)
-        if (!taken.contains(i))
-            return ownSpot(i);
+    std::vector<QPointF> spots = {{0, 0}};
+    for (const QRectF &rect : taken) {
+        spots.emplace_back(rect.right(), rect.top());
+        spots.emplace_back(0, rect.bottom());
+    }
+    std::stable_sort(spots.begin(), spots.end(),
+                     [](const QPointF &a, const QPointF &b) { return a.y() != b.y() ? a.y() < b.y() : a.x() < b.x(); });
+    for (const QPointF &spot : spots) {
+        if (spot.x() + size.width > 1 + kOwnTolerance || spot.y() + size.height > 1 + kOwnTolerance)
+            continue;
+        const QRectF wanted(spot, QSizeF(size.width, size.height));
+        const auto overlaps = [&](const QRectF &rect) {
+            return wanted.left() < rect.right() - kOwnTolerance && rect.left() < wanted.right() - kOwnTolerance
+                && wanted.top() < rect.bottom() - kOwnTolerance && rect.top() < wanted.bottom() - kOwnTolerance;
+        };
+        if (std::none_of(taken.begin(), taken.end(), overlaps))
+            return spot;
+    }
     return std::nullopt;
 }
 
 // The first own container in `parent` of the template container's kind (TYPE and NAME, with items)
-// that has a free spot; `spot` gets that spot. Null if there is none.
-Element *sharedOwnContainer(Element &parent, const Element &templateContainer, QPointF *spot)
+// with room for a device of `size`; `spot` gets its place. Null if there is none.
+Element *sharedOwnContainer(Element &parent, const Element &templateContainer, const QHash<QString, Element *> &byNode,
+                            OwnSize size, QPointF *spot)
 {
     for (Element *node : nodesIn(parent)) {
         if (node->textOf(u"TYPE") != templateContainer.textOf(u"TYPE") || node->textOf(u"NAME") != templateContainer.textOf(u"NAME")
             || !node->child(u"ICP_ITEMS"))
             continue;
-        if (const auto free = freeOwnSpot(*node)) {
+        if (const auto free = freeOwnSpot(*node, byNode, size)) {
             *spot = *free;
             return node;
         }
@@ -906,12 +941,15 @@ Element *sharedOwnContainer(Element &parent, const Element &templateContainer, Q
     return nullptr;
 }
 
-// Puts the device NODE `newNode` at `spot` of the shared own container: a copy of the template
-// container's item for its device, and the device's ICP_CONTAINER_SCENE_X/Y, both at the spot.
+// Puts the device with the NODE `node` at `spot` of the shared own container, in the three places
+// Packet Tracer's own files keep equal: a copy of the template container's item for the device (X_Y),
+// the device's ICP_CONTAINER_SCENE_X/Y and the NODE's ICP_CSX/ICP_CSY. Packet Tracer reads only the
+// NODE's on opening and sets the other two from it.
 void placeInSharedContainer(Element &container, const Element &templateContainer, const QString &templateNode,
-                            const QString &newNode, QPointF spot, Element &device)
+                            QPointF spot, Element &device, Element &node)
 {
     const QString x = QString::number(spot.x()), y = QString::number(spot.y());
+    const QString newNode = node.textOf(u"UUID_STR");
     const Element *templateItems = templateContainer.child(u"ICP_ITEMS");
     const Element *templateItem = nullptr;
     if (templateItems)
@@ -933,6 +971,8 @@ void placeInSharedContainer(Element &container, const Element &templateContainer
         if (Element *sceneY = cpur->child(u"ICP_CONTAINER_SCENE_Y"))
             sceneY->text = y;
     }
+    node.setChildText("ICP_CSX", x);
+    node.setChildText("ICP_CSY", y);
 }
 
 } // namespace
@@ -960,7 +1000,8 @@ Element *PtTemplateCloner::addDevice(Element &root, const QString &ptType, const
         if (!rack)
             return nullptr;
         rackX = nextRackX(*rack, byNode, m_library);
-        // A full last strip gets a new strip on top first, then the device on top of that strip.
+        // A full last strip gets a new strip in the next free slot (below its devices) first, then the
+        // device in the slot below that new strip.
         // Without a strip in the library the device goes on the full strip (Packet Tracer adds one).
         int needed = m_library.rackHeight(model);
         if (devicesOnLastStrip(*rack, byNode) >= kDevicesPerStrip) {
@@ -1010,8 +1051,8 @@ Element *PtTemplateCloner::addDevice(Element &root, const QString &ptType, const
         Element &parent = nodeAtNamePath(*workspace, holderOf(*tpl->container), m_ids);
         const QString templateNode = tpl->node->textOf(u"UUID_STR"), newNode = node->textOf(u"UUID_STR");
         QPointF spot;
-        if (Element *shared = sharedOwnContainer(parent, *tpl->container, &spot)) {
-            placeInSharedContainer(*shared, *tpl->container, templateNode, newNode, spot, *device);
+        if (Element *shared = sharedOwnContainer(parent, *tpl->container, byNode, ownSize(model), &spot)) {
+            placeInSharedContainer(*shared, *tpl->container, templateNode, spot, *device, *node);
             return &put(root, *devices, *shared, std::move(device), std::move(node), name, QString(), QString());
         }
         Element &own = addOwnContainer(parent, *tpl->container, templateNode, newNode, m_ids);
